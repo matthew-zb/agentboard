@@ -192,9 +192,16 @@ export function inboxAddFiles(id, paths, target) {
   return invoke('inbox_add_files', { id, paths, target });
 }
 
-/** Record the user's instruction and relay it to the dispatcher (rejects with a Korean error). */
-export function inboxInstruct(id, text) {
-  return invoke('inbox_instruct', { id, text });
+/** 인박스 「할일로 (i)」: ask the dispatcher to add a todo for item `id` (`title` '' = item title). */
+export function inboxTodoRequest(id, title, text) {
+  return invoke('inbox_todo_request', { id, title, text });
+}
+
+// ---------------------------------------------------------------- 할일 (todo applet)
+
+/** 할일 목록 `{version, todos}` (array order = priority, done ones included). */
+export function todoList() {
+  return invoke('todo_list');
 }
 
 /** Ask (via the dispatcher) the owner Manager to create an issue for the item. */

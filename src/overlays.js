@@ -320,7 +320,7 @@ export function prompt(title, initial = '') {
 }
 
 /**
- * Multi-line text input (inbox instruction, file paths). Enter adds a line, Ctrl+Enter submits
+ * Multi-line text input (inbox 할일로, file paths). Enter adds a line, Ctrl+Enter submits
  * (→ the text), Esc cancels (→ null). Every other key types into the box: no app shortcut and no
  * applet key fires underneath while it is open.
  */
