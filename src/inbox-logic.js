@@ -42,6 +42,7 @@ const KEYS = {
   KeyS: 'save',
   KeyU: 'issue',
   KeyC: 'close',
+  KeyD: 'delete',
   KeyH: 'toggleDone',
 };
 const REPEATS = new Set(['down', 'up']);
@@ -60,7 +61,8 @@ export function keyAction(e) {
 
 /**
  * Whether `action` is available for `item`: `close` (종료 확인) only for close_proposed;
- * todo (할일로) / save / issue for any item that is not done (`issue` also needs no linked issue).
+ * todo (할일로) / save / issue for any item that is not done (`issue` also needs no linked issue);
+ * delete (삭제) for any item.
  */
 export function canDo(action, item) {
   if (!item) return false;
@@ -74,6 +76,8 @@ export function canDo(action, item) {
       return open;
     case 'issue':
       return open && !item.issue && !item.ownerMissing;
+    case 'delete':
+      return true;
     default:
       return false;
   }
@@ -146,6 +150,7 @@ const TIMELINE = {
   close_proposed: '종료 제안',
   reopened: '다시 진행',
   done: '완료',
+  deleted: '삭제',
 };
 
 /** Korean label of a timeline entry kind (`{type, …}`). */

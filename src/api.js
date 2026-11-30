@@ -187,6 +187,11 @@ export function inboxConfirmDone(id) {
   return invoke('inbox_confirm_done', { id });
 }
 
+/** Delete (archive) an item; resolves to Korean warnings (string[]) — the deletion stands. */
+export function inboxDelete(id) {
+  return invoke('inbox_delete', { id });
+}
+
 /** Copy files into the item's issue `input|output`; resolves `{files: string[], warning: string|null}`. */
 export function inboxAddFiles(id, paths, target) {
   return invoke('inbox_add_files', { id, paths, target });

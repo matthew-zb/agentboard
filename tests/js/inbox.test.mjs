@@ -87,6 +87,8 @@ test('keyAction maps plain keys by code; modifiers, composing and repeats of one
   assert.equal(keyAction(key('KeyU')), 'issue');
   assert.equal(keyAction(key('KeyC')), 'close');
   assert.equal(keyAction(key('KeyH')), 'toggleDone');
+  assert.equal(keyAction(key('KeyD')), 'delete');
+  assert.equal(keyAction(key('KeyD', { repeat: true })), null, 'a held d opens one confirm');
   assert.equal(keyAction(key('KeyX')), null);
   // app chords (Alt/Ctrl+Alt…) are never applet keys
   assert.equal(keyAction(key('KeyJ', { altKey: true })), null);
@@ -118,6 +120,9 @@ test('canDo: c only for close_proposed; nothing but viewing on done items', () =
   assert.equal(canDo('issue', { ...np, issue: '20261025-x' }), false, 'already has an issue');
   assert.equal(canDo('todo', null), false);
   assert.equal(canDo('close', undefined), false);
+  // 삭제 (d): any item, done ones too (2026-11-30)
+  for (const it of [np, ip, cp, dn, { ...np, ownerMissing: true }]) assert.equal(canDo('delete', it), true, it.state);
+  assert.equal(canDo('delete', null), false);
 });
 
 test('moveSelection / keepSelection', () => {
@@ -267,7 +272,9 @@ test('detail buttons follow canDo (c only when close_proposed) and show their ke
   const d = buildDetail(doc, item('10:00', 'in_progress', true), { focused: false });
   const btns = all(d).filter((e) => e.tagName === 'BUTTON');
   const byAction = Object.fromEntries(btns.map((b) => [b.dataset.action, b]));
-  assert.deepEqual(Object.keys(byAction).sort(), ['close', 'issue', 'save', 'todo']);
+  assert.deepEqual(Object.keys(byAction).sort(), ['close', 'delete', 'issue', 'save', 'todo']);
+  assert.equal(byAction.delete.disabled, false);
+  assert.equal(byAction.delete.textContent, '삭제 (d)');
   assert.equal(byAction.close.disabled, true);
   assert.equal(byAction.todo.disabled, false);
   assert.equal(byAction.todo.textContent, '할일로 (i)');
