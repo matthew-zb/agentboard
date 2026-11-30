@@ -676,8 +676,10 @@ control.rs 구현 지침: `server/discover`에는 **정확히 HTTP 200 + JSON-RP
 
 1. **지시 → dispatcher 화면에 전달**: manager 탭 세션에게 `inbox_post`로 항목을 하나 올리게 한다. 애플릿 목록에 굵게(안 읽음) 나타나는지, `j/k`·`Enter`로 상세가 보이는지 확인. `i` → 여러 줄 지시 입력 → `Ctrl+Enter`. dispatcher 터미널에 `[AgentBoard] 인박스 지시 — 항목 <id> (<담당>): <제목>` 메시지가 새 턴으로 들어오고, dispatcher가 담당 Manager에게 전달하는지 확인. 항목은 "진행 중", 타임라인에 "지시"가 남아야 한다.
    - 실시 결과 10-26 | 보류(사용자 실시) | dispatcher가 Manager에게 넘기는 것은 Claude 동작. 자동: 지시 메시지 형식·타임라인 "지시"·진행 중 전환 `inbox_todo_request_asks_the_dispatcher_and_records`(src-tauri/src/bridge/tests.rs) — 할일 목록(11-30) 뒤로 「지시 (i)」는 「할일로 (i)」이고 타임라인은 「할일 추가 요청」(i 저장)·「할일」(`todo_add`, 진행 중 전환 `todo_add_records_and_tells_the_manager_directly`(src-tauri/src/mcp_tools.rs)), 실세션 파이프 전달은 Task 7 검증, 키 `keyAction maps plain keys by code; modifiers, composing and repeats of one-shot actions are ignored`(tests/js/inbox.test.mjs)
+   - (11-30부터: 인박스 「할일로 (i)」 → dispatcher에 `[AgentBoard] 할일 추가 요청` → dispatcher가 `todo_add` → Manager에 `[AgentBoard] 할일 — 항목 …`. 항목은 `todo_add` 때 "진행 중", 타임라인은 「할일 추가 요청」(i 저장)·「할일」(`todo_add`))
 2. **입력 중 dispatcher 입력란 무손상**: dispatcher 입력란에 글자를 반쯤 쳐 둔 채 `Alt+l`로 애플릿에 가서 `i`로 지시를 보낸다. 지시 입력창에서 `j/k/h/c`를 쳐도 목록이 움직이지 않아야 하고, 돌아왔을 때 dispatcher 입력란의 글자가 그대로여야 한다(브리지는 pipe로 보내므로 입력란에 타이핑하지 않는다).
    - 실시 결과 10-26 | 보류(사용자 실시) | Claude 입력란 보존은 실제 TUI. 자동: 브리지는 파이프로 전달(입력란에 타이핑 없음) `bridge_writes_auth_line_and_envelope_to_inbox_pipe`(src-tauri/src/bridge/tests.rs), `fresh_registration_is_preferred_over_fallback`(src-tauri/src/bridge/tests.rs)
+   - (11-30부터: `i`는 「할일로 (i)」 — 같은 확인을 할일 추가 요청으로 한다. 요청도 같은 pipe로 dispatcher에 간다)
 3. **앱 단축키 우선**: 애플릿에 포커스가 있을 때 `Alt+h/l`, `Alt+1..`, `Ctrl+Alt+…` 등 1단계 단축키가 그대로 동작해야 한다.
    - 실시 결과 10-26 | 보류(사용자 실시) | 실제 키 라우터·DOM 포커스가 필요
 4. **자료 저장**: 이슈가 없는 항목에서 `s` → "이슈를 먼저 등록" 확인 → `Y`로 이슈 등록 요청이 dispatcher에 가는지. Manager가 `issue_create`로 이슈를 만든 뒤 `s` → 경로 여러 줄(탐색기 "경로로 복사"의 따옴표 포함) → input/output 선택 → 이슈 폴더에 복사되고 dispatcher에 `[AgentBoard] 항목 <id>에 자료 저장: …` 알림이 가는지.
@@ -776,12 +778,14 @@ control.rs 구현 지침: `server/discover`에는 **정확히 HTTP 200 + JSON-RP
    - 실시 결과 10-26 | 보류(사용자 실시) | Manager의 보고(Claude 동작)·화면. 자동: `inbox_tools_over_mcp`(src-tauri/tests/control.rs), `render is text only: item data never becomes markup`(tests/js/inbox.test.mjs)
 4. **지시**: 애플릿에서 `i` → 지시 입력 → `Ctrl+Enter`. dispatcher에 `[AgentBoard] 인박스 지시 …`가 새 턴으로 들어오고, dispatcher가 고치지 않고 demo(@demo)에게 사용자 지시로 전달하는지. 항목이 "진행 중", 타임라인에 "지시".
    - 실시 결과 10-26 | 보류(사용자 실시) | 자동 부분은 Task 10 #1과 같음
+   - (11-30부터: 인박스 「할일로 (i)」 → dispatcher에 `[AgentBoard] 할일 추가 요청` → dispatcher가 `todo_add` → Manager에 `[AgentBoard] 할일 — 항목 …`. dispatcher는 요청을 고쳐 옮기지 않고 `todo_add`로 추가하며, demo는 앱 메시지로 바로 받는다)
 5. **입력 중 dispatcher 입력란 무손상**: dispatcher 입력란에 글을 반쯤 쳐 둔 채 4를 반복하고, handover가 메시지를 보내게 한다. 돌아왔을 때 입력란 글자가 그대로이고 섞인 글자가 없는지.
    - 실시 결과 10-26 | 보류(사용자 실시) | 자동 부분은 Task 10 #2와 같음
 6. **이슈·자료 저장**: `u`로 이슈 등록 요청 → demo가 `issue_create`로 `demo/issues/<YYYYMMDD-…>/{input,output}`을 만드는지. `s`로 파일 두 개를 `input/`에 저장 → 복사되고 demo에게 알림이 가는지. demo가 `output/`에 md 보고서를 쓰면 상세 파일 목록에서 `Tab` → `Enter`로 문서 탭이 열리는지.
    - 실시 결과 10-26 | 보류(사용자 실시) | 자동: `issue_id_slug_and_dedupe`(src-tauri/src/issues.rs), `add_files_never_overwrites_or_escapes`(src-tauri/src/inbox.rs), `inbox issue files: Tab enters the file list, j/k/Enter/Esc inside it`(tests/js/docview.test.mjs)
 7. **종료 제안 → 종료 확인**: demo가 `inbox_propose_close`로 최종 의견과 함께 제안하면 목록에서 강조되는지. 다시 `i`로 지시하면 진행 중으로 돌아가는지. 다시 제안된 뒤 `c` → `Y`로 완료되고 demo에게 종료 확인 알림이 가는지. `h`로 완료 항목 보기/숨기기.
    - 실시 결과 10-26 | 보류(사용자 실시) | 자동: `reinstruct_from_close_proposed_returns_in_progress`(src-tauri/src/inbox.rs), `state_machine_user_only_done`(src-tauri/src/inbox.rs)
+   - (11-30부터: 다시 `i` → 「할일로 (i)」 → dispatcher가 `todo_add` → 항목이 진행 중으로 돌아감. 자동 테스트 이름은 `todo_from_close_proposed_returns_in_progress`(src-tauri/src/inbox.rs, 옛 `reinstruct_from_close_proposed_returns_in_progress`)·`todo_add_on_a_close_proposed_item_reopens_it`(src-tauri/src/mcp_tools.rs))
 8. **팀 채용·해산**: dispatcher를 거쳐 demo에게 "팀 구성해서 진행해"라고 지시한다. demo가 `teams/<id>/brief.md`(첫 줄 `상태: 진행 중`)·`roster.md`를 먼저 쓰고 `hire_lead`를 부르는지. 리드 창이 Manager 탭 팀 영역(셸 오른쪽)에 열리고 포커스가 옮겨지지 않는지. 리드가 `hire_member`로 팀원 2명을 채용해 일을 나누고, 팀원 결과물을 직접 검증·지적하는지(그냥 넘기면 실패). 팀원은 리드에게만, 리드는 demo에게만 보고하는지. 끝나면 demo가 brief를 `상태: 완료`로 바꾸고 `dismiss_team`으로 해산, 팀 영역이 비는지.
    - 실시 결과 10-26 | 보류(사용자 실시) | 리드의 검증·지적은 Claude 동작. 자동: `hire_lead_then_members_into_team_slot_without_focus_change`(src-tauri/src/workspace.rs), `remove_team_kills_all_team_panes`(src-tauri/src/workspace.rs), `brief_path_outside_tab_workspace_rejected`(src-tauri/src/mcp_tools.rs)
 9. **여러 팀**: demo에게 팀 두 개를 동시에 꾸리게 한다. 팀마다 한 열로 나란히 붙고, `list_team`이 둘을 구분하고, 한 팀을 해산해도 다른 팀은 그대로인지. 리드는 다른 팀 팀원을 `dismiss`할 수 없는지(한국어 오류).
@@ -798,6 +802,7 @@ control.rs 구현 지침: `server/discover`에는 **정확히 HTTP 200 + JSON-RP
    - 실시 결과 10-26 | 보류(사용자 실시) | 실제 신뢰 대화 상자. 자동(R28): `gated_prompt_job_waits_for_session_start`(src-tauri/src/launcher.rs), `role_pane_prompt_is_injected_only_after_its_session_start`(src-tauri/src/launcher.rs), 30초 ⚠ `missing_session_start_flags_trust`(src-tauri/src/attention.rs)
 15. **한 번만 실행**: 앱이 떠 있을 때 바로 가기로 한 번 더 실행하면 새 창이 생기지 않고 기존 창이 앞으로 오는지, 역할 세션이 두 벌 뜨지 않는지. 이때 역할 창의 hook(SessionStart·Stop)이 계속 동작하는지(예: 인박스 지시가 dispatcher에 도착). 릴리스 빌드(설치본)로도 한 번: 역할 세션의 SessionStart hook이 앱에 도착해 시작 프롬프트가 들어가는지(릴리스 exe는 GUI 서브시스템, 최종 리뷰 #14).
    - 실시 결과 10-26 | 보류(사용자 실시) | 한 번만 실행(single-instance)은 GUI를 띄워야 해서 실행하지 않음(사용자이 쓰는 앱 보호). CLI 확인(10-26): 릴리스 exe (`agentboard-build/target/release/agentboard.exe`, 11:46 빌드) `--hook SessionStart`/`Stop` → 임시 서버에 `POST /hook/<event>`, `Authorization: Bearer <토큰>`, `application/json`, 본문 `event`·`stdin`(파싱됨, 한글 보존)·`socket`·`msgToken`·`cwd`, 종료 코드 0, 서버가 꺼져 있어도 0, 남은 프로세스 없음 — GUI 서브시스템 릴리스 exe에서도 hook 모드가 stdin을 읽고 창 없이 끝남
+   - (11-30부터: 예시는 「할일 추가 요청이 dispatcher에 도착」 — 인박스 「할일로 (i)」 → dispatcher에 `[AgentBoard] 할일 추가 요청`)
 16. **인박스 담당 = 탭 이름**: demo 항목이 있는 상태에서 demo 탭 이름을 `demo-x`로 바꾸면 항목 담당이 `demo-x`로 바뀌고 지시가 여전히 그 Manager에게 가는지. 앱을 끄고 `workspace.json`을 지운 뒤 다시 켜도(탭 id가 새로 매겨짐) 항목이 같은 Manager에 남는지. 탭을 닫으면 항목이 "담당 없음(…)"으로 보이고 `i`·`u`가 거부되는지.
    - 실시 결과 10-26 | 통과(자동) | `rename_of_a_manager_tab_moves_its_inbox_items`(src-tauri/src/mcp_tools.rs)(이름을 바꾸면 담당이 따라가고 지시도 그 Manager로), `inbox_items_stay_with_the_manager_after_a_fresh_start`(src-tauri/src/mcp_tools.rs)(10-26 승격: 탭 id가 새로 매겨져도 같은 Manager), `unknown owners (R29): marked from inbox_list, labelled, and not instructable`(tests/js/inbox.test.mjs), `inbox_relay_routes_by_owner_name_and_refuses_unknown_owners`(src-tauri/src/bridge/tests.rs)
 17. **정리**: 시험 뒤 자동 실행이 꺼져 있는지, 옮겨 둔 `workspace.json`·`nightly.json`·`settings.json`을 되돌렸는지.
