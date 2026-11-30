@@ -52,6 +52,39 @@ impl Assets for DirAssets {
     }
 }
 
+/// The embedded-asset key of a cleaned relative path (`app.js` → `/app.js`, as Tauri's
+/// `AssetKey` writes it).
+pub fn asset_key(path: &str) -> String {
+    format!("/{path}")
+}
+
+/// The key of `path` if the app really embeds it. Tauri's `asset_resolver().get` answers an
+/// unknown path with `index.html` (SPA fallback: `x` → `x.html` → `x/index.html` →
+/// `index.html`), which would turn `/mcp` or `/nope.js` into a 200 — so only listed keys go there.
+pub fn known_asset(keys: &std::collections::HashSet<String>, path: &str) -> Option<String> {
+    let key = asset_key(path);
+    keys.contains(&key).then_some(key)
+}
+
+/// The app's embedded frontend (production). `keys` = every embedded asset key, read once from
+/// the Tauri context at startup (`Context::assets().iter()`).
+pub struct TauriAssets {
+    pub app: tauri::AppHandle,
+    pub keys: Arc<std::collections::HashSet<String>>,
+}
+
+impl Assets for TauriAssets {
+    fn get(&self, path: &str) -> Option<(Vec<u8>, String)> {
+        let key = known_asset(&self.keys, path)?;
+        let asset = self.app.asset_resolver().get(key)?;
+        let mime = match mime_for(path) {
+            "application/octet-stream" => asset.mime_type,
+            m => m.to_string(),
+        };
+        Some((asset.bytes, mime))
+    }
+}
+
 pub fn mime_for(path: &str) -> &'static str {
     match path.rsplit('.').next().unwrap_or("") {
         "html" => "text/html; charset=utf-8",
@@ -573,6 +606,20 @@ mod tests {
         assert_eq!(clean_path("/vendor/xterm.css").as_deref(), Some("vendor/xterm.css"));
         for bad in ["", "app.js", "/../x", "/a/../b", "/a\\b", "/%2e%2e/x", "/a//b", "/C:/x", "/a\0b"] {
             assert_eq!(clean_path(bad), None, "{bad:?}");
+        }
+    }
+
+    /// Tauri's resolver answers an unknown path with `index.html` (its SPA fallback), so
+    /// `TauriAssets` serves only names in the embedded key list (`/app.js`, `/vendor/x.js`).
+    #[test]
+    fn tauri_asset_paths() {
+        assert_eq!(asset_key("index.html"), "/index.html");
+        assert_eq!(asset_key("vendor/xterm.css"), "/vendor/xterm.css");
+        let keys: std::collections::HashSet<String> = ["/index.html", "/app.js", "/vendor/xterm.css"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(known_asset(&keys, "app.js").as_deref(), Some("/app.js"));
+        assert_eq!(known_asset(&keys, "vendor/xterm.css").as_deref(), Some("/vendor/xterm.css"));
+        for unknown in ["nope.js", "mcp", "hook/Stop", "vendor", "app.js/index.html"] {
+            assert_eq!(known_asset(&keys, unknown), None, "{unknown}");
         }
     }
 

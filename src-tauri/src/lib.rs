@@ -250,9 +250,13 @@ impl<C> ChannelMap<C> {
 /// Delivers PTY output to the attached frontend channel as raw binary and forwards
 /// output/exit to the launcher. The single ring buffer lives in PtyManager, which snapshots
 /// and runs the registration under its flush lock (see `PtyManager::attach_with`).
+/// Remote (spec §3, §8): every Ui event and PTY output also goes to `hub`, right after the
+/// local window — the hub returns at once while no remote client is connected. The hub never
+/// calls the remote status listener from these paths (`event`/`output`/`drop_pane*`).
 pub struct AppSink {
     app: AppHandle,
     channels: ChannelMap<Channel<InvokeResponseBody>>,
+    hub: Arc<remote::hub::RemoteHub>,
 }
 
 #[derive(Clone, Serialize)]
@@ -263,46 +267,58 @@ struct ExitPayload {
 }
 
 impl AppSink {
-    fn new(app: AppHandle) -> Self {
-        AppSink { app, channels: ChannelMap::default() }
+    fn new(app: AppHandle, hub: Arc<remote::hub::RemoteHub>) -> Self {
+        AppSink { app, channels: ChannelMap::default(), hub }
     }
 }
 
 impl Ui for AppSink {
     fn workspace_changed(&self, snap: &Snapshot) {
         let _ = self.app.emit(launcher::WORKSPACE_CHANGED, snap);
+        self.hub.event(launcher::WORKSPACE_CHANGED, snap);
     }
 
     fn drop_channel(&self, id: &str) {
         self.channels.remove(id);
+        self.hub.drop_pane(id);
     }
 
     fn inbox_changed(&self, version: u64) {
-        let _ = self.app.emit(inbox::INBOX_CHANGED, inbox::InboxChanged { version });
+        let p = inbox::InboxChanged { version };
+        let _ = self.app.emit(inbox::INBOX_CHANGED, &p);
+        self.hub.event(inbox::INBOX_CHANGED, &p);
     }
 
     fn todo_changed(&self, version: u64) {
-        let _ = self.app.emit(todo::TODO_CHANGED, todo::TodoChanged { version });
+        let p = todo::TodoChanged { version };
+        let _ = self.app.emit(todo::TODO_CHANGED, &p);
+        self.hub.event(todo::TODO_CHANGED, &p);
     }
 
     fn doc_changed(&self, pane: &str) {
-        let _ = self.app.emit(docs::DOC_CHANGED, DocChanged { pane_id: pane.to_string() });
+        let p = DocChanged { pane_id: pane.to_string() };
+        let _ = self.app.emit(docs::DOC_CHANGED, &p);
+        self.hub.event(docs::DOC_CHANGED, &p);
     }
 
     fn env_changed(&self) {
         let _ = self.app.emit(ENV_CHANGED, ());
+        self.hub.event(ENV_CHANGED, &());
     }
 
     fn config_reloaded(&self) {
         let _ = self.app.emit(CONFIG_RELOADED, ());
+        self.hub.event(CONFIG_RELOADED, &());
     }
 
     fn board_changed(&self) {
         let _ = self.app.emit(board::BOARD_CHANGED, ());
+        self.hub.event(board::BOARD_CHANGED, &());
     }
 
     fn focus_changed(&self, status: &focus::FocusStatus) {
         let _ = self.app.emit(FOCUS_CHANGED, status);
+        self.hub.event(FOCUS_CHANGED, status);
     }
 }
 
@@ -331,6 +347,7 @@ impl PtySink for AppSink {
             }
         }
         self.channels.deliver(id, |ch| ch.send(InvokeResponseBody::Raw(bytes.to_vec())).is_ok());
+        self.hub.output(id, bytes); // flush_lock -> hub (spec §6.4)
     }
 
     // Runs on the pane's waiter thread with no PTY lock held.
@@ -342,7 +359,11 @@ impl PtySink for AppSink {
         // Re-checked under the channel lock: a restart may have registered (and attached) a
         // newer generation since `on_exited` released `ws`.
         if self.channels.remove_if_current(id, gen, &state.pty) {
-            let _ = self.app.emit("pty-exit", ExitPayload { id: id.to_string(), gen, code });
+            // the remote subscribers too — re-checked under the hub lock (a respawn keeps its own)
+            self.hub.drop_pane_if_current(id, gen, &state.pty);
+            let p = ExitPayload { id: id.to_string(), gen, code };
+            let _ = self.app.emit(remote::hub::PTY_EXIT, &p);
+            self.hub.event(remote::hub::PTY_EXIT, &p);
         }
     }
 }
@@ -398,9 +419,18 @@ fn pty_write_raw(state: State<'_, AppState>, pane: String, bytes: Vec<u8>) -> Re
     write_raw(&state, &pane, &bytes)
 }
 
+/// The PTY size follows this PC's window; remote clients are told (`pty-size`) and draw at it.
 #[tauri::command]
-fn pty_resize(state: State<'_, AppState>, pane: String, cols: u16, rows: u16) -> Result<(), String> {
-    state.pty.resize(&pane, cols, rows)
+fn pty_resize(
+    state: State<'_, AppState>,
+    sink: State<'_, Arc<AppSink>>,
+    pane: String,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
+    state.pty.resize(&pane, cols, rows)?;
+    sink.hub.event(remote::hub::PTY_SIZE, &remote::hub::PtySize { pane: &pane, cols, rows });
+    Ok(())
 }
 
 /// Apply a model command (`launcher::execute`); spawn/kill effects run on the launcher worker
@@ -899,6 +929,49 @@ async fn create_manager_tab(app: AppHandle, name: String, dir: String) -> Result
     .map_err(|e| format!("탭을 만드는 작업이 중단되었습니다 — {e}"))?
 }
 
+// ───────── remote access (remote spec §9) — this PC's window only, never remote RPC ─────────
+
+/// Event (this PC's window only, never sent to remote clients): `RemoteStatus` after the remote
+/// server was turned on/off, a client came or went, the token changed, or a remote change arrived.
+pub const REMOTE_STATUS: &str = "remote-status";
+
+/// The frontend files the remote server serves (`TauriAssets`, built once in setup).
+struct RemoteAssets(Arc<dyn remote::server::Assets>);
+
+#[tauri::command]
+fn remote_get(srv: State<'_, remote::server::RemoteServer>) -> remote::server::RemoteStatus {
+    srv.status()
+}
+
+/// Turn the remote server on (reads/creates `remote.json`, binds 127.0.0.1:<port>) or off.
+/// A failure to start is in the returned status's `error` (`on: false`).
+#[tauri::command]
+async fn remote_set(app: AppHandle, on: bool) -> Result<remote::server::RemoteStatus, String> {
+    let srv = app.try_state::<remote::server::RemoteServer>().ok_or("앱 상태가 아직 준비되지 않았습니다")?;
+    let st = if on {
+        let assets = app.try_state::<RemoteAssets>().ok_or("앱 상태가 아직 준비되지 않았습니다")?.0.clone();
+        srv.start(app.clone(), assets).await
+    } else {
+        srv.stop()
+    };
+    let _ = app.emit(REMOTE_STATUS, &st);
+    Ok(st)
+}
+
+/// The app token, shown in this PC's 「원격 접속 정보」 only.
+#[tauri::command]
+fn remote_token(srv: State<'_, remote::server::RemoteServer>) -> Result<String, String> {
+    srv.token()
+}
+
+/// A new token: every remote session and connection ends.
+#[tauri::command]
+fn remote_token_reset(app: AppHandle, srv: State<'_, remote::server::RemoteServer>) -> Result<String, String> {
+    let t = srv.reset_token()?;
+    let _ = app.emit(REMOTE_STATUS, srv.status());
+    Ok(t)
+}
+
 /// Restore a loaded workspace.json (spec §9 rules, `persist::restore_plan`; config role tabs
 /// that could not be added become startup errors). A plan that does not validate (e.g. a
 /// hand-edited file) falls back to a fresh start from config with a startup error; the file is
@@ -941,6 +1014,10 @@ fn restore_or_fresh(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let context = tauri::generate_context!();
+    // the embedded frontend's file names, for the remote server (TauriAssets: no SPA fallback)
+    let asset_keys: Arc<std::collections::HashSet<String>> =
+        Arc::new(context.assets().iter().map(|(k, _)| k.into_owned()).collect());
     tauri::Builder::default()
         // R30 / final review #4: registered first — a second launch (autostart + shortcut,
         // installer relaunch) hands over to the running instance, which shows and focuses its
@@ -1000,8 +1077,12 @@ pub fn run() {
             autostart_get,
             autostart_set,
             create_manager_tab,
+            remote_get,
+            remote_set,
+            remote_token,
+            remote_token_reset,
         ])
-        .setup(|app| {
+        .setup(move |app| {
             // load_all = load_settings + ensure_dotdir (incl. powershell profile) + load
             let appdata = appdata_dir();
             let loaded = config::load_all(&appdata);
@@ -1041,7 +1122,21 @@ pub fn run() {
                 persist::Saver::disabled()
             };
 
-            let sink = Arc::new(AppSink::new(app.handle().clone()));
+            // remote access: off at start (spec §9.1); the hub only fans out while clients exist
+            let hub = Arc::new(remote::hub::RemoteHub::new());
+            app.manage(remote::server::RemoteServer::new(hub.clone(), appdata.clone()));
+            app.manage(RemoteAssets(Arc::new(remote::server::TauriAssets { app: app.handle().clone(), keys: asset_keys.clone() })));
+            {
+                // called by the hub outside its lock, never from event/output paths (hub docs):
+                // this PC's window hears `remote-status`; remote clients never do
+                let h = app.handle().clone();
+                hub.set_status_listener(Arc::new(move || {
+                    if let Some(srv) = h.try_state::<remote::server::RemoteServer>() {
+                        let _ = h.emit(REMOTE_STATUS, srv.status());
+                    }
+                }));
+            }
+            let sink = Arc::new(AppSink::new(app.handle().clone(), hub));
             let pty = PtyManager::new(sink.clone());
             let (tx, rx) = mpsc::channel();
             app.manage(sink.clone()); // pty_attach registers output channels on it
@@ -1099,7 +1194,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building AgentBoard")
         .run(|app, event| {
             // Flush the pending save on every way out (Task 17 may veto the exit; an extra save is harmless).
@@ -1145,6 +1240,17 @@ mod tests {
 
     #[test]
     fn it_builds() {}
+
+    /// The Tauri command list has the four local-only remote commands (front F6 calls them).
+    #[test]
+    fn remote_commands_are_registered() {
+        let lib = include_str!("lib.rs");
+        let start = lib.find("generate_handler![").unwrap();
+        let list = &lib[start..start + lib[start..].find(']').unwrap()];
+        for n in ["remote_get,", "remote_set,", "remote_token,", "remote_token_reset,"] {
+            assert!(list.contains(n), "{n}");
+        }
+    }
 
     /// R29 legacy migration: the stored name wins; a tab id is trusted only in a restored
     /// layout (a fresh start renumbers ids); otherwise the owner stays unknown.
