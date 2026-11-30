@@ -32,3 +32,14 @@ test('encode refuses bad panes and kinds', () => {
   assert.throws(() => encodeFrame(KIND.OUT, 'p 1', null, new Uint8Array()), (e) => e.code === 'pane');
   assert.throws(() => encodeFrame(7, 'p1', null, new Uint8Array()), (e) => e.code === 'kind');
 });
+
+test('encode refuses a call id that does not fit the kind', () => {
+  // SNAP/IN/RAW need a u32 call id: a missing one would go out as 0 and its reply would never
+  // match the waiting write promise. OUT carries none.
+  const body = new Uint8Array([0x68]);
+  assert.throws(() => encodeFrame(KIND.IN, 'p1', null, body), (e) => e.code === 'call');
+  assert.throws(() => encodeFrame(KIND.IN, 'p1', 1.5, body), (e) => e.code === 'call');
+  assert.throws(() => encodeFrame(KIND.IN, 'p1', 2 ** 32, body), (e) => e.code === 'call');
+  assert.throws(() => encodeFrame(KIND.OUT, 'p1', 3, body), (e) => e.code === 'call');
+  assert.deepEqual([...encodeFrame(KIND.IN, 'p1', 0, body)], [0x11, 2, 0x70, 0x31, 0, 0, 0, 0, 0x68]);
+});

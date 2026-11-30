@@ -18,6 +18,11 @@ export function encodeFrame(kind, pane, call, body = new Uint8Array(0)) {
   const p = new TextEncoder().encode(pane);
   if (p.length === 0 || p.length > PANE_MAX || !p.every(graphic)) throw fail('pane');
   const withCall = hasCall(kind);
+  // SNAP/IN/RAW carry a u32 call id (a missing one must not go out as 0 — its reply would never
+  // match); OUT carries none.
+  if (withCall ? !(Number.isInteger(call) && call >= 0 && call <= 0xffffffff) : call != null) {
+    throw fail('call');
+  }
   const out = new Uint8Array(2 + p.length + (withCall ? 4 : 0) + body.length);
   out[0] = kind;
   out[1] = p.length;
