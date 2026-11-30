@@ -619,3 +619,26 @@ fn closed_server_answers_503_to_everything() {
     assert_eq!(ws_upgrade(a, &format!("{}Origin: {me}\r\n", local(a))), 503);
     fx.server.stop();
 }
+
+/// A client that closes first gets the server's Close back — a finished close handshake, not a
+/// dropped socket (which a browser reports as 1006).
+#[test]
+fn client_close_gets_a_close_reply() {
+    let fx = fixture();
+    fx.rt.block_on(async {
+        let mut a = connect(&fx).await;
+        a.close(None).await.unwrap();
+        let replied = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match a.next().await {
+                    Some(Ok(Message::Close(_))) => return true,
+                    Some(Ok(_)) => continue,
+                    Some(Err(_)) | None => return false,
+                }
+            }
+        })
+        .await
+        .expect("timeout");
+        assert!(replied, "no Close frame back from the server");
+    });
+}

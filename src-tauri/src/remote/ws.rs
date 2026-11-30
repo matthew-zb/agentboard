@@ -26,6 +26,8 @@ pub const CONCURRENT_MAX: usize = 8;
 /// … and waiting for a slot.
 pub const CONCURRENT_QUEUE: usize = 256;
 pub const TOO_MANY: &str = "요청이 너무 많습니다";
+/// After the client's Close: how long the final read (which sends our Close reply) may take.
+const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 const GONE: &str = "원격 연결이 끊겼습니다";
 
 /// A JSON call: (id, command, args).
@@ -145,7 +147,11 @@ async fn run<H: StateHost>(ctx: Arc<Ctx<H>>, login: Option<String>, mut socket: 
             msg = socket.recv() => match msg {
                 Some(Ok(Message::Text(t))) => on_text(&ctx, id, &queues, t.as_str()),
                 Some(Ok(Message::Binary(b))) => if !on_binary(&ctx, id, &b) { let _ = socket.send(close(1003, "잘못된 프레임입니다")).await; break },
-                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                // The client closed. tungstenite has queued our Close reply (its state is now
+                // "closed by peer", where `send` refuses to write); its next read flushes that
+                // reply — so read once more (bounded) and the handshake completes (not 1006).
+                Some(Ok(Message::Close(_))) => { let _ = tokio::time::timeout(CLOSE_WAIT, socket.recv()).await; break; }
+                Some(Err(_)) | None => break,
                 Some(Ok(_)) => {} // ping/pong
             },
         }
