@@ -84,3 +84,127 @@ test('focusGet / focusSet invoke focus_get and focus_set { mode }', async () => 
   assert.deepEqual(calls, [['focus_get', undefined], ['focus_set', { mode: 'hold' }]]);
   delete globalThis.__TAURI__;
 });
+
+// ---- 원격 접속 (remote F3): Tauri or the WebSocket transport, remote differences
+import * as api from '../../src/api.js';
+
+/** Put a global back as it was (absent stays absent), so other tests see no leftovers. */
+function restoreGlobal(key, saved) {
+  if (saved === undefined) delete globalThis[key];
+  else globalThis[key] = saved;
+}
+
+function fakeTransport() {
+  const calls = [];
+  return {
+    calls,
+    invoke: (cmd, args) => (calls.push(['invoke', cmd, args]), Promise.resolve({ cmd })),
+    attach: (pane) => (calls.push(['attach', pane]), Promise.resolve(new Uint8Array([1]))),
+    write: (pane, s) => (calls.push(['write', pane, s]), Promise.resolve(null)),
+    writeRaw: (pane, b) => (calls.push(['writeRaw', pane, [...b]]), Promise.resolve(null)),
+    listen: (ev, fn) => (calls.push(['listen', ev]), Promise.resolve(() => {})),
+    emitLocal: () => {},
+    onReconnect: () => () => {},
+    onState: () => () => {},
+    state: () => 'open',
+  };
+}
+
+test('without __TAURI__ every call goes to the WebSocket transport', async () => {
+  const saved = globalThis.__TAURI__;
+  delete globalThis.__TAURI__;
+  const t = fakeTransport();
+  api._setTransportForTest(t);
+  try {
+    assert.equal(api.isRemote(), true);
+    assert.deepEqual(await api.inboxList(true), { cmd: 'inbox_list' });
+    await api.send({ type: 'setFocus', group: 'g1', tab: null, pane: null }).catch(() => {});
+    await api.write('p1', 'a');
+    await api.writeRaw('p1', [27]);
+    assert.deepEqual([...(await api.attach('p1', () => {}))], [1]);
+    await api.on('inbox-changed', () => {});
+    assert.deepEqual(t.calls.map((c) => c.slice(0, 2)), [
+      ['invoke', 'inbox_list'], ['invoke', 'ws_command'], ['write', 'p1'], ['writeRaw', 'p1'], ['attach', 'p1'], ['listen', 'inbox-changed'],
+    ]);
+  } finally {
+    api._setTransportForTest(null);
+    restoreGlobal('__TAURI__', saved);
+  }
+});
+
+test('remote calls without arguments send {} (server contract)', async () => {
+  const saved = globalThis.__TAURI__;
+  delete globalThis.__TAURI__;
+  const t = fakeTransport();
+  api._setTransportForTest(t);
+  try {
+    await api.configErrors();
+    await api.snapshot();
+    assert.deepEqual(t.calls, [['invoke', 'config_errors', {}], ['invoke', 'ws_snapshot', {}]]);
+  } finally {
+    api._setTransportForTest(null);
+    restoreGlobal('__TAURI__', saved);
+  }
+});
+
+test('remote differences: no resize, no exit/autostart/path copy, links open in this browser', async () => {
+  const saved = globalThis.__TAURI__;
+  const savedOpen = globalThis.open;
+  delete globalThis.__TAURI__;
+  const t = fakeTransport();
+  api._setTransportForTest(t);
+  const opened = [];
+  globalThis.open = (...a) => opened.push(a);
+  try {
+    await api.resize('p1', 100, 30);
+    await assert.rejects(api.appExit(), (e) => e === api.REMOTE_DENIED);
+    await assert.rejects(api.autostartSet(true), (e) => e === api.REMOTE_DENIED);
+    await assert.rejects(api.inboxAddFiles('i1', ['C:\\x'], 'input'), (e) => e === api.REMOTE_DENIED);
+    await api.docOpenUrl('https://example.com/a');
+    await assert.rejects(api.docOpenUrl('file:///C:/x'), (e) => e === '열 수 없는 주소입니다');
+    assert.deepEqual(opened, [['https://example.com/a', '_blank', 'noopener,noreferrer']]);
+    assert.equal(t.calls.length, 0, 'none of these reached the server');
+  } finally {
+    api._setTransportForTest(null);
+    restoreGlobal('__TAURI__', saved);
+    restoreGlobal('open', savedOpen);
+  }
+});
+
+test('with __TAURI__ nothing changes (resize, exit go to invoke)', async () => {
+  const saved = globalThis.__TAURI__;
+  const seen = [];
+  globalThis.__TAURI__ = { core: { invoke: async (n, a) => (seen.push([n, a]), null) }, event: { listen: async () => () => {} } };
+  try {
+    assert.equal(api.isRemote(), false);
+    await api.resize('p1', 100, 30);
+    await api.appExit();
+    await api.remoteSet(true);
+    assert.deepEqual(seen, [['pty_resize', { pane: 'p1', cols: 100, rows: 30 }], ['app_exit', undefined], ['remote_set', { on: true }]]);
+  } finally {
+    restoreGlobal('__TAURI__', saved);
+  }
+});
+
+test('inboxUpload posts the bytes with the item headers', async () => {
+  const req = [];
+  const fetchImpl = async (url, init) => (req.push([url, init]), { ok: true, status: 200, json: async () => ({ file: 'C:/i/input/a b.md', warning: null }) });
+  const file = { name: 'a b.md', size: 3, arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer };
+  const r = await api.inboxUpload('20261130-1-ab', file, 'input', fetchImpl);
+  assert.deepEqual(r, { file: 'C:/i/input/a b.md', warning: null });
+  const [url, init] = req[0];
+  assert.equal(url, '/upload');
+  assert.equal(init.method, 'POST');
+  assert.equal(init.headers['X-AB-Item'], '20261130-1-ab');
+  assert.equal(init.headers['X-AB-Target'], 'input');
+  assert.equal(init.headers['X-AB-Name'], 'a%20b.md');
+  const fail = async () => ({ ok: false, status: 413, json: async () => ({ error: '파일이 너무 큽니다' }) });
+  await assert.rejects(api.inboxUpload('x', file, 'input', fail), (e) => e === '파일이 너무 큽니다');
+  const big = { ...file, size: 26_214_401 };
+  await assert.rejects(api.inboxUpload('x', big, 'input', fetchImpl), (e) => String(e).includes('25MB'));
+});
+
+test('wsUrl follows the page scheme', () => {
+  assert.equal(api.wsUrl({ protocol: 'https:', host: 'pc.tn.ts.net' }), 'wss://pc.tn.ts.net/ws');
+  assert.equal(api.wsUrl({ protocol: 'http:', host: '127.0.0.1:47615' }), 'ws://127.0.0.1:47615/ws');
+});

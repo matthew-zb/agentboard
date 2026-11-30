@@ -251,11 +251,13 @@ const deps = {
   promptText: async () => null,
   choose: async () => null,
   onOpenFile: () => {},
+  pickFiles: async () => [],
 };
 
 /**
  * `{toast(msg, kind?), confirm(msg, opts), promptText(title, opts), choose(title, options),
- * onOpenFile(path)}` (app.js; onOpenFile sends OpenDoc for a `.md` issue file).
+ * onOpenFile(path), pickFiles() -> File[]}` (app.js; onOpenFile sends OpenDoc for a `.md` issue
+ * file; pickFiles = the browser file picker, used by 「자료 저장」 in a remote browser).
  */
 export function configureInbox(d) {
   Object.assign(deps, d);
@@ -474,6 +476,24 @@ export function mountInbox() {
           if (saveStep(item) === 'needIssue') {
             const ok = await deps.confirm('이슈 폴더가 없습니다 — 이슈를 먼저 등록해야 합니다.\n담당 Manager에게 이슈 등록을 요청할까요?');
             if (ok) await requestIssue(item);
+            return;
+          }
+          if (api.isRemote()) {
+            // remote (spec §10.3): no paths on this PC to copy from — upload picked files instead
+            const files = await deps.pickFiles();
+            if (!files.length) return;
+            const target = await deps.choose(`저장 위치 — 파일 ${files.length}개`, [
+              { label: 'input — 입력 자료', value: 'input' },
+              { label: 'output — 산출물', value: 'output' },
+            ]);
+            if (!target) return;
+            let n = 0;
+            for (const f of files) {
+              const r = await api.inboxUpload(item.id, f, target);
+              n += 1;
+              if (r && r.warning) deps.toast(r.warning);
+            }
+            deps.toast(`${n}개 파일을 ${target}에 올렸습니다`, 'info');
             return;
           }
           const text = await deps.promptText(`자료 저장 — ${item.title}: 파일 경로를 한 줄에 하나씩`, {

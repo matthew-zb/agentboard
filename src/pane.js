@@ -7,6 +7,7 @@ import { Unicode11Addon } from './vendor/addon-unicode11.mjs';
 import { SearchAddon } from './vendor/addon-search.mjs';
 import { WebglAddon } from './vendor/addon-webgl.mjs';
 import * as api from './api.js';
+import { fitFontSize } from './remote-logic.js';
 
 // ---------------------------------------------------------------- pure helpers
 
@@ -190,6 +191,7 @@ let hooks = {
   onBell: () => {},
   mountApplet: () => null,
 };
+let remoteWired = false; // remote: pty-size / reconnect listeners registered (once per page)
 
 /**
  * Wire the module to the app: `send(cmd)` (renders its result), `onFocus(group, tab, pane)`
@@ -200,6 +202,26 @@ let hooks = {
  */
 export function configurePanes(h) {
   hooks = { ...hooks, ...h };
+  if (api.isRemote() && !remoteWired) {
+    remoteWired = true;
+    wireRemote();
+  }
+}
+
+// Remote browser only (remote spec §10.1, §6.5) — registered once per page, never in Tauri.
+function wireRemote() {
+  // The host PTY size: sent before every attach's snapshot and after the PC window resized it.
+  api.on('pty-size', ({ pane, cols, rows }) => {
+    const e = entries.get(pane);
+    if (!e || !e.term) return;
+    e.remoteSize = { cols, rows };
+    applyRemoteSize(e); // also while hidden: the snapshot that follows is drawn at these columns
+    fitRemote(e);
+  });
+  // Same app run after a drop: subscriptions are gone, so attach again (fresh snapshot).
+  api.onReconnect(() => {
+    for (const e of entries.values()) if (e.term && e.attachState !== 'none') attach(e, true);
+  });
 }
 
 function parking() {
@@ -596,6 +618,10 @@ export function fitPane(paneId) {
   const e = entries.get(paneId);
   if (!e || !e.term || !e.visible || !e.el.isConnected) return;
   if (e.host.clientWidth < 20 || e.host.clientHeight < 20) return;
+  if (api.isRemote()) {
+    fitRemote(e); // never FitAddon / pty_resize: the size is this PC's
+    return;
+  }
   try {
     e.fitAddon.fit();
   } catch (_) {
@@ -607,6 +633,35 @@ export function fitPane(paneId) {
 }
 
 const RESIZE_DEBOUNCE_MS = 100;
+
+/** Remote: the xterm takes the host PTY size (it is never resized from here). */
+function applyRemoteSize(e) {
+  const size = e.remoteSize;
+  if (size && (e.term.cols !== size.cols || e.term.rows !== size.rows)) e.term.resize(size.cols, size.rows);
+}
+
+/**
+ * Remote: draw at the host PTY size and shrink the font (down to 9px) until the columns fit the
+ * pane; what still does not fit scrolls (`.remote .term-host`). spec §10.1.
+ */
+function fitRemote(e) {
+  if (!e.remoteSize || !e.visible || !e.el.isConnected) return;
+  applyRemoteSize(e);
+  const inner = e.host.firstElementChild; // .term-inner = the host's content box (no padding)
+  const screen = e.el.querySelector('.xterm-screen');
+  // Cell widths round to device pixels, so one step may not land exactly: re-measure a few times.
+  // Shrinking always applies; growing only by ≥0.5px, so the size does not flicker.
+  for (let i = 0; i < 3; i++) {
+    const cur = e.term.options.fontSize;
+    const next = fitFontSize({
+      fontSize: cur,
+      screenWidth: screen ? screen.getBoundingClientRect().width : 0,
+      hostWidth: inner ? inner.clientWidth : e.host.clientWidth,
+    });
+    if (next === cur || (next > cur && next - cur < 0.5)) return;
+    e.term.options.fontSize = next;
+  }
+}
 
 function sendResize(e) {
   if (entries.get(e.id) !== e) return; // disposed

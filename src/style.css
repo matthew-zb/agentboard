@@ -70,6 +70,8 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 /* Padding on the host; xterm lives in .term-inner so FitAddon measures the content box. */
 .term-host { flex: 1; min-height: 0; min-width: 0; padding: 4px; box-sizing: border-box; overflow: hidden; }
 .term-inner { width: 100%; height: 100%; }
+/* Remote browser: the terminal keeps this PC's size; what the smaller font cannot fit scrolls. */
+.remote .term-host { overflow: auto; }
 .pane-restart { flex: 0 0 auto; padding: 2px 8px; background: #3a3220; color: var(--warn); font-size: 12px; }
 .hidden { display: none !important; }
 
@@ -86,6 +88,9 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .flag.errors { color: var(--warn); cursor: pointer; }
 .flag.env { color: var(--muted); font-size: 11px; cursor: help; }
 .flag.env.env-error { color: #ff6b6b; font-weight: 600; }
+.flag.remote-conn { color: var(--bad); font-weight: 600; cursor: help; }
+.flag.remote-on { color: var(--accent); cursor: help; }
+.flag.remote-on.remote-input { color: var(--warn); font-weight: 600; }
 
 /* ---- sidebar ---- */
 #sidebar { flex: 0 0 220px; overflow: auto; background: var(--chrome); border-right: 1px solid var(--line); font-size: 12px; user-select: none; }
@@ -117,6 +122,15 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .ov-btn.primary { border-color: var(--accent); }
 .ov-errors { width: min(900px, 94vw); }
 .ov-errors .ov-title { padding-bottom: 8px; }
+.ov-remote-line { padding: 3px 12px; font-size: 12px; white-space: pre-wrap; word-break: break-all; user-select: text; }
+.ov-token { display: flex; align-items: center; gap: 8px; padding: 6px 12px 12px; }
+.ov-token-label { color: var(--muted); }
+.ov-token-value { flex: 1; min-width: 0; font-family: Consolas, "Cascadia Mono", monospace; word-break: break-all; user-select: text; }
+.ov-qr { padding: 0 12px 12px; }
+.ov-qr:empty { display: none; }
+.ov-qr-img { width: 240px; height: 240px; background: #fff; }
+.ov-qr-img svg { display: block; width: 100%; height: 100%; }
+.ov-qr-note { margin-top: 6px; color: var(--muted); font-size: 12px; }
 .ov-error { padding: 3px 12px; font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; color: var(--warn); white-space: pre-wrap; word-break: break-all; user-select: text; }
 
 /* number picker */

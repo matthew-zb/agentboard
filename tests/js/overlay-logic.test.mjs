@@ -502,6 +502,18 @@ test('paletteItems: autostart entry shows the current state', () => {
   assert.equal(find({}), undefined); // state unknown → no entry
 });
 
+test('paletteItems: remote access entries right after autostart, none while the state is unknown', () => {
+  const ws = fixture();
+  const status = { on: false, clients: [] };
+  const items = paletteItems(ws, { bindings: {}, autostart: false, remote: status });
+  const i = items.findIndex((x) => x.action.type === 'autostart');
+  assert.deepEqual(items.slice(i + 1, i + 4).map((x) => x.action), [
+    { type: 'remote', op: 'on' }, { type: 'remote', op: 'info' }, { type: 'remote', op: 'reset' },
+  ]);
+  // remote browser (never asks) / a backend without remote_get: no entries
+  assert.equal(paletteItems(ws, { bindings: {} }).filter((x) => x.action.type === 'remote').length, 0);
+});
+
 test('envStatusFlag: failing items only, skipped marked, required highlighted', () => {
   const it = (id, ok, extra = {}) => ({ id, ok, detail: `${id} 상세`, fix: `${id} 조치`, skipped: false, required: false, ...extra });
   assert.equal(envStatusFlag(null), null);

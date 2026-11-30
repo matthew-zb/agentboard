@@ -1,6 +1,7 @@
 // node_modules 의 브라우저용 빌드를 src/vendor/ 로 복사한다 (번들러 없음, CDN 없음).
 // - xterm: ESM 빌드와 CSS
 // - 문서 탭(Task 14): marked, DOMPurify, KaTeX(+woff2 글꼴), highlight.js(코어 + 일부 언어), mermaid
+// - 폰 로그인 QR(원격 F7): qrcode-generator
 // 버전은 package.json 에 정확히 고정한다. 라이선스 파일은 src/vendor/licenses/ 에 함께 둔다.
 import { copyFileSync, mkdirSync, existsSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -89,3 +90,45 @@ const licenses = [
   ['mermaid/LICENSE', 'mermaid.LICENSE.txt'],
 ];
 for (const [from, to] of licenses) copy(from, `licenses/${to}`);
+
+// ---- phone login QR (remote F7): qrcode-generator — its ES module build, no dependencies.
+copy('qrcode-generator/dist/qrcode.mjs', 'qrcode.mjs');
+// The package ships no LICENSE file: its MIT notice is the header of dist/qrcode.mjs (kept in the
+// vendored copy). Write that header and the MIT terms it links to (fixed text: reproducible).
+{
+  const pkg = JSON.parse(readFileSync(need(join(nm, 'qrcode-generator/package.json')), 'utf8'));
+  if (pkg.license !== 'MIT') {
+    console.error(`qrcode-generator license is now ${pkg.license}: check it before vendoring`);
+    process.exit(1);
+  }
+  const header = readFileSync(need(join(nm, 'qrcode-generator/dist/qrcode.mjs')), 'utf8').match(/^(?:\/\/.*\r?\n)+/)[0];
+  const mit = [
+    'MIT License',
+    '',
+    'Copyright (c) 2009 Kazuhiko Arase',
+    '',
+    'Permission is hereby granted, free of charge, to any person obtaining a copy',
+    'of this software and associated documentation files (the "Software"), to deal',
+    'in the Software without restriction, including without limitation the rights',
+    'to use, copy, modify, merge, publish, distribute, sublicense, and/or sell',
+    'copies of the Software, and to permit persons to whom the Software is',
+    'furnished to do so, subject to the following conditions:',
+    '',
+    'The above copyright notice and this permission notice shall be included in all',
+    'copies or substantial portions of the Software.',
+    '',
+    'THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR',
+    'IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,',
+    'FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE',
+    'AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER',
+    'LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,',
+    'OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE',
+    'SOFTWARE.',
+  ].join('\n');
+  writeFileSync(
+    join(out, 'licenses', 'qrcode-generator.LICENSE.txt'),
+    `qrcode-generator ${pkg.version} (npm, license "${pkg.license}") ships no LICENSE file.\n` +
+      `Its notice, from the header of dist/qrcode.mjs:\n\n${header.replace(/\r\n/g, '\n')}\n${mit}\n`,
+  );
+  console.log('vendor: licenses/qrcode-generator.LICENSE.txt');
+}

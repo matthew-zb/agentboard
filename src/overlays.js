@@ -424,6 +424,109 @@ export function showErrors(lines) {
   });
 }
 
+// ---------------------------------------------------------------- 원격 접속 정보 (this PC only)
+
+const TOKEN_MASK = '••••••••••••••••';
+
+/**
+ * 「원격 접속 정보」 (remote spec §9.3): `lines` (remoteInfoLines — never the token) and the token,
+ * masked. The token enters the DOM only after 보기 (`reveal() → Promise<token>`); 복사 copies it
+ * without showing it (`copy(token)`). With 보기 the `.ov-qr` slot gets the phone-login QR
+ * (`qr(token) → Promise<svg markup | null>`, null = no Tailscale address → a note instead).
+ * Hiding or closing wipes the token text and the QR. Esc / Enter closes; V = 보기/가리기, C = 복사.
+ */
+export function remoteInfo(lines, { reveal, copy, qr = async () => null }) {
+  return open((finish, onCleanup) => {
+    const { back, box } = dialog('ov-errors ov-remote', () => finish(null));
+    box.appendChild(h('div', 'ov-title', '원격 접속 정보 — Esc: 닫기'));
+    const ul = h('ul', 'ov-error-list');
+    for (const l of lines) ul.appendChild(h('li', 'ov-remote-line', l));
+    box.appendChild(ul);
+    const row = h('div', 'ov-token');
+    const value = h('span', 'ov-token-value', TOKEN_MASK);
+    const show = h('button', 'ov-btn', '보기 (V)');
+    const copyBtn = h('button', 'ov-btn', '복사 (C)');
+    row.append(h('span', 'ov-token-label', '토큰:'), value, show, copyBtn);
+    box.appendChild(row);
+    const qrSlot = h('div', 'ov-qr'); // phone-login QR slot: filled after 보기, emptied by hide()
+    box.appendChild(qrSlot);
+    let shown = false;
+    let busy = false;
+    let closed = false;
+    const hide = () => {
+      shown = false;
+      value.textContent = TOKEN_MASK;
+      show.textContent = '보기 (V)';
+      qrSlot.replaceChildren();
+    };
+    const fillQr = async (token) => {
+      let svg = null;
+      let note = 'Tailscale 주소(tsHost)가 없어 QR 을 만들 수 없습니다';
+      try {
+        svg = await qr(token);
+      } catch (err) {
+        note = `QR 을 만들 수 없습니다: ${err}`;
+      }
+      if (closed || !shown) return; // hidden or closed meanwhile: nothing to show
+      if (svg) {
+        const img = h('div', 'ov-qr-img');
+        img.innerHTML = svg; // qr.js builds the markup from the module matrix only (no text)
+        qrSlot.replaceChildren(img, h('div', 'ov-qr-note', '폰 카메라로 찍으면 바로 로그인됩니다(Tailscale 로그인된 폰)'));
+      } else {
+        qrSlot.replaceChildren(h('div', 'ov-qr-note', note));
+      }
+    };
+    onCleanup(() => {
+      closed = true;
+      hide();
+      back.remove();
+    });
+    const toggle = async () => {
+      if (shown) return hide();
+      if (busy) return undefined;
+      busy = true;
+      try {
+        const token = await reveal();
+        if (closed) return undefined;
+        value.textContent = token;
+        show.textContent = '가리기 (V)';
+        shown = true;
+        await fillQr(token);
+      } catch (err) {
+        if (!closed) toast(err);
+      } finally {
+        busy = false;
+      }
+      return undefined;
+    };
+    const doCopy = async () => {
+      try {
+        await copy(await reveal());
+        toast('토큰을 복사했습니다', 'info');
+      } catch (err) {
+        toast(err);
+      }
+    };
+    show.addEventListener('mousedown', (e) => (e.preventDefault(), toggle()));
+    copyBtn.addEventListener('mousedown', (e) => (e.preventDefault(), doCopy()));
+    box.focus();
+    return {
+      cancelValue: null,
+      onKey(e) {
+        if (e.code === 'Escape' || isEnter(e)) {
+          finish(null);
+          return true;
+        }
+        if (e.ctrlKey && (e.code === 'KeyC' || e.code === 'KeyA')) return false; // copy the text
+        const plain = !e.ctrlKey && !e.altKey && !e.metaKey && !e.repeat;
+        if (plain && e.code === 'KeyV') toggle();
+        else if (plain && e.code === 'KeyC') doCopy();
+        return true;
+      },
+    };
+  });
+}
+
 /** Message above the status bar for TOAST_MS (newest at the bottom, at most 4). `kind: 'info'`
  * marks a success notice (errors are the default). */
 export function toast(message, kind = '') {
@@ -479,5 +582,25 @@ export function newTabWizard() {
       }).then((r) => (r ? r.value : null)),
     createTab: (cmd) => cfg.createTab(cmd),
     toast,
+  });
+}
+
+/** Remote 「자료 저장」 (spec §10.3): the browser's file picker (multiple); resolves [] on cancel. */
+export function pickFiles() {
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.multiple = true;
+    input.style.display = 'none';
+    input.addEventListener('change', () => {
+      resolve([...(input.files || [])]);
+      input.remove();
+    });
+    input.addEventListener('cancel', () => {
+      resolve([]);
+      input.remove();
+    });
+    document.body.appendChild(input);
+    input.click();
   });
 }
