@@ -21,6 +21,7 @@ pub mod proctree;
 pub mod profiles;
 pub mod roles;
 pub mod teams;
+pub mod todo;
 pub mod workspace;
 pub mod pty;
 pub mod ring;
