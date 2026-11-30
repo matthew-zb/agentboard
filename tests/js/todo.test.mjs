@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   elapsedMs, formatElapsed, localYmd, clockText, circled, todoCards, latestNote, prSegments,
   todoKeyAction, msToNextMinute, inboxJumpCommand,
 } from '../../src/todo-logic.js';
-import { buildTodo } from '../../src/todo.js';
+import { buildTodo, mountTodo, configureTodo } from '../../src/todo.js';
 
 const T = (iso) => Date.parse(iso);
 const todo = (id, state, extra = {}) => ({
@@ -218,4 +219,359 @@ test('cards: active/held/done classes, four lines, PR link, empty text', () => {
   assert.ok(open.textContent.includes('완료한 업무 (1) ▾'));
   const empty = buildTodo(fakeDoc(), { todos: [], items: {}, nowMs: now, today: '2026-11-30' });
   assert.ok(empty.textContent.includes('할일 없음 — dispatcher에게 말하면 추가합니다'));
+});
+
+// ---------------------------------------------------------------- the mounted applet (fake DOM + Tauri)
+// Same approach as dashboard.test.mjs (fakeDocument / setupDash / press), plus the simple
+// selectors todo.js queries ('.a.b', 'tag.a', '.a[data-x]') and a recorded minute timer.
+
+/** Minimal DOM: elements keep children/text/attributes/parents; any innerHTML use throws. */
+function fakeDom() {
+  const doc = { activeElement: null };
+  const camel = (s) => s.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+  const matches = (el, sel) => {
+    const m = /^([a-z]*)((?:\.[\w-]+)*)(?:\[data-([\w-]+)\])?$/.exec(sel);
+    if (!m) throw new Error(`fakeDom: unsupported selector ${sel}`);
+    if (!el.classList) return false;
+    if (m[1] && el.tagName !== m[1].toUpperCase()) return false;
+    if (!m[2].split('.').filter(Boolean).every((c) => el.classList.contains(c))) return false;
+    return !m[3] || el.dataset[camel(m[3])] != null;
+  };
+  const textNode = (t) => ({ tagName: '#text', children: [], textContent: String(t), contains: () => false });
+  const mk = (tag) => {
+    const classes = new Set();
+    const el = {
+      tagName: String(tag).toUpperCase(),
+      children: [],
+      parent: null,
+      dataset: {},
+      listeners: {},
+      _text: '',
+      title: '',
+      classList: {
+        add: (...c) => c.forEach((x) => classes.add(x)),
+        remove: (...c) => c.forEach((x) => classes.delete(x)),
+        toggle: (c, on) => ((on === undefined ? !classes.has(c) : on) ? classes.add(c) : classes.delete(c)),
+        contains: (c) => classes.has(c),
+      },
+      get className() {
+        return [...classes].join(' ');
+      },
+      set className(v) {
+        classes.clear();
+        String(v).split(/\s+/).filter(Boolean).forEach((c) => classes.add(c));
+      },
+      set textContent(v) {
+        this._text = String(v);
+        this.children = [];
+      },
+      get textContent() {
+        return this._text + this.children.map((c) => c.textContent).join('');
+      },
+      set innerHTML(_) {
+        throw new Error('innerHTML used');
+      },
+      append(...c) {
+        c.forEach((x) => this.appendChild(typeof x === 'string' ? textNode(x) : x));
+      },
+      appendChild(c) {
+        c.parent = this;
+        this.children.push(c);
+        return c;
+      },
+      replaceChildren(...c) {
+        this.children = [];
+        this.append(...c);
+      },
+      addEventListener(t, f) {
+        (this.listeners[t] ||= []).push(f);
+      },
+      removeEventListener(t, f) {
+        this.listeners[t] = (this.listeners[t] || []).filter((x) => x !== f);
+      },
+      contains(n) {
+        return n === this || this.children.some((c) => c.contains && c.contains(n));
+      },
+      closest(sel) {
+        for (let n = this; n; n = n.parent) if (matches(n, sel)) return n;
+        return null;
+      },
+      querySelectorAll(sel) {
+        return all(this).slice(1).filter((n) => matches(n, sel));
+      },
+      querySelector(sel) {
+        return this.querySelectorAll(sel)[0] || null;
+      },
+      focus() {
+        doc.activeElement = this;
+      },
+      remove() {
+        if (this.parent) this.parent.children = this.parent.children.filter((c) => c !== this);
+      },
+      scrollIntoView() {},
+    };
+    return el;
+  };
+  doc.createElement = mk;
+  doc.createTextNode = textNode;
+  doc.body = mk('body');
+  return doc;
+}
+
+const settle = async () => {
+  for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+};
+
+const TODOS = {
+  version: 1,
+  todos: [
+    { id: 't1', title: '정산 재실행', text: '', owner: 'billing', item: 'i1', state: 'active', started: '2026-11-30T09:00:00+09:00', heldMs: 0, heldSince: null, ended: null },
+    { id: 't2', title: '배포 확인', text: '', owner: 'ops', item: 'i2', state: 'held', started: '2026-11-30T09:00:00+09:00', heldMs: 0, heldSince: '2026-11-30T10:10:00+09:00', ended: null },
+    { id: 't3', title: '끝난 일', text: '', owner: 'ops', item: 'i3', state: 'done', started: '2026-11-30T09:00:00+09:00', heldMs: 0, heldSince: null, ended: '2026-11-30T10:40:00+09:00' },
+  ],
+};
+const ITEMS = {
+  version: 4,
+  items: [{ id: 'i1', timeline: [{ at: '2026-11-30T10:30:00+09:00', who: 'billing', kind: { type: 'note' }, text: 'PR https://github.com/a/b/pull/12 올림' }] }],
+  unknownOwners: [],
+};
+
+/**
+ * Fake Tauri (invoke + event listen), localStorage and minute timer. `todoList` answers each
+ * todo_list call (default: TODOS). Timers of 1 s or more (the minute timer) are recorded in
+ * `t.timers` and never run by themselves; `t.cleared` holds what clearTimeout got.
+ */
+function setupTodo({ todoList = async () => TODOS } = {}) {
+  const t = { calls: [], listeners: {}, opened: [], urls: [], toasts: [], timers: [], cleared: [], storage: new Map() };
+  globalThis.document = fakeDom();
+  globalThis.__TAURI__ = {
+    core: {
+      invoke: async (cmd, args) => {
+        t.calls.push([cmd, args]);
+        if (cmd === 'todo_list') return todoList();
+        if (cmd === 'inbox_list') return ITEMS;
+        return null;
+      },
+    },
+    event: {
+      listen: async (ev, cb) => {
+        (t.listeners[ev] ||= []).push(cb);
+        return () => {
+          t.listeners[ev] = t.listeners[ev].filter((x) => x !== cb);
+        };
+      },
+    },
+  };
+  globalThis.localStorage = {
+    getItem: (k) => (t.storage.has(k) ? t.storage.get(k) : null),
+    setItem: (k, v) => t.storage.set(k, String(v)),
+  };
+  t.realSetTimeout = globalThis.setTimeout;
+  t.realClearTimeout = globalThis.clearTimeout;
+  globalThis.setTimeout = (fn, ms, ...a) => {
+    if (!(ms >= 1000)) return t.realSetTimeout(fn, ms, ...a);
+    const timer = { fn, ms };
+    t.timers.push(timer);
+    return timer;
+  };
+  globalThis.clearTimeout = (id) => {
+    if (t.timers.includes(id)) t.cleared.push(id);
+    else t.realClearTimeout(id);
+  };
+  t.emit = (ev) => (t.listeners[ev] || []).forEach((cb) => cb({ payload: { version: 9 } }));
+  t.count = (cmd) => t.calls.filter((c) => c[0] === cmd).length;
+  configureTodo({
+    openItem: (itemId, fromPane) => t.opened.push([itemId, fromPane]),
+    openUrl: (url) => t.urls.push(url),
+    toast: (m) => t.toasts.push(String(m)),
+  });
+  return t;
+}
+
+function teardownTodo(t, view) {
+  view.dispose();
+  globalThis.setTimeout = t.realSetTimeout;
+  globalThis.clearTimeout = t.realClearTimeout;
+  delete globalThis.document;
+  delete globalThis.__TAURI__;
+  delete globalThis.localStorage;
+}
+
+const press = (root, code, extra = {}) => {
+  const ev = { code, target: root, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, isComposing: false, repeat: false, defaultPrevented: false, ...extra };
+  ev.preventDefault = () => {
+    ev.defaultPrevented = true;
+  };
+  ev.stopPropagation = () => {};
+  for (const f of root.listeners.keydown || []) f(ev);
+  return ev;
+};
+
+const mouse = (root, target, extra = {}) => {
+  const ev = { target, button: 0, defaultPrevented: false, ...extra };
+  ev.preventDefault = () => {
+    ev.defaultPrevented = true;
+  };
+  for (const f of root.listeners.mousedown || []) f(ev);
+  return ev;
+};
+
+const hasClass = (c) => (e) => !!(e.classList && e.classList.contains(c));
+const cardsOf = (root) => all(root).filter(hasClass('todo-card'));
+const idsOf = (root) => cardsOf(root).map((c) => c.dataset.id);
+const selOf = (root) => cardsOf(root).filter(hasClass('sel')).map((c) => c.dataset.id);
+
+test('mounted: reads todo_list and inbox_list once, draws the cards and the ↳ note; events re-read', async () => {
+  const t = setupTodo();
+  const v = mountTodo('todo-pane');
+  try {
+    await settle();
+    assert.deepEqual([t.count('todo_list'), t.count('inbox_list')], [1, 1]);
+    assert.deepEqual(t.calls.find((c) => c[0] === 'inbox_list')[1], { showDone: true }, 'notes of done items too');
+    assert.deepEqual(idsOf(v.el), ['t1', 't2'], 'done card folded');
+    assert.ok(v.el.textContent.includes('↳ ') && v.el.textContent.includes('PR #12'), v.el.textContent);
+    assert.deepEqual(selOf(v.el), ['t1'], 'first card selected');
+    t.emit('todo-changed');
+    await settle();
+    assert.deepEqual([t.count('todo_list'), t.count('inbox_list')], [2, 1]);
+    t.emit('inbox-changed');
+    await settle();
+    assert.deepEqual([t.count('todo_list'), t.count('inbox_list')], [2, 2]);
+  } finally {
+    teardownTodo(t, v);
+  }
+});
+
+test('mounted keys: j selects the next card, Enter opens its inbox item, z unfolds/folds done, chords ignored', async () => {
+  const t = setupTodo();
+  const v = mountTodo('todo-pane');
+  try {
+    await settle();
+    const root = v.el;
+    assert.ok(press(root, 'KeyJ').defaultPrevented);
+    assert.deepEqual(selOf(root), ['t2']);
+    assert.ok(press(root, 'Enter').defaultPrevented);
+    assert.deepEqual(t.opened, [['i2', 'todo-pane']]);
+    // z: done cards shown (and remembered), again: folded
+    press(root, 'KeyZ');
+    assert.deepEqual(idsOf(root), ['t1', 't2', 't3']);
+    assert.ok(cardsOf(root)[2].classList.contains('done'));
+    assert.ok(root.textContent.includes('완료한 업무 (1) ▾'));
+    assert.equal(t.storage.get('agentboard.todo.showDone'), '1');
+    press(root, 'KeyJ');
+    assert.deepEqual(selOf(root), ['t3'], 'j walks into the unfolded done cards');
+    press(root, 'KeyZ');
+    assert.deepEqual(idsOf(root), ['t1', 't2']);
+    assert.equal(t.storage.get('agentboard.todo.showDone'), '0');
+    assert.deepEqual(selOf(root), ['t2'], 'a folded selection falls back to its neighbour');
+    // app chords belong to the key router: nothing moves, nothing opens
+    assert.equal(press(root, 'KeyJ', { altKey: true }).defaultPrevented, false);
+    assert.equal(press(root, 'Enter', { ctrlKey: true }).defaultPrevented, false);
+    assert.deepEqual(selOf(root), ['t2']);
+    assert.deepEqual(t.opened, [['i2', 'todo-pane']]);
+    // a key the router already took is not handled again
+    press(root, 'KeyK', { defaultPrevented: true });
+    assert.deepEqual(selOf(root), ['t2']);
+    // Tab never moves focus out of the applet
+    assert.ok(press(root, 'Tab').defaultPrevented);
+  } finally {
+    teardownTodo(t, v);
+  }
+});
+
+test('mounted mouse: PR link opens the browser, the fold line toggles, a card click selects', async () => {
+  const t = setupTodo();
+  const v = mountTodo('todo-pane');
+  try {
+    await settle();
+    const root = v.el;
+    const pr = () => all(root).find(hasClass('todo-pr'));
+    assert.ok(mouse(root, pr()).defaultPrevented, 'keeps DOM focus where it is');
+    assert.deepEqual(t.urls, ['https://github.com/a/b/pull/12']);
+    mouse(root, pr(), { button: 2 });
+    assert.equal(t.urls.length, 1, 'right button does not open');
+    mouse(root, all(root).find(hasClass('todo-done-toggle')));
+    assert.deepEqual(idsOf(root), ['t1', 't2', 't3']);
+    mouse(root, all(cardsOf(root)[1]).find(hasClass('todo-title')));
+    assert.deepEqual(selOf(root), ['t2']);
+    assert.deepEqual(t.opened, [], 'a click only selects');
+  } finally {
+    teardownTodo(t, v);
+  }
+});
+
+test('mounted: a late older todo_list answer is dropped; a failed read shows the error line', async () => {
+  const pending = [];
+  const t = setupTodo({ todoList: () => new Promise((resolve, reject) => pending.push({ resolve, reject })) });
+  const v = mountTodo('todo-pane');
+  try {
+    await settle();
+    pending[0].resolve({ version: 5, todos: [TODOS.todos[0]] });
+    await settle();
+    assert.deepEqual(idsOf(v.el), ['t1']);
+    t.emit('todo-changed');
+    t.emit('todo-changed');
+    await settle();
+    assert.equal(pending.length, 3);
+    pending[2].resolve({ version: 7, todos: TODOS.todos.slice(0, 2) });
+    await settle();
+    assert.deepEqual(idsOf(v.el), ['t1', 't2']);
+    pending[1].resolve({ version: 6, todos: [] }); // older request, older version: dropped
+    await settle();
+    assert.deepEqual(idsOf(v.el), ['t1', 't2']);
+    assert.ok(!v.el.textContent.includes('할일 없음'));
+    t.emit('todo-changed');
+    await settle();
+    pending[3].reject('디스크 오류');
+    await settle();
+    assert.ok(v.el.textContent.includes('할일 목록을 읽을 수 없습니다: 디스크 오류'), v.el.textContent);
+    assert.deepEqual(idsOf(v.el), ['t1', 't2'], 'the last list stays');
+  } finally {
+    teardownTodo(t, v);
+  }
+});
+
+test('mounted minute timer: next minute, elapsed text only, re-armed; dispose clears it and unlistens', async () => {
+  const t = setupTodo();
+  const v = mountTodo('todo-pane');
+  try {
+    await settle();
+    assert.equal(t.timers.length, 1);
+    assert.ok(t.timers[0].ms > 0 && t.timers[0].ms <= 60000, String(t.timers[0].ms));
+    const span = () => all(v.el).find((e) => hasClass('todo-elapsed')(e) && e.dataset.id === 't2');
+    const node = span();
+    const before = node.textContent;
+    assert.ok(before.endsWith(' (멈춤)'), before);
+    node.textContent = 'x';
+    t.timers[0].fn(); // the minute, same day: elapsed texts only
+    assert.equal(span(), node, 'cards not rebuilt');
+    assert.equal(node.textContent, before);
+    assert.deepEqual([t.count('todo_list'), t.count('inbox_list')], [1, 1], 'no IPC on a tick');
+    assert.equal(t.timers.length, 2, 're-armed');
+    // dispose: the armed timer is cleared and both events are no longer heard
+    v.dispose();
+    assert.deepEqual(t.cleared, [t.timers[1]]);
+    await settle(); // unlisten functions arrive as promises (api.on)
+    assert.deepEqual([t.listeners['todo-changed'].length, t.listeners['inbox-changed'].length], [0, 0]);
+    t.emit('todo-changed');
+    t.emit('inbox-changed');
+    await settle();
+    assert.deepEqual([t.count('todo_list'), t.count('inbox_list')], [1, 1]);
+    t.timers[1].fn(); // a tick that raced the dispose does nothing
+    assert.equal(t.timers.length, 2);
+  } finally {
+    teardownTodo(t, v); // dispose twice is a no-op
+  }
+});
+
+test('app.js mounts kind "todo" and wires card Enter to the inbox applet', () => {
+  const src = readFileSync(new URL('../../src/app.js', import.meta.url), 'utf8');
+  assert.match(src, /kind === 'todo' \? mountTodo\(paneId\)/);
+  const start = src.indexOf('configureTodo({');
+  assert.ok(start > 0, 'configureTodo is called');
+  const cfg = src.slice(start, src.indexOf('\n});', start));
+  assert.match(cfg, /inboxJumpCommand\(current\.workspace, fromPane\)/);
+  assert.match(cfg, /revealInboxItem\(itemId\)/);
+  assert.match(cfg, /enqueue\(/, 'a user action, queued like keys');
+  assert.match(cfg, /docOpenUrl\(url\)/);
 });
