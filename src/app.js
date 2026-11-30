@@ -53,6 +53,7 @@ import {
   promptText,
   choose,
   pickDoc,
+  pickFiles,
 } from './overlays.js';
 import { mountInbox, configureInbox, setInboxFocus, revealInboxItem } from './inbox.js';
 import { mountTodo, configureTodo } from './todo.js';
@@ -64,8 +65,17 @@ import { configureCopyMode, toggleCopyMode, copyActive, pruneCopySessions } from
 import { pickCommands, paletteItems, missingDirsFlow, closeFlow, envStatusFlag, reloadFlow, closeTabInfo, closeTabFlow } from './overlay-logic.js';
 import { hiddenAttentionTabs, statusEntryText } from './attention-logic.js';
 import { focusFlag, makeFocusSync } from './focus-logic.js';
+import { connectionFlag, reconnectEvents } from './remote-logic.js';
 
 const $ = (id) => document.getElementById(id);
+
+// Remote browser (remote spec §10): `remote` class for its styles; a phone login QR that landed
+// on an existing session leaves no token in the address bar (spec §5.2).
+if (api.isRemote()) {
+  document.documentElement.classList.add('remote');
+  if (globalThis.location.hash.startsWith('#t=')) history.replaceState(null, '', location.pathname + location.search);
+}
+let remoteConn = 'connecting'; // remote only: transport state for the status bar flag
 
 let current = null; // last rendered Snapshot
 let builtSig = null; // layoutSignature of the split DOM currently mounted
@@ -191,8 +201,8 @@ async function pick(kind) {
 
 async function openPalette() {
   if (!current || overlayOpen()) return;
-  // login autostart state for its entry (unknown → no entry)
-  const autostart = await api.autostartGet().catch(() => null);
+  // login autostart state for its entry (unknown → no entry; remote: never — this PC only)
+  const autostart = api.isRemote() ? null : await api.autostartGet().catch(() => null);
   if (!current || overlayOpen()) return;
   const items = paletteItems(current.workspace, { bindings, has: hasCommand, autostart, focus: focusSync.state });
   return palette(items.map((it) => ({ label: it.label, hint: it.hint, run: () => runPaletteAction(it.action) })));
@@ -476,6 +486,10 @@ function renderStatus(snap) {
   renderAttentionList($('status').querySelector('.status-attn'), snap);
   const flags = $('status').querySelector('.status-flags');
   flags.replaceChildren();
+  if (api.isRemote()) {
+    const rc = connectionFlag(remoteConn);
+    if (rc) flags.appendChild(flag(rc, 'remote-conn', '이 PC 와의 연결이 끊겨 다시 연결하는 중입니다'));
+  }
   const fm = focusFlag(focusSync.state);
   if (fm) flags.appendChild(flag(fm.text, 'focus-mode', fm.title));
   if (s.sync) flags.appendChild(flag('[SYNC]', 'sync', '입력 동기화: 이 탭의 모든 실행 중 창에 입력이 전달됩니다'));
@@ -630,7 +644,7 @@ configurePanes({
           ? mountMemo(paneId)
           : kind === 'dashboard' ? mountDashboard(paneId) : kind === 'todo' ? mountTodo(paneId) : null,
 });
-configureInbox({ toast, confirm, promptText, choose, onOpenFile: openDoc });
+configureInbox({ toast, confirm, promptText, choose, onOpenFile: openDoc, pickFiles });
 configureDocView({ toast, prompt, choose });
 configureMemo({ render: renderMarkdown, loadImages, confirm, toast });
 // Enter / double-click on a dashboard row focuses that pane (a user action, queued like keys)
@@ -664,6 +678,18 @@ api.onWorkspaceChanged((snap) => {
   render(snap);
   refreshEnv();
 });
+// Remote (spec §6.5): events missed while disconnected — after a reconnect (same app run) re-read
+// the model and let every view re-read its data; pane.js re-attaches the terminals itself.
+if (api.isRemote()) {
+  api.onReconnect(() => {
+    api.snapshot().then(render, showError);
+    for (const [name, payload] of reconnectEvents(current && current.workspace)) api.emitLocal(name, payload);
+  });
+  api.onConnection((s) => {
+    remoteConn = s;
+    if (current) renderStatus(current);
+  });
+}
 api.on('env-changed', refreshEnv);
 refreshEnv();
 // 집중근무 / 전달 멈춤: re-read on every change (palette or the dispatcher's MCP focus_set)

@@ -481,3 +481,23 @@ export function newTabWizard() {
     toast,
   });
 }
+
+/** Remote 「자료 저장」 (spec §10.3): the browser's file picker (multiple); resolves [] on cancel. */
+export function pickFiles() {
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.multiple = true;
+    input.style.display = 'none';
+    input.addEventListener('change', () => {
+      resolve([...(input.files || [])]);
+      input.remove();
+    });
+    input.addEventListener('cancel', () => {
+      resolve([]);
+      input.remove();
+    });
+    document.body.appendChild(input);
+    input.click();
+  });
+}
