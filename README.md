@@ -11,6 +11,7 @@ Claude Code 같은 CLI 에이전트를 **그룹 → 탭 → 분할 창** 구조�
 - 종료 후 재실행하면 그룹·탭·레이아웃·포커스를 복원(각 창의 프로세스는 다시 실행)
 - 앱 종료 시 실행 중인 에이전트 수를 보여주고 확인, Job Object로 자식 프로세스 트리까지 정리
 - (2단계) 상시업무 운영: dispatcher·handover·업무별 Manager·임시 팀(리드·팀원) 역할 에이전트, 앱 내장 MCP 서버, dispatcher 옆 인박스 애플릿, 마크다운 문서 탭, 야간 정기 정리, 로그인 시 자동 실행 — 아래 [2단계](#2단계--상시업무-운영-역할-에이전트) 참고
+- 원격 접속: 다른 기기의 브라우저(안드로이드 크롬 포함)에서 Tailscale을 거쳐 같은 화면으로 일하기(기본 꺼짐) — 아래 [원격 접속](#원격-접속-tailscale) 참고
 
 ## 설치·개발·빌드
 
@@ -47,6 +48,7 @@ npx tauri build    # 릴리스 빌드 → src-tauri/target/release/bundle/nsis/*
 | `roles/*.md` | `<workspaceRoot>/.agentboard/roles/` | (2단계) 역할 지시 파일 |
 | `inbox/*.json` | `<workspaceRoot>/.agentboard/inbox/` | (2단계) 인박스 항목(앱이 저장) |
 | `nightly.json` | `%APPDATA%/agentboard/` | (2단계) 야간 정리를 마지막으로 돈 날짜 |
+| `remote.json` · `remote-token` | `%APPDATA%/agentboard/` | 원격 접속 설정·토큰. 원격 접속을 처음 켤 때 생김 — [원격 접속](#원격-접속-tailscale) |
 
 첫 실행 시 `.agentboard/`가 없으면 내장 기본값(`claude`·`cmd`·`powershell` 프로필, `dispatcher`·`dispatcher-inbox`·`handover`·`manager`·`solo`·`team-3` 템플릿, 역할 지시 `roles/*.md`, 키 설정, 그리고 dispatcher 옆에 인박스를 두는 시작용 `config.json`)으로 생성합니다. 이미 있는 `.agentboard/`에는 빠진 기본 파일만 추가하고 사용자 파일은 절대 덮어쓰지 않습니다(`config.json`은 새로 설치할 때만 만듭니다). 같은 이름의 사용자 파일이 우선합니다. 모든 JSON은 로드 시 검증하며, 오류는 `파일:줄:열 — 원인` 형태로 상태 표시줄 `[설정 오류 N]`(클릭하거나 팔레트에서 열기)에 표시됩니다.
 
@@ -329,6 +331,55 @@ AgentBoard 창들의 상태를 한 화면에 모은 탭입니다(하나만 열�
 - `node scripts/import-registry.mjs <registry.json> --only <세션,…> [--root <workspaceRoot>]` — 기존 세션 등록부(session-board `registry.json`)에서 고른 `regular[]` 세션을 Manager 탭 설정으로 바꿔 **화면에만 출력합니다(dry-run, 파일을 하나도 쓰지 않음)**. `--root`를 생략하면 등록부 디스패처 항목의 dir을 씁니다.
 - 출력: `config.json`(dispatcher `dispatcher-inbox`, control | work 그룹, `nightlyRefresh: null`, holla 전체 경로 점검, 메모 vi 편집 `"memo": {"vi": true}`), `startupPrompt`가 있는 세션의 탭별 템플릿(`<세션>-start`), 공존 기간 안내를 붙인 `roles/dispatcher.md`·`roles/manager.md`.
 - 이미 있는 파일은 `*.imported.*` 이름으로 표시할 뿐 **덮어쓰지 않습니다** — 내용을 확인한 뒤 직접 반영하세요. 디스패처(`workspace-07`)·handover·workspaceRoot 밖 폴더는 탭으로 만들지 않고 경고합니다.
+
+## 원격 접속 (Tailscale)
+
+다른 기기의 브라우저(PC 크롬, 안드로이드 크롬)에서 이 PC의 AgentBoard와 **같은 화면**으로 일합니다. 화면과 탭 선택은 이 PC와 공유되고(미러 — 원격에서 탭을 바꾸면 이 PC 화면도 바뀝니다), 터미널 크기는 이 PC 창을 따릅니다. **기본은 꺼져 있고**, 앱을 다시 시작하면 다시 꺼집니다. 연결은 Tailscale Serve만 씁니다(ngrok·Funnel 같은 공개 인터넷 노출 없음).
+
+**준비(한 번)**
+
+1. 이 PC와 접속할 기기에 Tailscale을 설치하고 같은 tailnet에 로그인합니다.
+2. Tailscale 관리 콘솔의 DNS 페이지에서 MagicDNS와 HTTPS Certificates를 켭니다([Enabling HTTPS](https://tailscale.com/kb/1153/enabling-https)). 기기 이름이 공개 인증서 기록(CT 로그)에 남으니 이름에 민감한 내용을 넣지 마세요.
+3. 이 PC에서 Serve를 켭니다([tailscale serve](https://tailscale.com/kb/1242/tailscale-serve)). `https://<PC>.<tailnet>.ts.net`이 `http://127.0.0.1:47615`로 넘어가고, `--bg`라 재부팅 뒤에도 유지됩니다. 포트는 `remote.json`의 `port`와 같아야 합니다.
+
+   ```powershell
+   tailscale serve --bg 47615        # 켜기
+   tailscale serve status            # 확인 — 여기 나오는 <PC>.<tailnet>.ts.net 이 tsHost
+   tailscale serve --https=443 off   # 끄기 (tailscale serve reset 은 Serve 설정을 전부 지움)
+   ```
+
+   이 명령 조합은 위 문서에 나온 플래그를 조합한 것입니다. 설치한 Tailscale 판에서 `tailscale serve --help`로 한 번 확인하세요.
+4. 팔레트 「원격 접속 켜기」를 한 번 누르면 `%APPDATA%/agentboard/remote.json`이 생깁니다(그 전에는 없습니다). `tsHost`(serve status의 `<PC>.<tailnet>.ts.net`, `https://` 없이)와 `allowedLogins`(접속을 허락할 Tailscale 로그인 이름, 보통 이메일)를 채우고 원격을 껐다 켜세요(켤 때마다 다시 읽습니다). `tsHost`나 `allowedLogins`가 비어 있으면 Tailscale을 거친 접속은 모두 거부되고, 같은 PC의 `http://127.0.0.1:47615` 시험만 됩니다.
+
+   ```json
+   { "port": 47615, "tsHost": "pc.tailnet.ts.net", "allowedLogins": ["me@example.com"] }
+   ```
+
+**쓰기**
+
+- 이 PC: 팔레트 「원격 접속 켜기」 → 「원격 접속 정보」에서 토큰 「보기」(또는 「복사」).
+- 다른 기기: `https://<PC>.<tailnet>.ts.net` → 로그인 화면에 토큰 입력. 로그인은 30일 유지되지만 원격 끄기·토큰 새로 만들기·앱 종료 때 풀리므로 다시 넣어야 합니다.
+- 폰: 「원격 접속 정보」에서 「보기」를 누르면 토큰과 함께 QR이 나옵니다. Tailscale에 로그인된 폰의 카메라로 찍으면 바로 로그인됩니다. 토큰은 주소의 `#` 뒤에 있어 서버로 가지 않고, 로그인 화면이 곧바로 주소창에서 지웁니다. 다만 QR 스캐너 앱이 읽은 주소를 기록에 남길 수 있으니, 걱정되면 로그인한 뒤 「원격 접속 토큰 새로 만들기」를 하세요(접속 중인 기기는 끊기고 다시 로그인해야 합니다). `tsHost`가 비어 있으면 QR 대신 안내 문구가 나옵니다.
+- 안드로이드: Tailscale 앱 로그인 → 크롬으로 접속 → 메뉴 「홈 화면에 추가」(앱처럼 전체 화면으로 열림).
+- 같은 PC에서 시험: 크롬으로 `http://127.0.0.1:47615`.
+
+**원격에서 다른 것**
+
+- 문서·할일의 링크는 그 기기의 브라우저에서 열립니다(이 PC에는 브라우저가 뜨지 않습니다).
+- 인박스 「자료 저장」(`s`)은 경로 입력 대신 파일 선택 → 업로드입니다(파일당 25MB까지).
+- 앱 종료·로그인 시 자동 실행·창 닫기·원격 접속 켜기/끄기·정보·토큰은 원격에서 할 수 없습니다(팔레트에도 없습니다).
+- 터미널은 이 PC 창의 크기(열·행) 그대로 그립니다. 열이 다 들어가도록 글꼴을 줄이고(최소 9px), 그래도 넘치면 가로로 스크롤합니다.
+- `Ctrl+W`·`Ctrl+T`·`Ctrl+N` 같은 브라우저 단축키는 브라우저가 먼저 가져갑니다. 홈 화면 앱으로 쓰기를 권합니다.
+- 연결이 끊기면 상태 표시줄에 `원격 연결 끊김 — 다시 연결 중`이 보이고 저절로 다시 붙습니다(터미널 내용은 다시 받아 그립니다). 로그인이 풀렸으면 로그인 화면으로, 앱이 다시 시작됐으면 페이지를 새로 읽습니다. 접속 수 초과(동시에 8개)나 허용되지 않은 주소면 계속 다시 연결을 시도하며 상태 표시줄에 끊김이 보입니다.
+
+**이 PC 표시**: 상태 표시줄 오른쪽에 켜져 있으면 `원격 켜짐`, 접속이 있으면 `원격 N`(마우스를 올리면 계정·접속 시각), 원격에서 무언가 바꾸면 3초 동안 `원격 입력 중`이 보입니다. 꺼져 있으면 아무것도 보이지 않습니다. 입력 잠금은 없습니다 — 같은 창에 이 PC와 원격에서 동시에 치면 입력이 섞입니다.
+
+**보안 주의**
+
+- **`tailscale funnel`은 쓰지 마세요.** 공개 인터넷에 열립니다(앱은 Funnel 요청을 거부하지만, 열지 않는 것이 먼저입니다).
+- 허용 계정은 최소로 두고, 토큰은 남에게 주지 말고, 안 쓸 때는 원격을 끄세요. 태그 기기(tagged device)는 신원 정보가 없어 접속할 수 없습니다.
+- 공용 PC에서 쓰지 마세요. 회사 보안 정책을 확인하세요 — 터미널 내용이 이 PC 밖의 기기로 나갑니다.
+- 원격 서버는 `127.0.0.1`에만 열리고(`0.0.0.0`·사내망 주소에 열지 않음), 에이전트용 제어 서버(`/mcp`·`/hook`)와 섞이지 않습니다. 같은 PC에서 `127.0.0.1`로 접속해도 토큰이 필요합니다. 토큰은 `%APPDATA%/agentboard/remote-token`에 있고 「원격 접속 토큰 새로 만들기」로 바꿉니다.
 
 ## 키 배치
 
