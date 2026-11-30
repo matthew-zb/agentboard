@@ -675,7 +675,7 @@ control.rs 구현 지침: `server/discover`에는 **정확히 HTTP 200 + JSON-RP
 자동 테스트는 정렬·키 매핑·버튼 조건·텍스트만 렌더(가짜 DOM)와 백엔드 메시지 형식·타임라인·dispatcher 미실행 오류까지 본다. 아래는 실제 앱에서 확인할 항목이다. (Task 13 이후: 기본 템플릿 `dispatcher-inbox`가 이 배치이고 새 설치의 시작용 config.json이 그것을 쓴다.) 기존 설치라면 `config.dispatcher.template`을 `dispatcher-inbox`로 지정하고 확인한다(저장된 workspace.json이 있으면 dispatcher 탭이 예전 레이아웃으로 복원되므로 그 파일을 치워 둔 뒤 실행). 결과를 이 절에 적을 것.
 
 1. **지시 → dispatcher 화면에 전달**: manager 탭 세션에게 `inbox_post`로 항목을 하나 올리게 한다. 애플릿 목록에 굵게(안 읽음) 나타나는지, `j/k`·`Enter`로 상세가 보이는지 확인. `i` → 여러 줄 지시 입력 → `Ctrl+Enter`. dispatcher 터미널에 `[AgentBoard] 인박스 지시 — 항목 <id> (<담당>): <제목>` 메시지가 새 턴으로 들어오고, dispatcher가 담당 Manager에게 전달하는지 확인. 항목은 "진행 중", 타임라인에 "지시"가 남아야 한다.
-   - 실시 결과 10-26 | 보류(사용자 실시) | dispatcher가 Manager에게 넘기는 것은 Claude 동작. 자동: 지시 메시지 형식·타임라인 "지시"·진행 중 전환 `inbox_instruct_relays_to_dispatcher_and_records`(src-tauri/src/bridge/tests.rs), 실세션 파이프 전달은 Task 7 검증, 키 `keyAction maps plain keys by code; modifiers, composing and repeats of one-shot actions are ignored`(tests/js/inbox.test.mjs)
+   - 실시 결과 10-26 | 보류(사용자 실시) | dispatcher가 Manager에게 넘기는 것은 Claude 동작. 자동: 지시 메시지 형식·타임라인 "지시"·진행 중 전환 `inbox_todo_request_asks_the_dispatcher_and_records`(src-tauri/src/bridge/tests.rs) — 할일 목록(11-30) 뒤로 「지시 (i)」는 「할일로 (i)」이고 타임라인은 「할일 추가 요청」(i 저장)·「할일」(`todo_add`, 진행 중 전환 `todo_add_records_and_tells_the_manager_directly`(src-tauri/src/mcp_tools.rs)), 실세션 파이프 전달은 Task 7 검증, 키 `keyAction maps plain keys by code; modifiers, composing and repeats of one-shot actions are ignored`(tests/js/inbox.test.mjs)
 2. **입력 중 dispatcher 입력란 무손상**: dispatcher 입력란에 글자를 반쯤 쳐 둔 채 `Alt+l`로 애플릿에 가서 `i`로 지시를 보낸다. 지시 입력창에서 `j/k/h/c`를 쳐도 목록이 움직이지 않아야 하고, 돌아왔을 때 dispatcher 입력란의 글자가 그대로여야 한다(브리지는 pipe로 보내므로 입력란에 타이핑하지 않는다).
    - 실시 결과 10-26 | 보류(사용자 실시) | Claude 입력란 보존은 실제 TUI. 자동: 브리지는 파이프로 전달(입력란에 타이핑 없음) `bridge_writes_auth_line_and_envelope_to_inbox_pipe`(src-tauri/src/bridge/tests.rs), `fresh_registration_is_preferred_over_fallback`(src-tauri/src/bridge/tests.rs)
 3. **앱 단축키 우선**: 애플릿에 포커스가 있을 때 `Alt+h/l`, `Alt+1..`, `Ctrl+Alt+…` 등 1단계 단축키가 그대로 동작해야 한다.
@@ -832,3 +832,14 @@ control.rs 구현 지침: `server/discover`에는 **정확히 HTTP 200 + JSON-RP
 2. **Manager 거부**: 끝나지 않은 인박스 항목이나 진행 중인 팀이 있는 Manager 탭을 닫으면 거부되고, 오류 보기에 건수와 정리 방법이 다 보이는지. 정리한 뒤 닫으면 config.json `tabs`에서 빠지고 폴더·이슈는 남는지.
 3. **dispatcher에게 말로**: "X 상시업무 닫아줘"에 dispatcher가 `close_manager_tab`을 부르고, 거부되면 이유를 그대로 전하는지. handover 탭을 닫아 달라고 하면 팔레트로 닫으라고 안내하는지.
 4. **Alt+x**: Manager·handover 창에서 `Alt+x`를 누르면 창이 닫히지 않고 "팔레트의 '현재 탭 닫기'로 탭을 닫으세요"가 보이는지.
+
+## 할일 목록 수동 확인 (사용자 확인 필요, 미실시)
+
+1. **카드**: dispatcher에게 「billing에 ○○ 할일 추가」 → 할일 창에 진행 카드(① ⏳ 진행 · billing / 제목 / 시작 HH:MM · 경과 0분)가 생기고 billing 창에 `[AgentBoard] 할일 — 항목 …` 메시지가 오는지. 인박스 항목이 진행 중인지.
+2. **분 단위 갱신**: 1~2분 기다리면 경과가 매 분 정각에 바뀌는지(다른 창의 출력과 무관).
+3. **진행 메모**: Manager가 `inbox_note`(PR 주소 포함)를 남기면 카드 4줄 `↳ HH:MM …`과 `PR #번호`가 보이고 클릭하면 브라우저가 열리는지.
+4. **조정**: 말로 맨 위로·보류·재개·삭제·초기화(dispatcher가 확인을 받는지) → 순서·⏸ 보류(경과 멈춤, 「(멈춤)」)·카드 사라짐과 Manager 창의 「먼저/보류/재개/취소」 메시지.
+5. **인박스 「할일로 (i)」**: 첫 줄 제목 + 지시 → dispatcher 창에 「할일 추가 요청」 → dispatcher가 `todo_add` → 카드 생성. 완료 항목·담당 없는 항목은 거부 문구.
+6. **끝**: Manager가 `inbox_propose_close` → 그 항목의 카드가 `완료한 업무 (N)`으로 가고 걸린 시간이 고정. `z`로 펼치기, `Enter`로 인박스 항목이 펼쳐지는지.
+7. **Manager가 꺼져 있을 때**: `todo_add`가 거부되고 dispatcher가 이유를 전하는지.
+8. **이행**: 이미 쓰던 설치에서 README 절차대로 템플릿·역할 사본·workspace.json을 바꾼 뒤 dispatcher 탭이 인박스/할일/메모 세 칸으로 뜨는지.
