@@ -165,7 +165,7 @@ struct RawApplet {
 
 /// Applet kinds the frontend knows: the inbox, the memo (`MEMO.md`, below the inbox) and the
 /// work-status dashboard (normally its own "상태" tab, `OpenDashboard`).
-pub const APPLET_KINDS: [&str; 3] = ["inbox", "memo", "dashboard"];
+pub const APPLET_KINDS: [&str; 4] = ["inbox", "memo", "dashboard", "todo"];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1782,7 +1782,7 @@ mod tests {
     /// Memo (spec 2026-10-26 §2): the dispatcher's right column is split top/bottom —
     /// inbox 65 : memo 35 — and the user resizes it with the existing border drag / keys.
     #[test]
-    fn dispatcher_inbox_template_has_memo_below_inbox() {
+    fn dispatcher_inbox_template_has_todo_between_inbox_and_memo() {
         let (file, text) = DEFAULT_TEMPLATES.iter().find(|(n, _)| *n == "dispatcher-inbox.json").unwrap();
         let t = parse_template(text, Path::new(file)).unwrap();
         assert!(validate_template(&t, Path::new(file), &agents(&["claude"])).is_empty());
@@ -1792,7 +1792,7 @@ mod tests {
         let LayoutNode::Split { dir: Dir::Vertical, sizes, children: column, .. } = &children[1] else {
             panic!("right column: vertical split")
         };
-        assert_eq!(sizes, &[65.0, 35.0]);
+        assert_eq!(sizes, &[45.0, 30.0, 25.0]);
         let applets: Vec<(&str, Option<&str>)> = column
             .iter()
             .map(|c| match c {
@@ -1800,7 +1800,7 @@ mod tests {
                 _ => panic!("column children are applets"),
             })
             .collect();
-        assert_eq!(applets, [("inbox", Some("inbox")), ("memo", Some("memo"))]);
+        assert_eq!(applets, [("inbox", Some("inbox")), ("todo", Some("todo")), ("memo", Some("memo"))]);
     }
 
     #[test]
@@ -1809,6 +1809,14 @@ mod tests {
         assert!(validate_template(&t, f(), &agents(&[])).is_empty());
         let LayoutNode::Leaf(p) = &t.layout else { panic!("leaf") };
         assert_eq!(p.applet.as_deref(), Some("memo"));
+    }
+
+    #[test]
+    fn applet_kind_todo_is_accepted() {
+        let t = tpl(r#"{"name":"x","layout":{"applet":{"name":"t","kind":"todo"}}}"#);
+        assert!(validate_template(&t, f(), &agents(&[])).is_empty());
+        let LayoutNode::Leaf(p) = &t.layout else { panic!("leaf") };
+        assert_eq!(p.applet.as_deref(), Some("todo"));
     }
 
     #[test]
