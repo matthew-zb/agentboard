@@ -431,10 +431,11 @@ const TOKEN_MASK = '••••••••••••••••';
 /**
  * 「원격 접속 정보」 (remote spec §9.3): `lines` (remoteInfoLines — never the token) and the token,
  * masked. The token enters the DOM only after 보기 (`reveal() → Promise<token>`); 복사 copies it
- * without showing it (`copy(token)`). Hiding or closing wipes the token text and the `.ov-qr`
- * slot (the phone-login QR, filled after 보기). Esc / Enter closes; V = 보기/가리기, C = 복사.
+ * without showing it (`copy(token)`). With 보기 the `.ov-qr` slot gets the phone-login QR
+ * (`qr(token) → Promise<svg markup | null>`, null = no Tailscale address → a note instead).
+ * Hiding or closing wipes the token text and the QR. Esc / Enter closes; V = 보기/가리기, C = 복사.
  */
-export function remoteInfo(lines, { reveal, copy }) {
+export function remoteInfo(lines, { reveal, copy, qr = async () => null }) {
   return open((finish, onCleanup) => {
     const { back, box } = dialog('ov-errors ov-remote', () => finish(null));
     box.appendChild(h('div', 'ov-title', '원격 접속 정보 — Esc: 닫기'));
@@ -447,8 +448,8 @@ export function remoteInfo(lines, { reveal, copy }) {
     const copyBtn = h('button', 'ov-btn', '복사 (C)');
     row.append(h('span', 'ov-token-label', '토큰:'), value, show, copyBtn);
     box.appendChild(row);
-    const qr = h('div', 'ov-qr'); // phone-login QR slot: filled after 보기, emptied by hide()
-    box.appendChild(qr);
+    const qrSlot = h('div', 'ov-qr'); // phone-login QR slot: filled after 보기, emptied by hide()
+    box.appendChild(qrSlot);
     let shown = false;
     let busy = false;
     let closed = false;
@@ -456,7 +457,24 @@ export function remoteInfo(lines, { reveal, copy }) {
       shown = false;
       value.textContent = TOKEN_MASK;
       show.textContent = '보기 (V)';
-      qr.replaceChildren();
+      qrSlot.replaceChildren();
+    };
+    const fillQr = async (token) => {
+      let svg = null;
+      let note = 'Tailscale 주소(tsHost)가 없어 QR 을 만들 수 없습니다';
+      try {
+        svg = await qr(token);
+      } catch (err) {
+        note = `QR 을 만들 수 없습니다: ${err}`;
+      }
+      if (closed || !shown) return; // hidden or closed meanwhile: nothing to show
+      if (svg) {
+        const img = h('div', 'ov-qr-img');
+        img.innerHTML = svg; // qr.js builds the markup from the module matrix only (no text)
+        qrSlot.replaceChildren(img, h('div', 'ov-qr-note', '폰 카메라로 찍으면 바로 로그인됩니다(Tailscale 로그인된 폰)'));
+      } else {
+        qrSlot.replaceChildren(h('div', 'ov-qr-note', note));
+      }
     };
     onCleanup(() => {
       closed = true;
@@ -473,6 +491,7 @@ export function remoteInfo(lines, { reveal, copy }) {
         value.textContent = token;
         show.textContent = '가리기 (V)';
         shown = true;
+        await fillQr(token);
       } catch (err) {
         if (!closed) toast(err);
       } finally {

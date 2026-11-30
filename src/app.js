@@ -66,7 +66,7 @@ import { configureCopyMode, toggleCopyMode, copyActive, pruneCopySessions } from
 import { pickCommands, paletteItems, missingDirsFlow, closeFlow, envStatusFlag, reloadFlow, closeTabInfo, closeTabFlow } from './overlay-logic.js';
 import { hiddenAttentionTabs, statusEntryText } from './attention-logic.js';
 import { focusFlag, makeFocusSync } from './focus-logic.js';
-import { connectionFlag, reconnectEvents, remoteFlags, remoteInfoLines, INPUT_SHOW_MS } from './remote-logic.js';
+import { connectionFlag, reconnectEvents, remoteFlags, remoteInfoLines, qrPayload, INPUT_SHOW_MS } from './remote-logic.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -244,7 +244,17 @@ function renderRemoteFlag() {
 async function showRemoteInfo() {
   const st = await api.remoteGet();
   setRemote(st);
-  return remoteInfo(remoteInfoLines(st), { reveal: () => api.remoteToken(), copy: (t) => api.writeClipboardText(t) });
+  return remoteInfo(remoteInfoLines(st), {
+    reveal: () => api.remoteToken(),
+    copy: (t) => api.writeClipboardText(t),
+    // phone-login QR (spec §5.2): only with a Tailscale address; the encoder loads on first use
+    qr: async (token) => {
+      const text = qrPayload(st, token);
+      if (!text) return null;
+      const { qrSvg } = await import('./qr.js');
+      return qrSvg(text);
+    },
+  });
 }
 
 /** Palette 「원격 접속 켜기/끄기 · 정보 · 토큰 새로 만들기」. */

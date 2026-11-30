@@ -75,3 +75,14 @@ test('info lines name what to fix when Tailscale access cannot work', () => {
   assert.ok(!l2.join('\n').match(/[0-9a-f]{64}/), 'the token is never in these lines');
   assert.ok(remoteInfoLines({ ...off, error: '포트 47615를 열 수 없습니다 — x' }).some((l) => l.includes('포트 47615')));
 });
+
+// ---- phone login QR (remote F7)
+import { qrPayload } from '../../src/remote-logic.js';
+
+test('QR payload: Tailscale URL + token fragment, none without tsUrl', () => {
+  const t = 'b'.repeat(64);
+  assert.equal(qrPayload({ tsUrl: 'https://pc.tn.ts.net' }, t), `https://pc.tn.ts.net/#t=${t}`);
+  assert.equal(qrPayload({ tsUrl: null }, t), null, 'a phone cannot reach 127.0.0.1');
+  assert.equal(qrPayload({ tsUrl: 'https://pc.tn.ts.net' }, ''), null);
+  assert.equal(qrPayload(null, t), null);
+});

@@ -69,3 +69,11 @@ export function remoteInfoLines(st) {
   for (const c of st.clients) lines.push(`접속: ${c.login || '이 PC(127.0.0.1)'} · ${c.since}`);
   return lines;
 }
+
+/**
+ * The phone-login QR content (spec §5.2): `<tsUrl>/#t=<token>` — a fragment, so the browser never
+ * sends the token to a server. Never for 127.0.0.1 (a phone cannot reach it).
+ */
+export function qrPayload(st, token) {
+  return st && st.tsUrl && token ? `${st.tsUrl}/#t=${token}` : null;
+}
