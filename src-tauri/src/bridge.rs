@@ -511,6 +511,29 @@ pub fn dispatcher_pane(state: &AppState) -> Result<PaneId, String> {
     }
 }
 
+/// The role pane of the Manager tab named `owner` when its session is running or starting
+/// (`todo_add` refuses otherwise, nothing recorded; notices use it to warn instead of queueing
+/// for a process that will not come). Takes `ws` (released).
+pub fn manager_pane(state: &AppState, owner: &str) -> Result<PaneId, String> {
+    use crate::roles::Role;
+    use crate::workspace::PaneStatus;
+    let ws = state.ws.lock().unwrap();
+    let tab = ws
+        .tabs
+        .values()
+        .find(|t| t.name == owner && t.role == Some(Role::Manager))
+        .ok_or_else(|| format!("담당 탭 '{owner}'이(가) 없습니다 — 상시업무(Manager) 탭 이름을 owner로 주세요"))?;
+    let p = ws
+        .panes
+        .values()
+        .find(|p| p.tab == tab.id && p.role == Some(Role::Manager) && !p.kind.is_applet())
+        .ok_or_else(|| format!("'{owner}' 탭에 Manager 창이 없습니다"))?;
+    match p.status {
+        PaneStatus::Running | PaneStatus::Starting => Ok(p.id.clone()),
+        _ => Err(format!("담당 Manager '{owner}' 세션이 실행 중이 아닙니다 — 그 창에서 Enter로 재시작한 뒤 다시 시도하세요")),
+    }
+}
+
 /// Session name of the owner tab's standing agent (`@<session>`). The owner is the tab whose
 /// name is the item's `owner_name` (R29). Err (Korean) when no such tab with a standing agent
 /// exists — the item's owner is unknown (closed Manager tab, legacy item that could not be
@@ -531,7 +554,7 @@ pub fn owner_session_in(ws: &crate::workspace::Workspace, owner_name: &str) -> O
         .and_then(|p| p.session_name.clone())
 }
 
-fn open_item(state: &AppState, id: &str) -> Result<InboxItem, String> {
+pub(crate) fn open_item(state: &AppState, id: &str) -> Result<InboxItem, String> {
     let it = state.inbox.get(id).ok_or_else(|| format!("인박스 항목을 찾을 수 없습니다: {id}"))?;
     if it.state == ItemState::Done {
         return Err(format!("완료된 항목입니다: {id}"));

@@ -22,6 +22,7 @@ pub mod profiles;
 pub mod roles;
 pub mod teams;
 pub mod todo;
+pub mod todo_ops;
 pub mod workspace;
 pub mod pty;
 pub mod ring;
@@ -77,6 +78,9 @@ pub trait Ui: Send + Sync {
     /// Emit `focus-changed` with the new `{mode, since}` (palette or the dispatcher's
     /// `focus_set`).
     fn focus_changed(&self, _status: &focus::FocusStatus) {}
+
+    /// Emit `todo-changed` (`{"version": n}`) after a 할일 change (leaf, no app lock).
+    fn todo_changed(&self, _version: u64) {}
 }
 
 /// Lock order: see the module docs of `launcher`.
@@ -119,6 +123,8 @@ pub struct AppState {
     /// Inbox store (`<workspaceRoot>/.agentboard/inbox`); its lock is a leaf (+ its own emit
     /// lock), see `inbox` module docs.
     pub inbox: inbox::Inbox,
+    /// 할일 목록 (`<workspaceRoot>/.agentboard/todo.json`); leaf lock (+ its emit lock), see `todo` module docs.
+    pub todos: todo::TodoStore,
     /// App → session messages (Task 7): session registrations + per-pane queues; leaf locks.
     pub bridge: bridge::Bridge,
     /// Last real keystroke per pane (`pty_write`, R4). Leaf lock. Task 11 reads it too.
@@ -147,6 +153,10 @@ impl AppState {
         let emit_ui = ui.clone();
         let (inbox, inbox_errors) = inbox::Inbox::load(inbox_dir, Arc::new(move |v| emit_ui.inbox_changed(v)));
         startup_errors.extend(inbox_errors);
+        let todo_path = loaded.settings.workspace_root.join(todo::TODO_FILE);
+        let todo_ui = ui.clone();
+        let (todos, todo_errors) = todo::TodoStore::load(todo_path, Arc::new(move |v| todo_ui.todo_changed(v)));
+        startup_errors.extend(todo_errors);
         let hooks = control::HookRouter::new();
         bridge::register_hooks(&hooks);
         attention::register_hooks(&hooks); // after the bridge: wraps its SessionStart
@@ -172,6 +182,7 @@ impl AppState {
             hooks,
             nightly: nightly::Runtime::new(),
             inbox,
+            todos,
             bridge: bridge::Bridge::new(),
             last_input: Mutex::new(HashMap::new()),
             trust: Mutex::new(HashMap::new()),
@@ -267,6 +278,10 @@ impl Ui for AppSink {
 
     fn inbox_changed(&self, version: u64) {
         let _ = self.app.emit(inbox::INBOX_CHANGED, inbox::InboxChanged { version });
+    }
+
+    fn todo_changed(&self, version: u64) {
+        let _ = self.app.emit(todo::TODO_CHANGED, todo::TodoChanged { version });
     }
 
     fn doc_changed(&self, pane: &str) {

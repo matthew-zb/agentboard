@@ -77,6 +77,7 @@
 //!   Hook handlers take only `panes` (released) then `inner`/`wake`; they never write pipes.
 //!   Inbox relay (Task 10, `bridge::relay_*` from Tauri commands): `ws` (released), then the
 //!   inbox, then `inner`/`wake` via `send` — one at a time, never nested.
+//! * 할일 (todo.rs): `AppState::todos` is a leaf apart from `inner -> emit_lock` (as the inbox); `todo_ops` takes `ws`, the inbox, the todos and the bridge one at a time.
 //! * Attention (attention.rs, Task 9): `AppState::trust` (folder-trust timers) is a leaf.
 //! * Board session poll (board.rs, D3b, its own thread every 3 s): `ws` (released), then the
 //!   PtyManager `panes` map per pane (released), then process snapshots / session-file and
