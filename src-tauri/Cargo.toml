@@ -21,8 +21,8 @@ which = "8"
 dirs = "6"
 getrandom = "0.3"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json"] }
-tokio = { version = "1", features = ["net", "rt", "macros", "time"] }
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json", "ws"] }
+tokio = { version = "1", features = ["net", "rt", "macros", "time", "sync"] }
 
 [target.'cfg(windows)'.dependencies]
 win32job = "2"
@@ -32,6 +32,9 @@ windows = "0.62"
 [dev-dependencies]
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "io-util"] }
+# remote tests: a WebSocket client — the same tokio-tungstenite as axum's `ws` (0.29)
+tokio-tungstenite = "0.29"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

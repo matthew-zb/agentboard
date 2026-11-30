@@ -1,0 +1,3 @@
+//! Remote access over Tailscale Serve (remote spec). A separate 127.0.0.1 listener and axum
+//! router, started only when the user turns it on — never mixed with `control.rs`.
+pub mod settings;

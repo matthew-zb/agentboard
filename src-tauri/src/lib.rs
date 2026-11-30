@@ -24,6 +24,7 @@ pub mod teams;
 pub mod todo;
 pub mod todo_ops;
 pub mod workspace;
+pub mod remote;
 pub mod pty;
 pub mod ring;
 pub mod webview;
