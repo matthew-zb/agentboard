@@ -13,9 +13,10 @@
       },
       {
         "split": "vertical",
-        "sizes": [65, 35],
+        "sizes": [45, 30, 25],
         "children": [
           { "applet": { "name": "inbox", "kind": "inbox" } },
+          { "applet": { "name": "todo", "kind": "todo" } },
           { "applet": { "name": "memo", "kind": "memo" } }
         ]
       }

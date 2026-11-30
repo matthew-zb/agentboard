@@ -488,6 +488,11 @@ mod tests {
         has(Role::Manager, &["inbox_post", "inbox_propose_close", "issue_create", "brief.md", "roster.md", "hire_lead", "상태: 완료", "handoff_done"]);
         has(Role::Lead, &["hire_member", "dismiss", "brief.md", "roster.md"]);
         has(Role::Member, &["-lead"]);
+        // 할일 (spec 2026-11-30 todo §5): the dispatcher changes the list only on the user's word,
+        // the Manager follows the app's 할일 messages
+        has(Role::Dispatcher, &["todo_*", "사용자가 말할 때만", "할일 추가 요청", "todo_add"]);
+        has(Role::Manager, &["[AgentBoard] 할일", "inbox_note", "inbox_propose_close", "먼저·보류·재개·취소"]);
+        assert!(!default_role_prompt(Role::Dispatcher).contains("인박스 지시"));
     }
 
     #[test]

@@ -21,6 +21,8 @@ pub mod proctree;
 pub mod profiles;
 pub mod roles;
 pub mod teams;
+pub mod todo;
+pub mod todo_ops;
 pub mod workspace;
 pub mod pty;
 pub mod ring;
@@ -76,6 +78,9 @@ pub trait Ui: Send + Sync {
     /// Emit `focus-changed` with the new `{mode, since}` (palette or the dispatcher's
     /// `focus_set`).
     fn focus_changed(&self, _status: &focus::FocusStatus) {}
+
+    /// Emit `todo-changed` (`{"version": n}`) after a 할일 change (leaf, no app lock).
+    fn todo_changed(&self, _version: u64) {}
 }
 
 /// Lock order: see the module docs of `launcher`.
@@ -118,6 +123,8 @@ pub struct AppState {
     /// Inbox store (`<workspaceRoot>/.agentboard/inbox`); its lock is a leaf (+ its own emit
     /// lock), see `inbox` module docs.
     pub inbox: inbox::Inbox,
+    /// 할일 목록 (`<workspaceRoot>/.agentboard/todo.json`); leaf lock (+ its emit lock), see `todo` module docs.
+    pub todos: todo::TodoStore,
     /// App → session messages (Task 7): session registrations + per-pane queues; leaf locks.
     pub bridge: bridge::Bridge,
     /// Last real keystroke per pane (`pty_write`, R4). Leaf lock. Task 11 reads it too.
@@ -146,6 +153,10 @@ impl AppState {
         let emit_ui = ui.clone();
         let (inbox, inbox_errors) = inbox::Inbox::load(inbox_dir, Arc::new(move |v| emit_ui.inbox_changed(v)));
         startup_errors.extend(inbox_errors);
+        let todo_path = loaded.settings.workspace_root.join(todo::TODO_FILE);
+        let todo_ui = ui.clone();
+        let (todos, todo_errors) = todo::TodoStore::load(todo_path, Arc::new(move |v| todo_ui.todo_changed(v)));
+        startup_errors.extend(todo_errors);
         let hooks = control::HookRouter::new();
         bridge::register_hooks(&hooks);
         attention::register_hooks(&hooks); // after the bridge: wraps its SessionStart
@@ -171,6 +182,7 @@ impl AppState {
             hooks,
             nightly: nightly::Runtime::new(),
             inbox,
+            todos,
             bridge: bridge::Bridge::new(),
             last_input: Mutex::new(HashMap::new()),
             trust: Mutex::new(HashMap::new()),
@@ -266,6 +278,10 @@ impl Ui for AppSink {
 
     fn inbox_changed(&self, version: u64) {
         let _ = self.app.emit(inbox::INBOX_CHANGED, inbox::InboxChanged { version });
+    }
+
+    fn todo_changed(&self, version: u64) {
+        let _ = self.app.emit(todo::TODO_CHANGED, todo::TodoChanged { version });
     }
 
     fn doc_changed(&self, pane: &str) {
@@ -561,12 +577,17 @@ fn inbox_confirm_done(state: State<'_, AppState>, id: String) -> Result<Option<S
     bridge::confirm_done(&state, &id)
 }
 
-/// The user's instruction for an item: recorded (state → in_progress) and relayed to the
-/// dispatcher, which passes it to the owner Manager. Err (Korean) when the dispatcher is not
-/// running, the text is empty/too long, or the item is done.
+/// The 할일 applet's list: `{version, todos}` (array order = priority, done ones included).
 #[tauri::command]
-fn inbox_instruct(state: State<'_, AppState>, id: String, text: String) -> Result<(), String> {
-    bridge::relay_instruct(&state, &id, &text)
+fn todo_list(state: State<'_, AppState>) -> todo::TodoList {
+    state.todos.list()
+}
+
+/// 인박스 「할일로 (i)」: record 「할일 추가 요청」 and ask the dispatcher to `todo_add`
+/// (`title` empty = the item's title; `text` may be empty).
+#[tauri::command]
+fn inbox_todo_request(state: State<'_, AppState>, id: String, title: String, text: String) -> Result<(), String> {
+    todo_ops::request(&state, &id, &title, &text)
 }
 
 /// Ask (via the dispatcher) the owner Manager to create an issue for the item.
@@ -928,8 +949,9 @@ pub fn run() {
             inbox_mark_read,
             inbox_confirm_done,
             inbox_add_files,
-            inbox_instruct,
+            inbox_todo_request,
             inbox_request_issue,
+            todo_list,
             inbox_issue_files,
             doc_read,
             doc_list_md,
@@ -1211,6 +1233,14 @@ mod tests {
         memo_save_in(&f.state, "x").unwrap();
         assert_eq!(std::fs::read_to_string(root.join("MEMO.md")).unwrap(), "x");
         assert_eq!(std::fs::read_to_string(root.join(".agentboard/memo.bak")).unwrap(), memo::DEFAULT_MEMO);
+    }
+
+    /// IPC contract of the 할일 applet: `todo_list` → `{version, todos}` (empty at first).
+    #[test]
+    fn todo_commands_read_the_store() {
+        let f = write_fx();
+        let l = serde_json::to_value(f.state.todos.list()).unwrap();
+        assert_eq!(l, serde_json::json!({"version": 0, "todos": []}));
     }
 
     /// The exit (flush up to 5 s, kill all) runs off the UI thread now, so the window stays
