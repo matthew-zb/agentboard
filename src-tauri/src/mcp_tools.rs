@@ -1666,7 +1666,7 @@ mod tests {
         let f = fx(REMOVE_CONFIG);
         post(&f, "billing", "새 항목");
         let busy = post(&f, "billing", "진행 중 항목");
-        f.state.inbox.instruct(&busy, "이어서 해").unwrap();
+        f.state.inbox.todo(&busy, "이어서 해", "").unwrap();
         let proposed = post(&f, "billing", "종료 제안 항목");
         f.call("billing", "inbox_propose_close", json!({"item": proposed, "final_opinion": "끝"})).unwrap();
         post(&f, "ops", "다른 탭 항목"); // another Manager's item does not count

@@ -487,31 +487,6 @@ impl Fx {
 }
 
 #[test]
-fn inbox_instruct_relays_to_dispatcher_and_records() {
-    use crate::inbox::{ItemState, TimelineKind};
-    use crate::workspace::PaneStatus;
-    let fx = fixture();
-    let disp = fx.dispatcher();
-    fx.set_status(&disp, PaneStatus::Running);
-    let id = fx.post("정산 배치 지연");
-    relay_instruct(&fx.state, &id, "  오늘 안에\r\n재실행\u{7}  ").unwrap();
-    let it = fx.state.inbox.get(&id).unwrap();
-    assert_eq!(it.state, ItemState::InProgress);
-    let last = it.timeline.last().unwrap();
-    assert_eq!((last.kind.clone(), last.text.as_str()), (TimelineKind::Instruction, "오늘 안에\n재실행"));
-    let texts = fx.queued_texts(&disp);
-    assert_eq!(texts.len(), 1, "one message queued for the dispatcher");
-    let expected = crate::inbox::instruct_message(&it, "billing", "오늘 안에\n재실행");
-    assert_eq!(texts[0], expected);
-    assert!(texts[0].ends_with("담당 Manager(@billing)에게 전달하라."), "{}", texts[0]);
-    assert_eq!(fx.state.bridge.queued(&fx.pane), 0, "nothing goes to the Manager directly");
-    // a starting dispatcher is fine too: the bridge queues until its session registers
-    fx.set_status(&disp, PaneStatus::Starting);
-    relay_instruct(&fx.state, &id, "두 번째").unwrap();
-    assert_eq!(fx.queued_texts(&disp).len(), 2);
-}
-
-#[test]
 fn inbox_relay_refuses_when_dispatcher_is_not_running() {
     use crate::workspace::PaneStatus;
     let fx = fixture();
@@ -520,8 +495,6 @@ fn inbox_relay_refuses_when_dispatcher_is_not_running() {
     let before = fx.state.inbox.get(&id).unwrap();
     for st in [PaneStatus::Exited { code: 1 }, PaneStatus::Failed { message: "x".into() }] {
         fx.set_status(&disp, st);
-        let e = relay_instruct(&fx.state, &id, "지시").unwrap_err();
-        assert!(e.contains("dispatcher") && e.contains("실행 중이 아닙니다"), "{e}");
         let e = relay_issue_request(&fx.state, &id).unwrap_err();
         assert!(e.contains("실행 중이 아닙니다"), "{e}");
     }
@@ -529,13 +502,11 @@ fn inbox_relay_refuses_when_dispatcher_is_not_running() {
     assert!(fx.queued_texts(&disp).is_empty(), "nothing queued");
     // no dispatcher pane at all (a phase-1 workspace without roles)
     fx.state.ws.lock().unwrap().panes.get_mut(&disp).unwrap().role = None;
-    let e = relay_instruct(&fx.state, &id, "지시").unwrap_err();
+    let e = relay_issue_request(&fx.state, &id).unwrap_err();
     assert!(e.contains("dispatcher"), "{e}");
     // invalid text never reaches the bridge either
     fx.state.ws.lock().unwrap().panes.get_mut(&disp).unwrap().role = Some(Role::Dispatcher);
     fx.set_status(&disp, PaneStatus::Running);
-    assert!(relay_instruct(&fx.state, &id, " \u{1b} ").is_err());
-    assert!(relay_instruct(&fx.state, "nope", "x").is_err());
     assert!(fx.queued_texts(&disp).is_empty());
 }
 
@@ -596,17 +567,17 @@ fn inbox_relay_routes_by_owner_name_and_refuses_unknown_owners() {
     let tab = fx.caller().tab;
     fx.state.ws.lock().unwrap().tabs.get_mut(&tab).unwrap().name = "billing2".into();
     let before = fx.state.inbox.get(&id).unwrap();
-    let e = relay_instruct(&fx.state, &id, "지시").unwrap_err();
+    let e = relay_issue_request(&fx.state, &id).unwrap_err();
     assert!(e.contains("담당 없음") && e.contains("billing"), "{e}");
     assert!(relay_issue_request(&fx.state, &id).unwrap_err().contains("담당 없음"));
     assert_eq!(fx.state.inbox.get(&id).unwrap(), before, "nothing recorded");
     assert!(fx.queued_texts(&disp).is_empty(), "nothing queued");
     // the rename migration (R29) re-attaches it; the live session name is still `billing` (R15)
     fx.state.inbox.rename_owner("billing", "billing2").unwrap();
-    relay_instruct(&fx.state, &id, "지시").unwrap();
+    relay_issue_request(&fx.state, &id).unwrap();
     let texts = fx.queued_texts(&disp);
     assert!(texts[0].contains("(billing2)") && texts[0].ends_with("담당 Manager(@billing)에게 전달하라."), "{}", texts[0]);
     // a system item for a tab that does not exist
     let gone = fx.state.inbox.post_system("gone", "x", vec![], vec![]).unwrap();
-    assert!(relay_instruct(&fx.state, &gone, "지시").unwrap_err().contains("담당 없음"));
+    assert!(relay_issue_request(&fx.state, &gone).unwrap_err().contains("담당 없음"));
 }

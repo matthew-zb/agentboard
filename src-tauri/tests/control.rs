@@ -460,7 +460,7 @@ fn inbox_tools_over_mcp() {
     assert_eq!(list(&m, json!({"state":"close_proposed"})).len(), 1);
     // no tool reaches done; the user does (Tauri command path)
     assert_eq!(fx.state.inbox.get(&id).unwrap().state, app_lib::inbox::ItemState::CloseProposed);
-    fx.state.inbox.instruct(&id, "하나 더").unwrap();
+    fx.state.inbox.todo(&id, "하나 더", "").unwrap();
     assert_eq!(list(&m, json!({"state":"in_progress"})).len(), 1);
 
     // issue_create: folder in the caller tab's workspace, linked; a retry returns the same issue

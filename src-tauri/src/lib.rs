@@ -562,14 +562,6 @@ fn inbox_confirm_done(state: State<'_, AppState>, id: String) -> Result<Option<S
     bridge::confirm_done(&state, &id)
 }
 
-/// The user's instruction for an item: recorded (state → in_progress) and relayed to the
-/// dispatcher, which passes it to the owner Manager. Err (Korean) when the dispatcher is not
-/// running, the text is empty/too long, or the item is done.
-#[tauri::command]
-fn inbox_instruct(state: State<'_, AppState>, id: String, text: String) -> Result<(), String> {
-    bridge::relay_instruct(&state, &id, &text)
-}
-
 /// Ask (via the dispatcher) the owner Manager to create an issue for the item.
 #[tauri::command]
 fn inbox_request_issue(state: State<'_, AppState>, id: String) -> Result<(), String> {
@@ -929,7 +921,6 @@ pub fn run() {
             inbox_mark_read,
             inbox_confirm_done,
             inbox_add_files,
-            inbox_instruct,
             inbox_request_issue,
             inbox_issue_files,
             doc_read,

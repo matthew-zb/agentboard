@@ -546,19 +546,6 @@ fn fits(msg: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `inbox_instruct`: clean the text, record the instruction (state → in_progress) and queue
-/// "[AgentBoard] 인박스 지시 — …" for the dispatcher.
-pub fn relay_instruct(state: &AppState, id: &str, text: &str) -> Result<(), String> {
-    let text = inbox::clean_instruction(text)?;
-    let it = open_item(state, id)?;
-    let owner = owner_session(state, &it)?;
-    let disp = dispatcher_pane(state)?;
-    let msg = inbox::instruct_message(&it, &owner, &text);
-    fits(&msg)?;
-    state.inbox.instruct(id, &text)?;
-    send(state, &disp, &msg)
-}
-
 /// `inbox_request_issue`: record `issue_requested` and ask the dispatcher to have the owner
 /// Manager create the issue.
 pub fn relay_issue_request(state: &AppState, id: &str) -> Result<(), String> {

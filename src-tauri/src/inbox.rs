@@ -5,8 +5,8 @@
 //!
 //! # Item lifecycle
 //! `new` → `in_progress` → `close_proposed` → `done`. Only the user (Tauri command
-//! [`Inbox::confirm_done`]) moves an item to `done`, and only from `close_proposed`. A user
-//! instruction ([`Inbox::instruct`]) moves `new`/`close_proposed` to `in_progress` (from
+//! [`Inbox::confirm_done`]) moves an item to `done`, and only from `close_proposed`. A todo
+//! (`todo_add`, [`Inbox::todo`]) moves `new`/`close_proposed` to `in_progress` (from
 //! `close_proposed` it records `reopened` first). `done` is final.
 //!
 //! # Who may do what
@@ -46,6 +46,8 @@ pub const INBOX_CHANGED: &str = "inbox-changed";
 pub const WHO_USER: &str = "user";
 /// `TimelineEntry::who` / `InboxItem::source` of app-generated items (nightly refresh).
 pub const WHO_APP: &str = "app";
+/// `InboxItem::source` of the item `todo_add` makes when the user's todo has none (spec §4).
+pub const TODO_SOURCE: &str = "dispatcher — 사용자 지시(할일)";
 /// Window in which an identical `post` is treated as a retry.
 const POST_RETRY_SECS: i64 = 600;
 
@@ -76,6 +78,10 @@ pub enum TimelineKind {
     IssueLinked,
     /// The user asked (via the dispatcher) the owner Manager to create an issue (Task 10).
     IssueRequested,
+    /// The user asked (인박스 「할일로 (i)」) the dispatcher to add a todo; text = its title.
+    TodoRequested,
+    /// A todo was added on this item (`todo_add`); text = title, then the instruction lines.
+    Todo,
     CloseProposed { opinion: String },
     Reopened,
     Done,
@@ -348,31 +354,30 @@ pub fn clean_instruction(text: &str) -> Result<String, String> {
 }
 
 /// One line: line breaks and other control characters become spaces, runs collapsed.
-fn one_line(s: &str) -> String {
+pub(crate) fn one_line(s: &str) -> String {
     s.split(|c: char| c.is_control() || c.is_whitespace()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
-}
-
-fn joined(list: &[String]) -> String {
-    let v: Vec<String> = list.iter().map(|s| one_line(s)).filter(|s| !s.is_empty()).collect();
-    if v.is_empty() {
-        "없음".into()
-    } else {
-        v.join(" / ")
-    }
 }
 
 fn head(kind: &str, it: &InboxItem) -> String {
     format!("[AgentBoard] {kind} — 항목 {} ({}): {}", it.id, one_line(&it.owner_name), one_line(&it.title))
 }
 
-/// `inbox_instruct` → dispatcher. `owner_session`: the owner Manager's session name.
-pub fn instruct_message(it: &InboxItem, owner_session: &str, text: &str) -> String {
+/// The instruction line of todo messages: an empty instruction reads "(없음 — 제목대로)".
+pub fn todo_text_shown(text: &str) -> String {
+    if text.is_empty() {
+        "(없음 — 제목대로)".into()
+    } else {
+        text.to_string()
+    }
+}
+
+/// `inbox_todo_request` → dispatcher (spec §5).
+pub fn todo_request_message(it: &InboxItem, title: &str, text: &str) -> String {
     format!(
-        "{}\n확인할 것: {}\n리스크: {}\n지시: {text}\n담당 Manager(@{})에게 전달하라.",
-        head("인박스 지시", it),
-        joined(&it.check),
-        joined(&it.risk),
-        one_line(owner_session)
+        "{}\n제목: {}\n지시: {}\ntodo_add(owner, title, text, item)로 추가하라.",
+        head("할일 추가 요청", it),
+        one_line(title),
+        todo_text_shown(text)
     )
 }
 
@@ -649,17 +654,53 @@ impl Inbox {
         })
     }
 
-    /// The user's instruction (the applet sends it on via the dispatcher, Task 10): recorded,
-    /// state → `in_progress` (`reopened` first when it was `close_proposed`).
-    pub fn instruct(&self, id: &str, text: &str) -> Result<(), String> {
-        let text = non_empty(text, "지시")?;
+    /// `todo_add` without an item: an item for the tab named `owner_name`, made by the app on the
+    /// user's word (source [`TODO_SOURCE`], no check/risk, read).
+    pub fn post_todo_item(&self, owner_name: &str, title: &str) -> Result<String, String> {
+        let title = non_empty(title, "제목")?;
+        let g = self.inner.lock().unwrap();
+        let item = InboxItem {
+            id: String::new(),
+            owner_name: owner_name.to_string(),
+            owner_tab: None,
+            title,
+            check: Vec::new(),
+            risk: Vec::new(),
+            source: TODO_SOURCE.to_string(),
+            refs: Vec::new(),
+            state: ItemState::New,
+            read: true,
+            issue: None,
+            issue_path: None,
+            created: String::new(),
+            timeline: vec![entry(WHO_APP, TimelineKind::Posted, "")],
+        };
+        self.insert(g, item)
+    }
+
+    /// `todo_add` (spec §4): the old instruction transition — `new`/`close_proposed` →
+    /// `in_progress` (`reopened` first from close_proposed) — recorded as 「할일: 제목」 with the
+    /// instruction on the following lines.
+    pub fn todo(&self, id: &str, title: &str, text: &str) -> Result<(), String> {
+        let title = non_empty(title, "제목")?;
+        let body = if text.trim().is_empty() { title } else { format!("{title}\n{}", text.trim()) };
         self.update(id, |it| {
             not_done(it)?;
             if it.state == ItemState::CloseProposed {
                 it.timeline.push(entry(WHO_USER, TimelineKind::Reopened, ""));
             }
             it.state = ItemState::InProgress;
-            it.timeline.push(entry(WHO_USER, TimelineKind::Instruction, &text));
+            it.timeline.push(entry(WHO_USER, TimelineKind::Todo, &body));
+            it.read = true;
+            Ok(true)
+        })
+    }
+
+    /// 「할일로 (i)」 saved (the dispatcher is asked to `todo_add`): recorded, state unchanged.
+    pub fn request_todo(&self, id: &str, title: &str) -> Result<(), String> {
+        self.update(id, |it| {
+            not_done(it)?;
+            it.timeline.push(entry(WHO_USER, TimelineKind::TodoRequested, title));
             it.read = true;
             Ok(true)
         })
@@ -996,7 +1037,7 @@ mod tests {
 
         // done only from close_proposed, and only through the user path
         assert!(f.inbox.confirm_done(&id).unwrap_err().contains("종료 제안"));
-        f.inbox.instruct(&id, "금액 다시 확인").unwrap();
+        f.inbox.todo(&id, "금액", "다시 확인").unwrap();
         assert_eq!(f.inbox.get(&id).unwrap().state, ItemState::InProgress);
         assert!(f.inbox.confirm_done(&id).is_err());
         f.inbox.propose_close(&m, &id, "환불 완료, 종료해도 됨").unwrap();
@@ -1016,7 +1057,7 @@ mod tests {
         // done is final for agents and instructions
         assert!(f.inbox.propose_close(&m, &id, "x").is_err());
         assert!(f.inbox.note(&m, &id, "x").is_err());
-        assert!(f.inbox.instruct(&id, "x").is_err());
+        assert!(f.inbox.todo(&id, "x", "").is_err());
         assert!(f.inbox.confirm_done(&id).is_err());
         // list hides done unless asked
         assert!(f.inbox.list(false).items.is_empty());
@@ -1028,25 +1069,45 @@ mod tests {
     }
 
     #[test]
-    fn reinstruct_from_close_proposed_returns_in_progress() {
+    fn todo_from_close_proposed_returns_in_progress() {
         let f = fx();
         let m = mgr();
         let id = f.inbox.post(&m, new_item("x")).unwrap();
         f.inbox.propose_close(&m, &id, "끝").unwrap();
-        f.inbox.instruct(&id, "하나 더 확인해 줘").unwrap();
+        f.inbox.todo(&id, "하나 더", "확인해 줘").unwrap();
         let it = f.inbox.get(&id).unwrap();
         assert_eq!(it.state, ItemState::InProgress);
         let kinds: Vec<&TimelineKind> = it.timeline.iter().map(|e| &e.kind).collect();
         assert_eq!(kinds.len(), 4, "{kinds:?}");
         assert_eq!(*kinds[2], TimelineKind::Reopened);
-        assert_eq!(*kinds[3], TimelineKind::Instruction);
-        assert_eq!(it.timeline[3].text, "하나 더 확인해 줘");
+        assert_eq!(*kinds[3], TimelineKind::Todo);
+        assert_eq!(it.timeline[3].text, "하나 더\n확인해 줘");
         assert_eq!(it.timeline[3].who, WHO_USER);
         // proposing again works and the cycle can repeat
         f.inbox.propose_close(&m, &id, "이제 끝").unwrap();
         f.inbox.confirm_done(&id).unwrap();
-        assert!(f.inbox.instruct(&id, "x").is_err());
-        assert!(f.inbox.instruct("nope", "x").is_err());
+        assert!(f.inbox.todo(&id, "x", "").is_err());
+        assert!(f.inbox.todo("nope", "x", "").is_err());
+    }
+
+    #[test]
+    fn todo_items_and_requests() {
+        let f = fx();
+        let id = f.inbox.post_todo_item("billing", "급한 슬랙 건").unwrap();
+        let it = f.inbox.get(&id).unwrap();
+        assert_eq!((it.owner_name.as_str(), it.source.as_str(), it.state, it.read), ("billing", TODO_SOURCE, ItemState::New, true));
+        assert!(it.check.is_empty() && it.risk.is_empty());
+        f.inbox.request_todo(&id, "재확인").unwrap();
+        let last = f.inbox.get(&id).unwrap().timeline.last().unwrap().clone();
+        assert_eq!((last.kind.clone(), last.who.as_str(), last.text.as_str()), (TimelineKind::TodoRequested, WHO_USER, "재확인"));
+        assert_eq!(f.inbox.get(&id).unwrap().state, ItemState::New, "a request changes no state");
+        f.inbox.todo(&id, "재확인", "").unwrap();
+        let it = f.inbox.get(&id).unwrap();
+        assert_eq!((it.state, it.timeline.last().unwrap().text.as_str()), (ItemState::InProgress, "재확인"));
+        assert_eq!(serde_json::to_value(&TimelineKind::TodoRequested).unwrap(), serde_json::json!({"type": "todo_requested"}));
+        assert_eq!(serde_json::to_value(&TimelineKind::Todo).unwrap(), serde_json::json!({"type": "todo"}));
+        assert!(f.inbox.post_todo_item("billing", "  ").is_err());
+        assert!(f.inbox.request_todo("nope", "x").is_err());
     }
 
     #[test]
@@ -1387,19 +1448,16 @@ mod tests {
     fn relay_messages_have_the_exact_format() {
         let it = sample_item();
         assert_eq!(
-            instruct_message(&it, "billing", "오늘 안에 재실행\n결과 보고"),
-            "[AgentBoard] 인박스 지시 — 항목 20261025-140307-a1b2 (billing): 정산 배치 지연\n\
-             확인할 것: 재실행 가능 시간 / 영향 받는 거래처\n\
-             리스크: 익일 정산 누락\n\
-             지시: 오늘 안에 재실행\n결과 보고\n\
-             담당 Manager(@billing)에게 전달하라."
+            todo_request_message(&it, "재실행", "오늘 안에\n결과 보고"),
+            "[AgentBoard] 할일 추가 요청 — 항목 20261025-140307-a1b2 (billing): 정산 배치 지연\n\
+             제목: 재실행\n\
+             지시: 오늘 안에\n결과 보고\n\
+             todo_add(owner, title, text, item)로 추가하라."
         );
-        let mut empty = sample_item();
-        empty.check.clear();
-        empty.risk.clear();
-        empty.title = "줄\n바꿈 제목".into();
-        let m = instruct_message(&empty, "billing", "x");
-        assert!(m.contains("): 줄 바꿈 제목\n확인할 것: 없음\n리스크: 없음\n지시: x\n"), "{m}");
+        let mut odd = sample_item();
+        odd.title = "줄\n바꿈 제목".into();
+        let m = todo_request_message(&odd, "제\n목", "");
+        assert!(m.contains("): 줄 바꿈 제목\n제목: 제 목\n지시: (없음 — 제목대로)\n"), "{m}");
         assert_eq!(
             issue_request_message(&it, "billing"),
             "[AgentBoard] 인박스 이슈 등록 요청 — 항목 20261025-140307-a1b2 (billing): 정산 배치 지연\n\

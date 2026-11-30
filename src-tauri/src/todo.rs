@@ -6,6 +6,7 @@
 //! A file that does not parse is moved to `todo.json.bak` at load (startup error, empty list); if
 //! that move fails, the store refuses every change this run (the original is never overwritten).
 
+use crate::inbox::{self, one_line};
 use chrono::{DateTime, FixedOffset, Local, SecondsFormat};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -355,6 +356,63 @@ fn settle(t: &mut Todo, now: DateTime<Local>) {
     }
 }
 
+// ───────────────────────── titles, instructions, messages (spec §5) ─────────────────────────
+
+/// One line, 1..=[`crate::mcp_tools::TITLE_MAX`] characters.
+pub fn clean_title(s: &str) -> Result<String, String> {
+    let t = one_line(s);
+    if t.is_empty() {
+        return Err("제목이 비어 있습니다".into());
+    }
+    let max = crate::mcp_tools::TITLE_MAX;
+    if t.chars().count() > max {
+        return Err(format!("제목이 너무 깁니다(최대 {max}자)"));
+    }
+    Ok(t)
+}
+
+/// The instruction as relayed (`inbox::clean_instruction`), but an empty one is allowed.
+pub fn clean_todo_text(s: &str) -> Result<String, String> {
+    match inbox::clean_instruction(s) {
+        Ok(t) => Ok(t),
+        Err(_) if s.chars().all(|c| c.is_whitespace() || c.is_control()) => Ok(String::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// `todo_add` → the owner Manager.
+pub fn add_message(t: &Todo, position: usize, total: usize) -> String {
+    format!(
+        "[AgentBoard] 할일 — 항목 {} ({}): {}\n지시: {}\n우선순위: {position}번째(전체 {total}건)\n진행 메모는 inbox_note, 끝나면 inbox_propose_close.",
+        t.item,
+        one_line(&t.owner),
+        one_line(&t.title),
+        inbox::todo_text_shown(&t.text)
+    )
+}
+
+/// `todo_move` to the top → the owner Manager.
+pub fn first_message(t: &Todo) -> String {
+    format!("[AgentBoard] 할일 먼저 — 항목 {}: {} — 다른 일보다 먼저 하라.", t.item, one_line(&t.title))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Notice {
+    Hold,
+    Resume,
+    Cancel,
+}
+
+/// `todo_hold` / `todo_resume` / `todo_remove`·`todo_clear` of an open todo → the owner Manager.
+pub fn notice_message(n: Notice, t: &Todo) -> String {
+    let w = match n {
+        Notice::Hold => "보류",
+        Notice::Resume => "재개",
+        Notice::Cancel => "취소",
+    };
+    format!("[AgentBoard] 할일 {w} — 항목 {}: {}", t.item, one_line(&t.title))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -489,6 +547,49 @@ mod tests {
         std::fs::write(&path, r#"{"next":3,"todos":[{"id":"t1","title":"a","text":"","owner":"o","item":"i","state":"active","started":"2026-11-30T09:00:00+09:00","heldMs":0},{"id":"t1","title":"b","text":"","owner":"o","item":"i","state":"active","started":"2026-11-30T09:00:00+09:00","heldMs":0}]}"#).unwrap();
         let (_, errs) = TodoStore::load(path, Arc::new(|_| {}));
         assert!(errs[0].contains("손상"), "{errs:?}");
+    }
+
+    fn sample() -> Todo {
+        Todo {
+            id: "t3".into(),
+            title: "정산\n재실행".into(),
+            text: "오늘 안에\n결과 보고".into(),
+            owner: "billing".into(),
+            item: "20261130-091205-a1b2".into(),
+            state: TodoState::Active,
+            started: String::new(),
+            held_ms: 0,
+            held_since: None,
+            ended: None,
+        }
+    }
+
+    #[test]
+    fn messages_have_the_exact_format() {
+        let t = sample();
+        assert_eq!(
+            add_message(&t, 2, 5),
+            "[AgentBoard] 할일 — 항목 20261130-091205-a1b2 (billing): 정산 재실행\n지시: 오늘 안에\n결과 보고\n우선순위: 2번째(전체 5건)\n진행 메모는 inbox_note, 끝나면 inbox_propose_close."
+        );
+        let mut empty = sample();
+        empty.text.clear();
+        assert!(add_message(&empty, 1, 1).contains("\n지시: (없음 — 제목대로)\n"));
+        assert_eq!(first_message(&t), "[AgentBoard] 할일 먼저 — 항목 20261130-091205-a1b2: 정산 재실행 — 다른 일보다 먼저 하라.");
+        assert_eq!(notice_message(Notice::Hold, &t), "[AgentBoard] 할일 보류 — 항목 20261130-091205-a1b2: 정산 재실행");
+        assert_eq!(notice_message(Notice::Resume, &t), "[AgentBoard] 할일 재개 — 항목 20261130-091205-a1b2: 정산 재실행");
+        assert_eq!(notice_message(Notice::Cancel, &t), "[AgentBoard] 할일 취소 — 항목 20261130-091205-a1b2: 정산 재실행");
+    }
+
+    #[test]
+    fn titles_and_texts_are_cleaned() {
+        assert_eq!(clean_title("  a\nb\t c ").unwrap(), "a b c");
+        assert!(clean_title(" \n ").unwrap_err().contains("비어"));
+        assert!(clean_title(&"가".repeat(201)).unwrap_err().contains("200"));
+        assert_eq!(clean_title(&"가".repeat(200)).unwrap().chars().count(), 200);
+        assert_eq!(clean_todo_text("").unwrap(), "");
+        assert_eq!(clean_todo_text(" \n\u{7} ").unwrap(), "");
+        assert_eq!(clean_todo_text(" a\r\nb ").unwrap(), "a\nb");
+        assert!(clean_todo_text(&"가".repeat(crate::inbox::INSTRUCT_MAX_CHARS + 1)).is_err());
     }
 
     #[test]
