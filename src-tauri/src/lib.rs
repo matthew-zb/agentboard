@@ -450,8 +450,12 @@ fn focus_get(state: State<'_, AppState>) -> focus::FocusStatus {
 /// `focus_set` (`mode`: normal | hold | focus).
 #[tauri::command]
 fn focus_set(state: State<'_, AppState>, mode: String) -> Result<focus::FocusStatus, String> {
-    let m = focus::FocusMode::parse(&mode).ok_or_else(|| format!("알 수 없는 모드입니다: {mode}"))?;
-    focus::set(&state, m)
+    focus_set_in(&state, &mode)
+}
+
+pub(crate) fn focus_set_in(state: &AppState, mode: &str) -> Result<focus::FocusStatus, String> {
+    let m = focus::FocusMode::parse(mode).ok_or_else(|| format!("알 수 없는 모드입니다: {mode}"))?;
+    focus::set(state, m)
 }
 
 #[tauri::command]
@@ -461,7 +465,11 @@ fn get_keybindings(state: State<'_, AppState>) -> BTreeMap<String, String> {
 
 #[tauri::command]
 fn get_passthrough(state: State<'_, AppState>, pane: String) -> Vec<String> {
-    let Some(p) = state.ws.lock().unwrap().pane_by_id(&pane).cloned() else { return Vec::new() };
+    passthrough_in(&state, &pane)
+}
+
+pub(crate) fn passthrough_in(state: &AppState, pane: &str) -> Vec<String> {
+    let Some(p) = state.ws.lock().unwrap().pane_by_id(pane).cloned() else { return Vec::new() };
     if p.kind.is_applet() {
         return Vec::new(); // no terminal, no profile
     }
@@ -472,6 +480,10 @@ fn get_passthrough(state: State<'_, AppState>, pane: String) -> Vec<String> {
 /// Directories directly under `workspaceRoot`, excluding names starting with `.`, sorted.
 #[tauri::command]
 fn list_workspace_dirs(state: State<'_, AppState>) -> Vec<String> {
+    list_workspace_dirs_in(&state)
+}
+
+pub(crate) fn list_workspace_dirs_in(state: &AppState) -> Vec<String> {
     let root = state.loaded.read().unwrap().settings.workspace_root.clone();
     let Ok(rd) = std::fs::read_dir(&root) else { return Vec::new() };
     let mut v: Vec<String> = rd
@@ -486,9 +498,13 @@ fn list_workspace_dirs(state: State<'_, AppState>) -> Vec<String> {
 
 #[tauri::command]
 fn create_workspace_dir(state: State<'_, AppState>, name: String) -> Result<(), String> {
-    launcher::check_dir_name(&name)?;
+    create_workspace_dir_in(&state, &name)
+}
+
+pub(crate) fn create_workspace_dir_in(state: &AppState, name: &str) -> Result<(), String> {
+    launcher::check_dir_name(name)?;
     let root = state.loaded.read().unwrap().settings.workspace_root.clone();
-    let path = root.join(&name);
+    let path = root.join(name);
     if path.exists() {
         return Err(format!("이미 있는 폴더입니다: {name}"));
     }
@@ -549,7 +565,7 @@ fn inbox_list(state: State<'_, AppState>, show_done: bool) -> inbox::InboxList {
 
 /// `inbox_list` plus the owners that have no tab any more (R29, review #9). `ws` is read and
 /// released before the inbox is called.
-fn inbox_list_with_owners(state: &AppState, show_done: bool) -> inbox::InboxList {
+pub(crate) fn inbox_list_with_owners(state: &AppState, show_done: bool) -> inbox::InboxList {
     let known: std::collections::BTreeSet<String> = {
         let ws = state.ws.lock().unwrap();
         ws.tabs.values().filter(|t| bridge::owner_session_in(&ws, &t.name).is_some()).map(|t| t.name.clone()).collect()
@@ -582,7 +598,11 @@ fn inbox_confirm_done(state: State<'_, AppState>, id: String) -> Result<Option<S
 /// owner Manager told when it was not done. Returns Korean warnings (the deletion stands).
 #[tauri::command]
 fn inbox_delete(state: State<'_, AppState>, id: String) -> Result<Vec<String>, String> {
-    let r = todo_ops::delete_item(&state, &id, inbox::WHO_USER)?;
+    inbox_delete_in(&state, &id)
+}
+
+pub(crate) fn inbox_delete_in(state: &AppState, id: &str) -> Result<Vec<String>, String> {
+    let r = todo_ops::delete_item(state, id, inbox::WHO_USER)?;
     Ok(r["warnings"].as_array().map(|a| a.iter().filter_map(|w| w.as_str().map(String::from)).collect()).unwrap_or_default())
 }
 
@@ -646,7 +666,7 @@ async fn inbox_add_files(
 
 // ───────── document tabs (Task 14) ─────────
 
-fn workspace_root(state: &AppState) -> std::path::PathBuf {
+pub(crate) fn workspace_root(state: &AppState) -> std::path::PathBuf {
     state.loaded.read().unwrap().settings.workspace_root.clone()
 }
 
@@ -665,12 +685,12 @@ struct MemoText {
 }
 
 /// `loaded` is read (released) before the memo lock is taken.
-fn memo_read_in(state: &AppState) -> Result<MemoText, String> {
+pub(crate) fn memo_read_in(state: &AppState) -> Result<MemoText, String> {
     let (path, text) = memo::read(&workspace_root(state), &state.memo)?;
     Ok(MemoText { path, text })
 }
 
-fn memo_save_in(state: &AppState, text: &str) -> Result<(), String> {
+pub(crate) fn memo_save_in(state: &AppState, text: &str) -> Result<(), String> {
     memo::save(&workspace_root(state), &state.memo, text)
 }
 
@@ -736,7 +756,7 @@ async fn doc_watch(app: AppHandle, pane_id: String, path: String) -> Result<(), 
     .map_err(|e| format!("문서 감시 작업이 중단되었습니다 — {e}"))?
 }
 
-fn doc_watch_blocking(state: &AppState, pane_id: String, path: String) -> Result<(), String> {
+pub(crate) fn doc_watch_blocking(state: &AppState, pane_id: String, path: String) -> Result<(), String> {
     // ws taken and released; then loaded(read), released; then the watch map (leaf)
     let is_doc = state.ws.lock().unwrap().pane_by_id(&pane_id).is_some_and(|p| p.kind.is_doc());
     if !is_doc {
@@ -814,13 +834,17 @@ pub fn run_open_url(url: &str) -> i32 {
 async fn inbox_issue_files(app: AppHandle, id: String) -> Result<docs::IssueFiles, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.try_state::<AppState>().ok_or("앱 상태가 아직 준비되지 않았습니다")?;
-        let item = state.inbox.get(&id).ok_or_else(|| format!("인박스 항목을 찾을 수 없습니다: {id}"))?;
-        let Some(issue) = item.issue else { return Ok(docs::IssueFiles::default()) };
-        let workspace = mcp_tools::owner_workspace(&state, &item.owner_name)?;
-        docs::issue_files(&issues::resolve(&workspace, &issue)?)
+        inbox_issue_files_in(&state, &id)
     })
     .await
     .map_err(|e| format!("이슈 파일 목록 작업이 중단되었습니다 — {e}"))?
+}
+
+pub(crate) fn inbox_issue_files_in(state: &AppState, id: &str) -> Result<docs::IssueFiles, String> {
+    let item = state.inbox.get(id).ok_or_else(|| format!("인박스 항목을 찾을 수 없습니다: {id}"))?;
+    let Some(issue) = item.issue else { return Ok(docs::IssueFiles::default()) };
+    let workspace = mcp_tools::owner_workspace(state, &item.owner_name)?;
+    docs::issue_files(&issues::resolve(&workspace, &issue)?)
 }
 
 /// The document watcher thread: one `poll` per second; changed panes get `doc-changed`.

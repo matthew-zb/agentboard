@@ -4,3 +4,4 @@ pub mod settings;
 pub mod auth;
 pub mod frames;
 pub mod hub;
+pub mod rpc;
