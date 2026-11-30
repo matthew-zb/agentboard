@@ -312,6 +312,16 @@ impl TodoStore {
         })
     }
 
+    /// The inbox item `item` was deleted: all its todos (done ones too) out, in their order.
+    pub fn remove_item(&self, item: &str) -> Result<Vec<Todo>, String> {
+        self.mutate(|f| {
+            let (gone, keep): (Vec<Todo>, Vec<Todo>) = std::mem::take(&mut f.todos).into_iter().partition(|t| t.item == item);
+            f.todos = keep;
+            let changed = !gone.is_empty();
+            Ok((gone, changed))
+        })
+    }
+
     /// Every todo out (done ones too); the removed ones in their order.
     pub fn clear(&self) -> Result<Vec<Todo>, String> {
         self.mutate(|f| {
@@ -394,6 +404,22 @@ pub fn add_message(t: &Todo, position: usize, total: usize) -> String {
 /// `todo_move` to the top → the owner Manager.
 pub fn first_message(t: &Todo) -> String {
     format!("[AgentBoard] 할일 먼저 — 항목 {}: {} — 다른 일보다 먼저 하라.", t.item, one_line(&t.title))
+}
+
+/// An inbox item was deleted (`inbox_delete`) → its owner Manager, once; `cancelled` = the
+/// open todos that went with it.
+pub fn item_deleted_message(it: &crate::inbox::InboxItem, cancelled: &[Todo]) -> String {
+    let mut m = format!(
+        "[AgentBoard] 인박스 항목 삭제 — 항목 {} ({}): {}\n사용자가 이 항목을 삭제했다(보관). 이 항목 일은 멈춘다.",
+        it.id,
+        one_line(&it.owner_name),
+        one_line(&it.title)
+    );
+    if !cancelled.is_empty() {
+        let list: Vec<String> = cancelled.iter().map(|t| format!("{} {}", t.id, one_line(&t.title))).collect();
+        m.push_str(&format!("\n함께 취소된 할일: {}", list.join(", ")));
+    }
+    m
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -514,6 +540,23 @@ mod tests {
         assert_eq!(ended, ["t1", "t2"]);
         assert_eq!(s.get("t3").unwrap().state, TodoState::Active);
         assert!(s.finish_item("X", at(11, 0)).unwrap().is_empty(), "again: nothing left to end");
+    }
+
+    /// An inbox item was deleted (2026-11-30): every todo on it leaves the list (done ones
+    /// too, so no card points at a missing item); the removed ones come back in order.
+    #[test]
+    fn remove_item_takes_all_todos_of_the_item() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        s.add(new("a", "billing", "X"), false, at(9, 0)).unwrap();
+        s.add(new("b", "ops", "Y"), false, at(9, 0)).unwrap();
+        s.add(new("c", "billing", "X"), false, at(9, 0)).unwrap();
+        s.finish_item("X", at(10, 0)).unwrap();
+        s.add(new("d", "billing", "X"), false, at(10, 5)).unwrap();
+        let gone: Vec<String> = s.remove_item("X").unwrap().into_iter().map(|t| t.id).collect();
+        assert_eq!(gone, ["t1", "t3", "t4"]);
+        assert_eq!(s.list().todos.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["t2"]);
+        assert!(s.remove_item("X").unwrap().is_empty(), "again: nothing");
     }
 
     #[test]

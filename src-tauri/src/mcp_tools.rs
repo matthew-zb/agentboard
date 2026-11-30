@@ -51,6 +51,7 @@ pub const PERMISSIONS: &[(&str, &[Role])] = &[
     ("todo_remove", &[D]),
     ("todo_clear", &[D]),
     ("todo_list", &[D]),
+    ("inbox_delete", &[D]),
 ];
 
 /// Whether `role` may call `tool` (per [`PERMISSIONS`]; unknown tools: no).
@@ -340,6 +341,16 @@ fn implemented() -> Vec<ToolDef> {
             description: "할일 목록을 돌려줍니다: {version, todos}. 배열 순서 = 우선순위(state = active|held|done, started·ended·heldMs·heldSince).",
             input_schema: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
         },
+        ToolDef {
+            name: "inbox_delete",
+            description: "사용자가 말할 때만 인박스 항목을 삭제합니다(보관: .agentboard/inbox/archive 로 옮겨 목록에서 빠지고, 파일을 되돌리면 복구). 상태와 상관없이 됩니다. 연결된 할일은 함께 빠지고, 끝나지 않은 항목이면 담당 Manager에게 「항목 삭제」 알림을 한 번 보냅니다. 이슈 폴더는 그대로. 반환: {deleted, cancelled, warnings}.",
+            input_schema: json!({
+                "type": "object",
+                "properties": { "item": { "type": "string", "description": "인박스 항목 id" } },
+                "required": ["item"],
+                "additionalProperties": false
+            }),
+        },
     ]
 }
 
@@ -439,6 +450,7 @@ pub fn call(state: &AppState, caller: &Caller, name: &str, args: Value) -> Resul
         "todo_remove" => crate::todo_ops::remove(state, &req_str(&args, "todo")?),
         "todo_clear" => crate::todo_ops::clear(state),
         "todo_list" => serde_json::to_value(state.todos.list()).map_err(|e| e.to_string()),
+        "inbox_delete" => crate::todo_ops::delete_item(state, &req_str(&args, "item")?, &caller.session_name),
         _ => Err(format!("알 수 없는 도구입니다: {name}")),
     }
 }
@@ -1086,7 +1098,7 @@ mod tests {
             [
                 "inbox_list", "handoff_done", "create_manager_tab", "close_manager_tab", "need_user", "env_status", "env_skip",
                 "env_set_source", "config_reload", "focus_status", "focus_set", "todo_add", "todo_move", "todo_hold",
-                "todo_resume", "todo_remove", "todo_clear", "todo_list"
+                "todo_resume", "todo_remove", "todo_clear", "todo_list", "inbox_delete"
             ]
         );
         assert_eq!(names(Role::Lead), ["inbox_list", "hire_member", "dismiss", "dismiss_team", "list_team", "need_user", "env_status"]);
@@ -2184,6 +2196,47 @@ mod tests {
         assert_eq!((r["removed"].as_u64(), r["cancelled"].as_u64()), (Some(2), Some(2)));
         assert_eq!((n_b(), n_o()), (nb + 1, no + 1));
         assert!(f.state.todos.list().todos.is_empty());
+    }
+
+    /// 인박스 항목 삭제 (2026-11-30): dispatcher-only `inbox_delete` archives the item, takes its
+    /// todos out and tells the owner Manager once (the open todos named) — a done item with no
+    /// open todo is deleted silently.
+    #[test]
+    fn inbox_delete_archives_cancels_todos_and_tells_the_owner_once() {
+        assert!(allowed("inbox_delete", Role::Dispatcher));
+        for r in [Role::Manager, Role::Handover, Role::Lead, Role::Member] {
+            assert!(!allowed("inbox_delete", r), "{}", r.as_str());
+        }
+        let f = fx(TWO_MANAGERS);
+        let b = post(&f, "billing", "B 항목");
+        let o = post(&f, "ops", "O");
+        for (owner, title, item) in [("billing", "b1", &b), ("ops", "o1", &o), ("billing", "b2", &b)] {
+            f.call("dispatcher", "todo_add", json!({"owner": owner, "title": title, "text": "", "item": item})).unwrap();
+        }
+        f.call("dispatcher", "todo_hold", json!({"todo": "t3"})).unwrap();
+        let n = queued(&f, "billing").len();
+        let r = f.call("dispatcher", "inbox_delete", json!({"item": b})).unwrap();
+        assert_eq!((r["deleted"].as_str(), r["cancelled"].as_u64()), (Some(b.as_str()), Some(2)));
+        assert_eq!(r["warnings"].as_array().unwrap().len(), 0, "{r}");
+        assert!(f.state.inbox.get(&b).is_none());
+        assert_eq!(todo_ids(&f), ["t2"]);
+        let q = queued(&f, "billing");
+        assert_eq!(q.len(), n + 1, "one notice");
+        assert_eq!(
+            q.last().unwrap(),
+            &format!("[AgentBoard] 인박스 항목 삭제 — 항목 {b} (billing): B 항목\n사용자가 이 항목을 삭제했다(보관). 이 항목 일은 멈춘다.\n함께 취소된 할일: t1 b1, t3 b2")
+        );
+        assert!(queued(&f, "dispatcher").is_empty());
+        // a done item without open todos: deleted, nobody told
+        f.call("ops", "inbox_propose_close", json!({"item": o, "final_opinion": "끝"})).unwrap();
+        f.state.inbox.confirm_done(&o).unwrap();
+        let n_o = queued(&f, "ops").len();
+        let r = f.call("dispatcher", "inbox_delete", json!({"item": o})).unwrap();
+        assert_eq!(r["cancelled"].as_u64(), Some(0));
+        assert_eq!(queued(&f, "ops").len(), n_o, "done item: no notice");
+        assert!(todo_ids(&f).is_empty(), "its done todo left too");
+        assert!(f.call("dispatcher", "inbox_delete", json!({"item": o})).unwrap_err().contains(&o));
+        assert!(f.call("billing", "inbox_delete", json!({"item": b})).unwrap_err().contains("inbox_delete"));
     }
 
     #[test]
