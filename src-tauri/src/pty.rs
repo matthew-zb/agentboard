@@ -280,6 +280,8 @@ struct Entry {
     input: Arc<InputQueue>,
     /// Set when the writer thread has ended (process exited or a write failed).
     writer_done: AtomicBool,
+    /// Current PTY size (spawn size, then every resize) — remote clients draw at this size.
+    size: Mutex<(u16, u16)>,
 }
 
 pub struct PtyManager {
@@ -462,6 +464,7 @@ impl PtyManager {
     }
 
     fn spawn_inner(&self, id: &str, gen: u64, spec: SpawnSpec) -> Result<(), String> {
+        let (cols, rows) = (spec.cols, spec.rows);
         let pair = native_pty_system()
             .openpty(PtySize { rows: spec.rows, cols: spec.cols, pixel_width: 0, pixel_height: 0 })
             .map_err(|e| e.to_string())?;
@@ -514,6 +517,7 @@ impl PtyManager {
             pid: child.process_id(),
             input: Arc::new(InputQueue::new()),
             writer_done: AtomicBool::new(false),
+            size: Mutex::new((cols, rows)),
         });
         let (reader_done_tx, reader_done_rx) = mpsc::channel::<()>();
 
@@ -624,7 +628,14 @@ impl PtyManager {
     /// Queue a PTY resize behind the pane's pending input (back-to-back resizes collapse).
     pub fn resize(&self, id: &str, cols: u16, rows: u16) -> Result<(), String> {
         let e = self.entry(id).ok_or_else(|| format!("unknown pane {id}"))?;
-        e.input.push(Op::Resize(cols, rows)).map_err(|err| err.message(id))
+        e.input.push(Op::Resize(cols, rows)).map_err(|err| err.message(id))?;
+        *e.size.lock().unwrap() = (cols, rows);
+        Ok(())
+    }
+
+    /// Size of the current generation's PTY (spawn size, then every queued resize).
+    pub fn size(&self, id: &str) -> Option<(u16, u16)> {
+        self.entry(id).map(|e| *e.size.lock().unwrap())
     }
 
     pub fn kill(&self, id: &str) {

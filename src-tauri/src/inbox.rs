@@ -325,6 +325,29 @@ fn copy_unique(src: &Path, dest_dir: &Path) -> Result<PathBuf, String> {
     Err(format!("같은 이름의 파일이 너무 많습니다: {name}"))
 }
 
+/// Like `copy_unique`, from memory: the first free `numbered` name, claimed with `create_new`
+/// (never overwrites a file or follows a link at that name).
+fn write_unique(name: &str, bytes: &[u8], dest_dir: &Path) -> Result<PathBuf, String> {
+    use std::io::Write;
+    for n in 1..=10_000u32 {
+        let dest = dest_dir.join(numbered(name, n));
+        let mut out = match std::fs::OpenOptions::new().write(true).create_new(true).open(&dest) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("파일을 만들 수 없습니다: {} — {e}", file_name_of(&dest))),
+        };
+        return match out.write_all(bytes).and_then(|_| out.sync_all()) {
+            Ok(()) => Ok(dest),
+            Err(e) => {
+                drop(out);
+                let _ = std::fs::remove_file(&dest);
+                Err(format!("파일을 저장할 수 없습니다: {name} — {e}"))
+            }
+        };
+    }
+    Err(format!("같은 이름의 파일이 너무 많습니다: {name}"))
+}
+
 // ───────────────────────── messages to the dispatcher (Task 10) ─────────────────────────
 //
 // The applet's actions reach the owner Manager through the dispatcher (spec §5): the backend
@@ -818,34 +841,7 @@ impl Inbox {
         if paths.is_empty() {
             return Err("복사할 파일이 없습니다".into());
         }
-        let item = self.get(id).ok_or_else(|| not_found(id))?;
-        let Some(issue) = &item.issue else {
-            return Err("이슈 폴더가 연결되지 않은 항목입니다 — 먼저 이슈를 만들어 주세요".into());
-        };
-        let issue_path = issues::resolve(owner_workspace, issue)?;
-        let same = match &item.issue_path {
-            None => true,
-            Some(stored) => match (std::fs::canonicalize(stored), std::fs::canonicalize(&issue_path)) {
-                (Ok(a), Ok(b)) => a == b,
-                _ => false,
-            },
-        };
-        if !same {
-            return Err(format!("저장된 이슈 경로가 담당 탭의 이슈 폴더와 다릅니다 — 복사하지 않습니다: {issue}"));
-        }
-        let issue_path = &issue_path;
-        let dest = issue_path.join(target.dir_name());
-        if std::fs::symlink_metadata(&dest).map_or(false, |m| m.file_type().is_symlink()) {
-            return Err(format!("이슈 폴더의 {} 폴더가 링크입니다 — 복사하지 않습니다", target.dir_name()));
-        }
-        std::fs::create_dir_all(&dest).map_err(|e| format!("{} 폴더를 만들 수 없습니다 — {e}", target.dir_name()))?;
-        let inside = match (std::fs::canonicalize(&dest), std::fs::canonicalize(issue_path)) {
-            (Ok(d), Ok(i)) => d.parent() == Some(i.as_path()),
-            _ => false,
-        };
-        if !inside {
-            return Err(format!("{} 폴더가 이슈 폴더 밖을 가리킵니다 — 복사하지 않습니다", target.dir_name()));
-        }
+        let dest = self.issue_dest(id, target, owner_workspace)?;
         for p in paths {
             match std::fs::metadata(p) {
                 Err(_) => return Err(format!("파일을 찾을 수 없습니다: {}", file_name_of(p))),
@@ -879,6 +875,56 @@ impl Inbox {
             Some(e) => Err(format!("{e} (앞의 {}개는 복사됨)", copied.len())),
             None => Ok(copied),
         }
+    }
+
+    /// The checked destination folder of [`Inbox::add_files`] / [`Inbox::add_bytes`]: the item's
+    /// linked issue re-derived from `owner_workspace` (must match the stored `issuePath`), then
+    /// its `input/` or `output/` — not a link, created if missing, resolving inside the issue.
+    fn issue_dest(&self, id: &str, target: Target, owner_workspace: &Path) -> Result<PathBuf, String> {
+        let item = self.get(id).ok_or_else(|| not_found(id))?;
+        let Some(issue) = &item.issue else {
+            return Err("이슈 폴더가 연결되지 않은 항목입니다 — 먼저 이슈를 만들어 주세요".into());
+        };
+        let issue_path = issues::resolve(owner_workspace, issue)?;
+        let same = match &item.issue_path {
+            None => true,
+            Some(stored) => match (std::fs::canonicalize(stored), std::fs::canonicalize(&issue_path)) {
+                (Ok(a), Ok(b)) => a == b,
+                _ => false,
+            },
+        };
+        if !same {
+            return Err(format!("저장된 이슈 경로가 담당 탭의 이슈 폴더와 다릅니다 — 복사하지 않습니다: {issue}"));
+        }
+        let issue_path = &issue_path;
+        let dest = issue_path.join(target.dir_name());
+        if std::fs::symlink_metadata(&dest).map_or(false, |m| m.file_type().is_symlink()) {
+            return Err(format!("이슈 폴더의 {} 폴더가 링크입니다 — 복사하지 않습니다", target.dir_name()));
+        }
+        std::fs::create_dir_all(&dest).map_err(|e| format!("{} 폴더를 만들 수 없습니다 — {e}", target.dir_name()))?;
+        let inside = match (std::fs::canonicalize(&dest), std::fs::canonicalize(issue_path)) {
+            (Ok(d), Ok(i)) => d.parent() == Some(i.as_path()),
+            _ => false,
+        };
+        if !inside {
+            return Err(format!("{} 폴더가 이슈 폴더 밖을 가리킵니다 — 복사하지 않습니다", target.dir_name()));
+        }
+        Ok(dest)
+    }
+
+    /// Remote upload (spec §10.3): write `bytes` as `name` (already checked by
+    /// `remote::upload::sanitize_name`) into the issue's `input/` or `output/`, never overwriting
+    /// (`copy_unique`'s numbering), and note it in the timeline like `add_files`. The write runs
+    /// with no lock held.
+    pub fn add_bytes(&self, id: &str, name: &str, bytes: &[u8], target: Target, owner_workspace: &Path) -> Result<PathBuf, String> {
+        let dest = self.issue_dest(id, target, owner_workspace)?;
+        let path = write_unique(name, bytes, &dest)?;
+        let text = format!("{}: {}", target.dir_name(), file_name_of(&path));
+        self.update(id, |it| {
+            it.timeline.push(entry(WHO_USER, TimelineKind::FilesAdded, &text));
+            Ok(true)
+        })?;
+        Ok(path)
     }
 
     /// R29: a role tab renamed from `old` to `new` keeps its items — every item owned by `old`
@@ -1290,6 +1336,50 @@ mod tests {
         } else {
             eprintln!("junction/symlink creation refused by the OS — junction part skipped");
         }
+    }
+
+    /// An item linked to a fresh issue folder of workspace `billing` (the same steps as
+    /// `add_files_never_overwrites_or_escapes`). Returns the fixture, the item id and the workspace.
+    fn item_with_issue() -> (Fx, String, PathBuf) {
+        let f = fx();
+        let id = f.inbox.post(&mgr(), new_item("x")).unwrap();
+        let ws = f.dir.path().join("billing");
+        std::fs::create_dir(&ws).unwrap();
+        let (iid, idir) = crate::issues::create(&ws, "결제", chrono::NaiveDate::from_ymd_opt(2026, 10, 25).unwrap()).unwrap();
+        f.inbox.link_issue(&mgr(), &id, &iid, &idir).unwrap();
+        (f, id, ws)
+    }
+
+    #[test]
+    fn add_bytes_writes_into_the_issue_folder_without_overwriting() {
+        let (f, id, ws) = item_with_issue();
+        let a = f.inbox.add_bytes(&id, "note.md", b"one", Target::Input, &ws).unwrap();
+        let b = f.inbox.add_bytes(&id, "note.md", b"two", Target::Input, &ws).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(std::fs::read(&a).unwrap(), b"one");
+        assert_eq!(std::fs::read(&b).unwrap(), b"two");
+        assert_eq!(a.parent(), b.parent());
+        assert!(a.parent().unwrap().ends_with("input"));
+        assert!(b.ends_with("note (2).md"), "copy_unique's numbering: {b:?}");
+        let tl = f.inbox.get(&id).unwrap().timeline;
+        assert!(tl.iter().any(|e| e.kind == TimelineKind::FilesAdded && e.text.contains("input: note.md")));
+        let o = f.inbox.add_bytes(&id, "note.md", b"out", Target::Output, &ws).unwrap();
+        assert!(o.parent().unwrap().ends_with("output") && o.ends_with("note.md"));
+    }
+
+    #[test]
+    fn add_bytes_goes_through_the_same_issue_checks() {
+        let f = fx();
+        let id = f.inbox.post(&mgr(), new_item("x")).unwrap();
+        let ws = f.dir.path().join("billing");
+        std::fs::create_dir(&ws).unwrap();
+        let err = f.inbox.add_bytes(&id, "a.md", b"x", Target::Input, &ws).unwrap_err();
+        assert!(err.contains("이슈 폴더가 연결되지 않은"), "{err}");
+        assert!(f.inbox.add_bytes("nope", "a.md", b"x", Target::Input, &ws).is_err());
+        let (f, id, _ws) = item_with_issue();
+        // a different (stale) workspace never matches the stored issue link
+        let err = f.inbox.add_bytes(&id, "a.md", b"x", Target::Input, f.dir.path()).unwrap_err();
+        assert!(!f.dir.path().join("input").exists(), "{err}");
     }
 
     #[test]
