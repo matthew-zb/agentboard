@@ -258,6 +258,7 @@ dispatcher 탭 오른쪽 창(`{"applet":{"name":"inbox","kind":"inbox"}}`)입니
 | `s` | 자료 저장: 파일 경로(여러 줄) → 이슈 폴더 `input/` 또는 `output/`에 복사. 이슈가 없으면 먼저 등록할지 묻습니다 |
 | `u` | 이슈 등록 요청(담당 Manager가 `issue_create`) |
 | `c` | 종료 확인(종료 제안됨 항목만) |
+| `d` | 삭제(확인창, 어느 상태든): 항목 파일을 `.agentboard/inbox/archive/`로 옮겨 목록에서 뺍니다(파일을 되돌려 놓으면 다음 시작 때 복구). 연결된 할일도 빠지고, 끝나지 않은 항목이면 담당 Manager에게 「항목 삭제」 알림. 이슈 폴더는 그대로. dispatcher도 사용자가 말할 때만 MCP `inbox_delete`로 같은 일을 합니다 |
 | `h` | 완료 항목 보기/숨기기 |
 | `Tab` | 상세의 이슈 파일 목록으로 → `j`/`k`, md 파일에서 `Enter`로 문서 탭 열기 |
 

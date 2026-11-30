@@ -848,3 +848,4 @@ control.rs 구현 지침: `server/discover`에는 **정확히 HTTP 200 + JSON-RP
 6. **끝**: Manager가 `inbox_propose_close` → 그 항목의 카드가 `완료한 업무 (N)`으로 가고 걸린 시간이 고정. `z`로 펼치기, `Enter`로 인박스 항목이 펼쳐지는지.
 7. **Manager가 꺼져 있을 때**: `todo_add`가 거부되고 dispatcher가 이유를 전하는지.
 8. **이행**: 이미 쓰던 설치에서 README 절차대로 템플릿·역할 사본·workspace.json을 바꾼 뒤 dispatcher 탭이 인박스/할일/메모 세 칸으로 뜨는지.
+9. **인박스 삭제**: 진행 중 항목(할일 연결)에서 `d` → 확인창 → 목록에서 빠지고 `.agentboard\inboxrchive\<id>.json` 생김, 할일 카드 사라짐, 담당 Manager 창에 `[AgentBoard] 인박스 항목 삭제 — …`(함께 취소된 할일 이름). 완료 항목 삭제는 알림 없음. dispatcher에게 말로 삭제 → `inbox_delete`.

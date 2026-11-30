@@ -74,6 +74,7 @@ const ACTIONS = [
   ['save', '자료 저장 (s)'],
   ['issue', '이슈 등록 (u)'],
   ['close', '종료 확인 (c)'],
+  ['delete', '삭제 (d)'],
 ];
 
 function section(doc, title, lines, cls = '') {
@@ -500,6 +501,19 @@ export function mountInbox() {
           const warning = await api.inboxConfirmDone(item.id);
           deps.toast('완료로 바꿨습니다', 'info');
           if (warning) deps.toast(warning);
+        }),
+      ),
+    delete: () =>
+      withItem('delete', '', (item) =>
+        flow(async () => {
+          const open = item.state !== 'done';
+          const msg =
+            `'${item.title}' 항목을 삭제할까요?\n보관 폴더(.agentboard\\inbox\\archive)로 옮겨 목록에서 빠집니다(파일을 되돌리면 복구).` +
+            (open ? '\n연결된 할일도 함께 빠지고 담당 Manager에게 알립니다.' : '');
+          if (!(await deps.confirm(msg, { enterYes: false }))) return;
+          const warnings = await api.inboxDelete(item.id);
+          deps.toast('삭제했습니다(보관)', 'info');
+          for (const w of warnings || []) deps.toast(w);
         }),
       ),
   };

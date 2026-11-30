@@ -80,6 +80,27 @@ pub fn clear(state: &AppState) -> Result<Value, String> {
     Ok(json!({"removed": all.len(), "cancelled": open.len(), "warnings": warnings}))
 }
 
+/// 인박스 항목 삭제 (`inbox_delete` tool / Tauri command, 2026-11-30): archive the item, take
+/// its todos out and — when the item was not done or open todos went with it — tell the owner
+/// Manager once. The deletion stands even when the todo list or the notice fails (warnings).
+pub fn delete_item(state: &AppState, id: &str, who: &str) -> Result<Value, String> {
+    let it = state.inbox.delete(id, who)?;
+    let mut warnings = Vec::new();
+    let removed = state.todos.remove_item(id).unwrap_or_else(|e| {
+        warnings.push(format!("항목은 삭제했지만 연결된 할일을 지우지 못했습니다 — {e}"));
+        Vec::new()
+    });
+    let open: Vec<Todo> = removed.into_iter().filter(|t| t.is_open()).collect();
+    if it.state != inbox::ItemState::Done || !open.is_empty() {
+        let sent = bridge::manager_pane(state, &it.owner_name)
+            .and_then(|p| bridge::send(state, &p, &todo::item_deleted_message(&it, &open)));
+        if let Err(e) = sent {
+            warnings.push(format!("담당 Manager에게 알리지 못했습니다 — {e}"));
+        }
+    }
+    Ok(json!({"deleted": id, "cancelled": open.len(), "warnings": warnings}))
+}
+
 /// 인박스 「할일로 (i)」 (`inbox_todo_request`): record `todo_requested` and ask the dispatcher
 /// to `todo_add`. Refused up front (nothing recorded) for a done item, an unknown owner or a
 /// dispatcher that is not running; an empty title is the item's title.

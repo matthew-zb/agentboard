@@ -85,7 +85,13 @@ pub enum TimelineKind {
     CloseProposed { opinion: String },
     Reopened,
     Done,
+    /// Deleted (archived): the last entry of a file in `inbox/archive/` (2026-11-30).
+    Deleted,
 }
+
+/// Sub-folder of the inbox dir that keeps deleted items (`<id>.json`, never loaded). Moving a
+/// file back into the inbox dir restores the item at the next start.
+pub const ARCHIVE_DIR: &str = "archive";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -449,12 +455,42 @@ impl Inbox {
     }
 
     fn write(&self, item: &InboxItem) -> Result<(), String> {
+        write_item(&self.dir, item)
+    }
+
+    /// Delete = archive (2026-11-30): append a `deleted` entry, write the item into
+    /// [`ARCHIVE_DIR`], then remove its inbox file and drop it from memory. Any state. Returns
+    /// the item as it was before (the caller decides on notices from its state). Nothing
+    /// changes if the archive copy cannot be written; if the inbox file cannot be removed the
+    /// archive copy is taken back and the item stays.
+    pub fn delete(&self, id: &str, who: &str) -> Result<InboxItem, String> {
+        let mut g = self.inner.lock().unwrap();
+        let before = g.items.get(id).ok_or_else(|| not_found(id))?.clone();
+        let mut gone = before.clone();
+        gone.timeline.push(entry(who, TimelineKind::Deleted, ""));
+        let archive = self.dir.join(ARCHIVE_DIR);
+        write_item(&archive, &gone)?;
+        if let Err(e) = std::fs::remove_file(self.dir.join(format!("{id}.json"))) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                let _ = std::fs::remove_file(archive.join(format!("{id}.json")));
+                return Err(format!("인박스 항목을 삭제할 수 없습니다: {id} — {e}"));
+            }
+        }
+        g.items.remove(id);
+        self.publish(g);
+        Ok(before)
+    }
+}
+
+/// `<dir>/<id>.json` via `.tmp` + rename (retried while Windows reports it busy).
+fn write_item(dir: &Path, item: &InboxItem) -> Result<(), String> {
+    {
         use std::io::Write;
         let fail = |e: &dyn std::fmt::Display| format!("인박스 항목을 저장할 수 없습니다: {} — {e}", item.id);
         let json = serde_json::to_vec_pretty(item).map_err(|e| fail(&e))?;
-        std::fs::create_dir_all(&self.dir).map_err(|e| fail(&e))?;
-        let path = self.dir.join(format!("{}.json", item.id));
-        let tmp = self.dir.join(format!("{}.json.tmp", item.id));
+        std::fs::create_dir_all(dir).map_err(|e| fail(&e))?;
+        let path = dir.join(format!("{}.json", item.id));
+        let tmp = dir.join(format!("{}.json.tmp", item.id));
         let res = (|| -> std::io::Result<()> {
             let mut f = std::fs::File::create(&tmp)?;
             f.write_all(&json)?;
@@ -467,7 +503,9 @@ impl Inbox {
             fail(&e)
         })
     }
+}
 
+impl Inbox {
     /// Bump the version, then notify outside `inner` (inner -> emit_lock, see module docs).
     fn publish(&self, mut g: MutexGuard<'_, Inner>) {
         g.version += 1;
@@ -1018,6 +1056,44 @@ mod tests {
         let (inbox, errs) = Inbox::load(dir.path().join("inbox"), Arc::new(move |v| l.store(v, Ordering::SeqCst)));
         assert!(errs.is_empty(), "{errs:?}");
         Fx { inbox, dir, last }
+    }
+
+    /// 삭제 = 보관 (2026-11-30): the item file moves to `inbox/archive/<id>.json` with a
+    /// `deleted` timeline entry, leaves the list and memory, and a reload does not bring it back.
+    /// Putting the file back restores it. Any state can be deleted; an unknown id is an error.
+    #[test]
+    fn delete_archives_the_item_file() {
+        let f = fx();
+        let m = mgr();
+        let a = f.inbox.post(&m, new_item("지울 것")).unwrap();
+        let b = f.inbox.post(&m, new_item("남길 것")).unwrap();
+        let v = f.last.load(Ordering::SeqCst);
+        let gone = f.inbox.delete(&a, WHO_USER).unwrap();
+        assert_eq!((gone.id.as_str(), gone.state), (a.as_str(), ItemState::New), "returns the item as it was");
+        assert!(f.last.load(Ordering::SeqCst) > v, "delete emits inbox-changed");
+        assert!(f.inbox.get(&a).is_none());
+        assert_eq!(f.inbox.list(true).items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), [b.as_str()]);
+        let dir = f.dir.path().join("inbox");
+        assert!(!dir.join(format!("{a}.json")).exists());
+        let archived: InboxItem =
+            serde_json::from_str(&std::fs::read_to_string(dir.join(ARCHIVE_DIR).join(format!("{a}.json"))).unwrap()).unwrap();
+        let last = archived.timeline.last().unwrap();
+        assert_eq!((last.kind.clone(), last.who.as_str()), (TimelineKind::Deleted, WHO_USER));
+        assert!(!dir.join(ARCHIVE_DIR).join(format!("{a}.json.tmp")).exists());
+        // a reload skips the archive folder; moving the file back restores the item
+        let (again, errs) = Inbox::load(dir.clone(), Arc::new(|_| {}));
+        assert!(errs.is_empty(), "{errs:?}");
+        assert!(again.get(&a).is_none() && again.get(&b).is_some());
+        std::fs::rename(dir.join(ARCHIVE_DIR).join(format!("{a}.json")), dir.join(format!("{a}.json"))).unwrap();
+        let (back, _) = Inbox::load(dir, Arc::new(|_| {}));
+        assert_eq!(back.get(&a).unwrap().title, "지울 것");
+        // unknown id; a done item can be deleted too, by another caller name
+        assert!(f.inbox.delete(&a, WHO_USER).unwrap_err().contains(&a));
+        f.inbox.propose_close(&m, &b, "끝").unwrap();
+        f.inbox.confirm_done(&b).unwrap();
+        let done = f.inbox.delete(&b, "dispatcher").unwrap();
+        assert_eq!(done.state, ItemState::Done);
+        assert!(f.inbox.list(true).items.is_empty());
     }
 
     #[test]

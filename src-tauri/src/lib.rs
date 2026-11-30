@@ -577,6 +577,14 @@ fn inbox_confirm_done(state: State<'_, AppState>, id: String) -> Result<Option<S
     bridge::confirm_done(&state, &id)
 }
 
+/// The user deletes an item from the inbox applet (2026-11-30): archived, its todos out, the
+/// owner Manager told when it was not done. Returns Korean warnings (the deletion stands).
+#[tauri::command]
+fn inbox_delete(state: State<'_, AppState>, id: String) -> Result<Vec<String>, String> {
+    let r = todo_ops::delete_item(&state, &id, inbox::WHO_USER)?;
+    Ok(r["warnings"].as_array().map(|a| a.iter().filter_map(|w| w.as_str().map(String::from)).collect()).unwrap_or_default())
+}
+
 /// The 할일 applet's list: `{version, todos}` (array order = priority, done ones included).
 #[tauri::command]
 fn todo_list(state: State<'_, AppState>) -> todo::TodoList {
@@ -948,6 +956,7 @@ pub fn run() {
             inbox_get,
             inbox_mark_read,
             inbox_confirm_done,
+            inbox_delete,
             inbox_add_files,
             inbox_todo_request,
             inbox_request_issue,
