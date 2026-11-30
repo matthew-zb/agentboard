@@ -658,9 +658,33 @@ function fitRemote(e) {
       screenWidth: screen ? screen.getBoundingClientRect().width : 0,
       hostWidth: inner ? inner.clientWidth : e.host.clientWidth,
     });
-    if (next === cur || (next > cur && next - cur < 0.5)) return;
+    if (next === cur || (next > cur && next - cur < 0.5)) break;
     e.term.options.fontSize = next;
   }
+  queueTextAreaSync(e);
+}
+
+/**
+ * Remote: put xterm's hidden input textarea (the IME anchor, in `.xterm-helpers`) back at the
+ * cursor after a font or size change. xterm 6.0.0 moves it only on cursor moves
+ * (`onCursorMove → _syncTextArea`), so after a font shrink it stays at the old x and widens the
+ * scroll area until the cursor moves. No public API redoes it: call the private method, guarded
+ * (vendor pinned at 6.0.0 — tests/js/remote-xterm.test.mjs fails when that changes). Next frame,
+ * once the new cell size is measured; one per pane. Not by clipping `.xterm-helpers`: the IME
+ * composition view lives there too.
+ */
+function queueTextAreaSync(e) {
+  if (e.textAreaSyncQueued) return;
+  e.textAreaSyncQueued = true;
+  requestAnimationFrame(() => {
+    e.textAreaSyncQueued = false;
+    if (entries.get(e.id) !== e) return; // disposed meanwhile
+    try {
+      e.term._core?._syncTextArea?.();
+    } catch (_) {
+      /* a different xterm: the next cursor move puts it back */
+    }
+  });
 }
 
 function sendResize(e) {
