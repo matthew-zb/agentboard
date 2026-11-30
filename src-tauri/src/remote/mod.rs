@@ -2,3 +2,4 @@
 //! router, started only when the user turns it on — never mixed with `control.rs`.
 pub mod settings;
 pub mod auth;
+pub mod frames;
