@@ -20,6 +20,7 @@ import {
   shortTime,
   ownerLabel,
   markUnknownOwners,
+  splitTodoInput,
 } from './inbox-logic.js';
 import { fileModeKey } from './docview-logic.js';
 
@@ -69,7 +70,7 @@ export function buildList(doc, items, { selected = null, hideDone = true, total 
 }
 
 const ACTIONS = [
-  ['instruct', '지시 (i)'],
+  ['todo', '할일로 (i)'],
   ['save', '자료 저장 (s)'],
   ['issue', '이슈 등록 (u)'],
   ['close', '종료 확인 (c)'],
@@ -225,6 +226,13 @@ function subscribe(view) {
   refresh();
 }
 
+/** Open item `id` in every mounted inbox view (todo card Enter). False when none lists it. */
+export function revealInboxItem(id) {
+  let shown = false;
+  for (const v of store.views) shown = v.reveal(id) || shown;
+  return shown;
+}
+
 function unsubscribe(view) {
   store.views.delete(view);
   if (store.views.size === 0 && store.unlisten) {
@@ -363,6 +371,15 @@ export function mountInbox() {
       // after the paint: fetch (or refresh after an inbox change) the shown item's files
       if (st.view === 'detail' && item && item.issue) fetchFiles(item);
     },
+    /** todo Enter: select `id` and open its detail; false when the list does not show it. */
+    reveal(id) {
+      if (st.disposed || !list().some((it) => it.id === id)) return false;
+      st.sel = id;
+      st.view = 'detail';
+      view.render();
+      markRead(selected());
+      return true;
+    },
   };
 
   const openFile = (f) => {
@@ -430,16 +447,17 @@ export function mountInbox() {
       saveHideDone(st.hideDone);
       view.render();
     },
-    instruct: () =>
-      withItem('instruct', '완료된 항목에는 지시할 수 없습니다', (item) =>
+    todo: () =>
+      withItem('todo', '완료된 항목은 할일로 보낼 수 없습니다', (item) =>
         flow(async () => {
-          const text = await deps.promptText(`지시 — ${item.title} (${item.ownerName})`, {
-            placeholder: 'dispatcher를 거쳐 담당 Manager에게 전달됩니다',
-            hint: 'Enter: 줄 바꿈 · Ctrl+Enter: 보내기 · Esc: 취소',
+          const raw = await deps.promptText(`할일로 — ${item.title} (${item.ownerName})`, {
+            placeholder: '첫 줄: 할일 제목(비우면 항목 제목)\n다음 줄부터: 지시',
+            hint: 'Enter: 줄 바꿈 · Ctrl+Enter: dispatcher에게 할일 추가 요청 · Esc: 취소',
           });
-          if (text == null || !text.trim()) return;
-          await api.inboxInstruct(item.id, text);
-          deps.toast('지시를 dispatcher에게 보냈습니다', 'info');
+          if (raw == null || !raw.trim()) return;
+          const { title, text } = splitTodoInput(raw, item.title);
+          await api.inboxTodoRequest(item.id, title, text);
+          deps.toast('할일 추가 요청을 dispatcher에게 보냈습니다', 'info');
         }),
       ),
     issue: () =>
@@ -490,7 +508,7 @@ export function mountInbox() {
     const item = selected();
     if (!item) return;
     if (!canDo(action, item)) {
-      const lost = item.ownerMissing && (action === 'instruct' || action === 'issue');
+      const lost = item.ownerMissing && (action === 'todo' || action === 'issue');
       deps.toast(lost ? `담당 탭 '${item.ownerName}'이(가) 없는 항목입니다 — 보낼 Manager가 없습니다` : why);
       return;
     }

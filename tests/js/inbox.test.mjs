@@ -17,6 +17,8 @@ import {
   shortTime,
   ownerLabel,
   markUnknownOwners,
+  splitTodoInput,
+  TODO_SOURCE,
 } from '../../src/inbox-logic.js';
 import { buildList, buildDetail, flatFiles } from '../../src/inbox.js';
 
@@ -80,7 +82,7 @@ test('keyAction maps plain keys by code; modifiers, composing and repeats of one
   assert.equal(keyAction(key('Enter')), 'open');
   assert.equal(keyAction(key('NumpadEnter')), 'open');
   assert.equal(keyAction(key('Escape')), 'back');
-  assert.equal(keyAction(key('KeyI')), 'instruct');
+  assert.equal(keyAction(key('KeyI')), 'todo');
   assert.equal(keyAction(key('KeyS')), 'save');
   assert.equal(keyAction(key('KeyU')), 'issue');
   assert.equal(keyAction(key('KeyC')), 'close');
@@ -108,13 +110,13 @@ test('canDo: c only for close_proposed; nothing but viewing on done items', () =
   const dn = item('10:00', 'done', true);
   for (const it of [np, ip, dn]) assert.equal(canDo('close', it), false, it.state);
   assert.equal(canDo('close', cp), true);
-  for (const a of ['instruct', 'save', 'issue']) {
+  for (const a of ['todo', 'save', 'issue']) {
     assert.equal(canDo(a, np), true, a);
     assert.equal(canDo(a, cp), true, a);
     assert.equal(canDo(a, dn), false, a);
   }
   assert.equal(canDo('issue', { ...np, issue: '20261025-x' }), false, 'already has an issue');
-  assert.equal(canDo('instruct', null), false);
+  assert.equal(canDo('todo', null), false);
   assert.equal(canDo('close', undefined), false);
 });
 
@@ -265,10 +267,10 @@ test('detail buttons follow canDo (c only when close_proposed) and show their ke
   const d = buildDetail(doc, item('10:00', 'in_progress', true), { focused: false });
   const btns = all(d).filter((e) => e.tagName === 'BUTTON');
   const byAction = Object.fromEntries(btns.map((b) => [b.dataset.action, b]));
-  assert.deepEqual(Object.keys(byAction).sort(), ['close', 'instruct', 'issue', 'save']);
+  assert.deepEqual(Object.keys(byAction).sort(), ['close', 'issue', 'save', 'todo']);
   assert.equal(byAction.close.disabled, true);
-  assert.equal(byAction.instruct.disabled, false);
-  assert.ok(byAction.instruct.textContent.includes('(i)'));
+  assert.equal(byAction.todo.disabled, false);
+  assert.equal(byAction.todo.textContent, '할일로 (i)');
   const empty = buildDetail(fakeDoc(), null, {});
   assert.ok(empty.textContent.includes('항목을 선택'));
 });
@@ -340,9 +342,23 @@ test('unknown owners (R29): marked from inbox_list, labelled, and not instructab
   assert.equal(ownerLabel(out[0]), 'billing');
   assert.equal(ownerLabel(out[1]), '담당 없음(gone)');
   assert.equal(routeText(out[1]), 'handover → dispatcher → 담당 없음(gone)');
-  assert.equal(canDo('instruct', out[1]), false);
+  assert.equal(canDo('todo', out[1]), false);
   assert.equal(canDo('issue', out[1]), false);
   assert.equal(canDo('save', out[1]), true, 'files can still be saved into a linked issue');
   const list = buildList(fakeDoc(), out, { selected: null, hideDone: true, total: 2 });
   assert.ok(list.textContent.includes('담당 없음(gone)'));
+});
+
+test('할일로 input: first line = title (empty → item title), the rest = instruction', () => {
+  assert.deepEqual(splitTodoInput('재실행\n오늘 안에\n결과 보고\n', '정산 배치'), { title: '재실행', text: '오늘 안에\n결과 보고' });
+  assert.deepEqual(splitTodoInput('\r\n오늘 안에', '정산 배치'), { title: '정산 배치', text: '오늘 안에' });
+  assert.deepEqual(splitTodoInput('  한 줄만  ', '정산 배치'), { title: '한 줄만', text: '' });
+  assert.deepEqual(splitTodoInput('', '정산 배치'), { title: '정산 배치', text: '' });
+});
+
+test('todo timeline labels and the dispatcher route of todo items', () => {
+  assert.equal(timelineLabel({ type: 'todo_requested' }), '할일 추가 요청');
+  assert.equal(timelineLabel({ type: 'todo' }), '할일');
+  assert.equal(timelineLabel({ type: 'instruction' }), '지시', 'old items still read');
+  assert.equal(routeText({ source: TODO_SOURCE, ownerName: 'billing' }), 'dispatcher → billing');
 });

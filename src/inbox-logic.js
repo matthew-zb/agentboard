@@ -38,7 +38,7 @@ const KEYS = {
   Enter: 'open',
   NumpadEnter: 'open',
   Escape: 'back',
-  KeyI: 'instruct',
+  KeyI: 'todo',
   KeyS: 'save',
   KeyU: 'issue',
   KeyC: 'close',
@@ -60,7 +60,7 @@ export function keyAction(e) {
 
 /**
  * Whether `action` is available for `item`: `close` (종료 확인) only for close_proposed;
- * instruct / save / issue for any item that is not done (`issue` also needs no linked issue).
+ * todo (할일로) / save / issue for any item that is not done (`issue` also needs no linked issue).
  */
 export function canDo(action, item) {
   if (!item) return false;
@@ -68,7 +68,7 @@ export function canDo(action, item) {
   switch (action) {
     case 'close':
       return item.state === 'close_proposed';
-    case 'instruct':
+    case 'todo':
       return open && !item.ownerMissing;
     case 'save':
       return open;
@@ -138,6 +138,8 @@ const TIMELINE = {
   posted: '등록',
   note: '메모',
   instruction: '지시',
+  todo_requested: '할일 추가 요청',
+  todo: '할일',
   files_added: '자료 저장',
   issue_linked: '이슈 연결',
   issue_requested: '이슈 등록 요청',
@@ -167,9 +169,20 @@ export function ownerLabel(item) {
   return item.ownerMissing ? `담당 없음(${item.ownerName})` : item.ownerName;
 }
 
+/** `source` of items the dispatcher's todo_add made (Rust inbox::TODO_SOURCE). */
+export const TODO_SOURCE = 'dispatcher — 사용자 지시(할일)';
+
+/** 「할일로 (i)」 input: first line = 할일 제목 (empty → the item's title), the rest = 지시 ('' allowed). */
+export function splitTodoInput(raw, itemTitle) {
+  const lines = String(raw ?? '').split(/\r\n|\r|\n/);
+  const first = (lines.shift() || '').trim();
+  return { title: first || String(itemTitle ?? '').trim(), text: lines.join('\n').trim() };
+}
+
 /** 경로: how the item reached its owner. */
 export function routeText(item) {
   if (item.source === 'app') return `앱 → ${ownerLabel(item)}`;
+  if (item.source === TODO_SOURCE) return `dispatcher → ${ownerLabel(item)}`;
   return `handover → dispatcher → ${ownerLabel(item)}`;
 }
 
