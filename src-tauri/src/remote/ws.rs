@@ -2,6 +2,9 @@
 //! terminal frames, events and output from the hub's queue, ping every 15 s.
 //! No app lock is held here when the hub is called (`register` / `unregister` / `note_input`
 //! call the status listener).
+//! One client's load is bounded (spec §13 T9): at most `ORDERED_MAX` ordered and
+//! `CONCURRENT_QUEUE` concurrent calls waiting, `CONCURRENT_MAX` concurrent ones running; a call
+//! beyond that is answered 「요청이 너무 많습니다」.
 use super::hub::{Outgoing, Registration, KICK_CODE, KICK_REASON, MAX_CLIENTS};
 use super::rpc::{self, Kind};
 use super::server::{session_ok, Ctx, IN_MAX, PING, WS_MAX};
@@ -14,7 +17,34 @@ use axum::response::{IntoResponse, Response};
 use axum::Extension;
 use serde_json::{json, Value};
 use std::sync::Arc;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Semaphore};
+
+/// Ordered calls waiting per connection.
+pub const ORDERED_MAX: usize = 256;
+/// Concurrent calls running at once per connection …
+pub const CONCURRENT_MAX: usize = 8;
+/// … and waiting for a slot.
+pub const CONCURRENT_QUEUE: usize = 256;
+pub const TOO_MANY: &str = "요청이 너무 많습니다";
+const GONE: &str = "원격 연결이 끊겼습니다";
+
+/// A JSON call: (id, command, args).
+type Job = (u32, String, Value);
+
+/// The connection's two call queues (filled by `on_text`, drained by the worker tasks).
+struct Queues {
+    ordered: mpsc::Sender<Job>,
+    concurrent: mpsc::Sender<Job>,
+}
+
+/// Queue a call without waiting; a full queue refuses it.
+fn enqueue(tx: &mpsc::Sender<Job>, job: Job) -> Result<(), &'static str> {
+    match tx.try_send(job) {
+        Ok(()) => Ok(()),
+        Err(mpsc::error::TrySendError::Full(_)) => Err(TOO_MANY),
+        Err(mpsc::error::TrySendError::Closed(_)) => Err(GONE),
+    }
+}
 
 /// `GET /ws`: session, then same-origin (CSWSH, spec §13 T4), then the client limit.
 pub async fn upgrade<H: StateHost>(
@@ -71,7 +101,7 @@ async fn run<H: StateHost>(ctx: Arc<Ctx<H>>, login: Option<String>, mut socket: 
         return;
     };
     // Ordered calls: one at a time, in arrival order (spec §6.2)
-    let (otx, mut orx) = mpsc::unbounded_channel::<(u32, String, Value)>();
+    let (otx, mut orx) = mpsc::channel::<Job>(ORDERED_MAX);
     let octx = ctx.clone();
     tokio::spawn(async move {
         while let Some((call, cmd, args)) = orx.recv().await {
@@ -83,6 +113,23 @@ async fn run<H: StateHost>(ctx: Arc<Ctx<H>>, login: Option<String>, mut socket: 
             .await;
         }
     });
+    // Concurrent calls: each on its own blocking thread, at most CONCURRENT_MAX at once. The
+    // permit is awaited here, in the worker, so the connection loop never waits for one.
+    let (ctx_tx, mut crx) = mpsc::channel::<Job>(CONCURRENT_QUEUE);
+    let cctx = ctx.clone();
+    tokio::spawn(async move {
+        let slots = Arc::new(Semaphore::new(CONCURRENT_MAX));
+        while let Some((call, cmd, args)) = crx.recv().await {
+            let Ok(permit) = slots.clone().acquire_owned().await else { break };
+            let c = cctx.clone();
+            tokio::task::spawn_blocking(move || {
+                let r = dispatch_blocking(&c, &cmd, &args);
+                reply(&c, id, call, r);
+                drop(permit);
+            });
+        }
+    });
+    let queues = Queues { ordered: otx, concurrent: ctx_tx };
     let mut ping = tokio::time::interval(PING);
     ping.tick().await; // the first tick is immediate
     loop {
@@ -96,7 +143,7 @@ async fn run<H: StateHost>(ctx: Arc<Ctx<H>>, login: Option<String>, mut socket: 
             },
             _ = ping.tick() => if socket.send(Message::Ping(Vec::new().into())).await.is_err() { break },
             msg = socket.recv() => match msg {
-                Some(Ok(Message::Text(t))) => on_text(&ctx, id, &otx, t.as_str()),
+                Some(Ok(Message::Text(t))) => on_text(&ctx, id, &queues, t.as_str()),
                 Some(Ok(Message::Binary(b))) => if !on_binary(&ctx, id, &b) { let _ = socket.send(close(1003, "잘못된 프레임입니다")).await; break },
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                 Some(Ok(_)) => {} // ping/pong
@@ -106,7 +153,7 @@ async fn run<H: StateHost>(ctx: Arc<Ctx<H>>, login: Option<String>, mut socket: 
     ctx.hub.unregister(id);
 }
 
-fn on_text<H: StateHost>(ctx: &Arc<Ctx<H>>, client: u64, ordered: &mpsc::UnboundedSender<(u32, String, Value)>, text: &str) {
+fn on_text<H: StateHost>(ctx: &Arc<Ctx<H>>, client: u64, queues: &Queues, text: &str) {
     let Ok(v) = serde_json::from_str::<Value>(text) else { return };
     if v["t"] != "call" {
         return;
@@ -136,15 +183,11 @@ fn on_text<H: StateHost>(ctx: &Arc<Ctx<H>>, client: u64, ordered: &mpsc::Unbound
             }
         }
         Kind::Terminal => reply(ctx, client, call, Err(json!("터미널 입력은 바이너리 프레임으로 보냅니다"))),
-        Kind::Ordered => {
-            let _ = ordered.send((call, cmd, args));
-        }
-        Kind::Concurrent => {
-            let c = ctx.clone();
-            tokio::task::spawn_blocking(move || {
-                let r = dispatch_blocking(&c, &cmd, &args);
-                reply(&c, client, call, r);
-            });
+        Kind::Ordered | Kind::Concurrent => {
+            let q = if rule.kind == Kind::Ordered { &queues.ordered } else { &queues.concurrent };
+            if let Err(e) = enqueue(q, (call, cmd, args)) {
+                reply(ctx, client, call, Err(json!(e)));
+            }
         }
         Kind::Deny => unreachable!(),
     }
@@ -166,4 +209,25 @@ fn on_binary<H: StateHost>(ctx: &Arc<Ctx<H>>, client: u64, buf: &[u8]) -> bool {
     };
     reply(ctx, client, call, r.map(|()| Value::Null));
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn per_connection_limits() {
+        assert_eq!((ORDERED_MAX, CONCURRENT_MAX, CONCURRENT_QUEUE), (256, 8, 256));
+    }
+
+    #[test]
+    fn a_full_queue_refuses_the_call() {
+        let (tx, rx) = mpsc::channel::<Job>(ORDERED_MAX);
+        for i in 0..ORDERED_MAX {
+            assert_eq!(enqueue(&tx, (i as u32 + 1, "ws_snapshot".into(), Value::Null)), Ok(()));
+        }
+        assert_eq!(enqueue(&tx, (999, "ws_snapshot".into(), Value::Null)), Err(TOO_MANY));
+        drop(rx);
+        assert_eq!(enqueue(&tx, (1000, "ws_snapshot".into(), Value::Null)), Err(GONE));
+    }
 }

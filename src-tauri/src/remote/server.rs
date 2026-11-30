@@ -25,6 +25,7 @@ use axum::{Extension, Json, Router};
 use serde_json::json;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 use tokio::sync::watch;
@@ -112,9 +113,12 @@ pub struct Ctx<H: StateHost> {
 
 /// The app token (as checked by `/auth`) and the sessions made with it. Replaced as a whole
 /// on every start, so stopping forgets every session.
+/// `closed` is set by `stop()` before the listener shuts down: a request that still reaches this
+/// server (a kept-alive connection the shutdown has not closed yet) is answered 503 by `guard`.
 pub struct Secrets {
     pub token: RwLock<String>,
     pub sessions: Sessions,
+    pub closed: AtomicBool,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -202,7 +206,7 @@ impl RemoteServer {
     ) -> Result<(), String> {
         let port = listener.local_addr().map_err(|e| format!("원격 서버 주소를 읽을 수 없습니다 — {e}"))?.port();
         let token = settings::load_or_create_token(&self.dir)?;
-        let secrets = Arc::new(Secrets { token: RwLock::new(token), sessions: Sessions::new() });
+        let secrets = Arc::new(Secrets { token: RwLock::new(token), sessions: Sessions::new(), closed: AtomicBool::new(false) });
         let ctx = Arc::new(Ctx {
             host,
             hub: self.hub.clone(),
@@ -239,6 +243,7 @@ impl RemoteServer {
     pub fn stop(&self) -> RemoteStatus {
         let r = self.run.lock().unwrap().take(); // guard released before the hub is called
         if let Some(r) = r {
+            r.secrets.closed.store(true, Ordering::Release);
             let _ = r.stop.send(true);
             r.secrets.sessions.clear();
             self.hub.close_all(1001, "원격 접속이 꺼졌습니다");
@@ -268,6 +273,15 @@ impl RemoteServer {
             input_at: if on { self.hub.input_at() } else { None },
             error,
             settings_path,
+        }
+    }
+
+    /// Test-only: mark the running server closed without shutting it down (the window between
+    /// `stop()` and the listener closing), so the guard's 503 can be checked deterministically.
+    #[doc(hidden)]
+    pub fn mark_closed_for_test(&self) {
+        if let Some(r) = self.run.lock().unwrap().as_ref() {
+            r.secrets.closed.store(true, Ordering::Release);
         }
     }
 
@@ -303,12 +317,17 @@ pub fn router<H: StateHost>(ctx: Arc<Ctx<H>>) -> Router {
 
 /// Spec §5.1 for every request, then the §5.4 headers on every answer (refusals included).
 async fn guard<H: StateHost>(State(ctx): State<Arc<Ctx<H>>>, mut req: Request, next: Next) -> Response {
-    let mut res = match auth::classify(req.headers(), &ctx.settings, ctx.port) {
+    let classified = if ctx.secrets.closed.load(Ordering::Acquire) {
+        Err((StatusCode::SERVICE_UNAVAILABLE, "원격 접속이 꺼졌습니다"))
+    } else {
+        auth::classify(req.headers(), &ctx.settings, ctx.port).map_err(|deny| (StatusCode::FORBIDDEN, deny.message()))
+    };
+    let mut res = match classified {
         Ok(via) => {
             req.extensions_mut().insert(via);
             next.run(req).await
         }
-        Err(deny) => (StatusCode::FORBIDDEN, deny.message()).into_response(),
+        Err(refused) => refused.into_response(),
     };
     let h = res.headers_mut();
     h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP));

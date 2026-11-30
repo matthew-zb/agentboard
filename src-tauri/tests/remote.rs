@@ -546,3 +546,76 @@ fn status_listener_calling_status_does_not_deadlock() {
     assert!(calls.load(std::sync::atomic::Ordering::SeqCst) >= 3, "register, reset, stop");
     assert!(!fx.server.status().on);
 }
+
+/// One HTTP/1.1 response read off a kept-alive stream → (status, head); status 0 = the server
+/// closed (or reset) the connection before a whole head arrived.
+fn read_response(s: &mut TcpStream) -> (u16, String) {
+    let mut head = Vec::new();
+    let mut b = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        match s.read(&mut b) {
+            Ok(1) => head.push(b[0]),
+            _ => return (0, String::from_utf8_lossy(&head).into_owned()),
+        }
+    }
+    let head = String::from_utf8_lossy(&head).into_owned();
+    let status = head.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+    let len: usize = head
+        .lines()
+        .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().unwrap_or(0)))
+        .unwrap_or(0);
+    let mut body = vec![0u8; len];
+    let _ = s.read_exact(&mut body);
+    (status, head)
+}
+
+/// Lead security review (11-30): an HTTP/1 keep-alive connection opened before `stop()` must
+/// not serve another request afterwards — the connection is closed, or the guard answers 503.
+#[test]
+fn keep_alive_connection_is_dead_after_stop() {
+    let fx = fixture();
+    let mut s = TcpStream::connect(fx.addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let req = format!("GET /remote-login.js HTTP/1.1\r\n{}\r\n", local(fx.addr));
+    s.write_all(req.as_bytes()).unwrap();
+    assert_eq!(read_response(&mut s).0, 200, "first request on the kept-alive connection");
+    fx.server.stop();
+    let second = match s.write_all(req.as_bytes()) {
+        Err(_) => (0, String::new()),
+        Ok(()) => read_response(&mut s),
+    };
+    eprintln!("keep-alive after stop: status {} (0 = closed)", second.0);
+    match second {
+        (0, _) => {}
+        (503, head) => {
+            let lower = head.to_ascii_lowercase();
+            assert!(lower.contains("content-security-policy: default-src 'self'") && lower.contains("cache-control: no-store"), "{head}");
+        }
+        (st, head) => panic!("a stopped server answered {st}: {head}"),
+    }
+}
+
+/// The guard's `closed` branch, deterministically: what a request that slips in between
+/// `stop()` and the listener shutdown sees — 503 with the security headers, no new session.
+#[test]
+fn closed_server_answers_503_to_everything() {
+    let fx = fixture();
+    let a = fx.addr;
+    fx.server.mark_closed_for_test();
+    let me = format!("http://127.0.0.1:{}", a.port());
+    let (st, head, body) = get(a, "/remote-login.js", &local(a));
+    assert_eq!(st, 503, "{head}");
+    assert!(body.contains("원격 접속이 꺼졌습니다"), "{body}");
+    let lower = head.to_ascii_lowercase();
+    assert!(lower.contains("content-security-policy: default-src 'self'") && lower.contains("x-frame-options: deny"), "{head}");
+    let tok = json!({"token": fx.token}).to_string();
+    let (st, head, _) = http(a, &format!(
+        "POST /auth HTTP/1.1\r\n{}Origin: {me}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{tok}",
+        local(a),
+        tok.len()
+    ));
+    assert_eq!(st, 503, "no session is made on a closed server");
+    assert!(!head.to_ascii_lowercase().contains("set-cookie"));
+    assert_eq!(ws_upgrade(a, &format!("{}Origin: {me}\r\n", local(a))), 503);
+    fx.server.stop();
+}
