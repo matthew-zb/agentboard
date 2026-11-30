@@ -4,6 +4,7 @@ import {
   elapsedMs, formatElapsed, localYmd, clockText, circled, todoCards, latestNote, prSegments,
   todoKeyAction, msToNextMinute, inboxJumpCommand,
 } from '../../src/todo-logic.js';
+import { buildTodo } from '../../src/todo.js';
 
 const T = (iso) => Date.parse(iso);
 const todo = (id, state, extra = {}) => ({
@@ -112,4 +113,109 @@ test('Enter target: the inbox applet in the same tab, else any; null without one
   delete ws.panes.inb1;
   assert.equal(inboxJumpCommand(ws, 'todo1'), null);
   assert.equal(inboxJumpCommand(null, 'todo1'), null);
+});
+
+// ---------------------------------------------------------------- rendering (fake DOM, copied from inbox.test.mjs)
+
+/** Minimal document: elements record text; any innerHTML/outerHTML/insertAdjacentHTML use throws. */
+function fakeDoc() {
+  const created = [];
+  const mk = (tag) => {
+    const el = {
+      tagName: String(tag).toUpperCase(),
+      children: [],
+      className: '',
+      dataset: {},
+      attrs: {},
+      _text: '',
+      listeners: {},
+      classList: {
+        set: new Set(),
+        add(...c) {
+          c.forEach((x) => this.set.add(x));
+        },
+        remove(...c) {
+          c.forEach((x) => this.set.delete(x));
+        },
+        toggle(c, on) {
+          if (on === undefined ? !this.set.has(c) : on) this.set.add(c);
+          else this.set.delete(c);
+        },
+        contains(c) {
+          return this.set.has(c);
+        },
+      },
+      set textContent(v) {
+        this._text = String(v);
+        this.children = [];
+      },
+      get textContent() {
+        return this._text + this.children.map((c) => c.textContent).join('');
+      },
+      set innerHTML(_) {
+        throw new Error('innerHTML used');
+      },
+      set outerHTML(_) {
+        throw new Error('outerHTML used');
+      },
+      insertAdjacentHTML() {
+        throw new Error('insertAdjacentHTML used');
+      },
+      append(...c) {
+        c.forEach((x) => this.children.push(typeof x === 'string' ? textNode(x) : x));
+      },
+      appendChild(c) {
+        this.children.push(c);
+        return c;
+      },
+      replaceChildren(...c) {
+        this.children = [];
+        this.append(...c);
+      },
+      setAttribute(k, v) {
+        this.attrs[k] = String(v);
+      },
+      addEventListener(t, f) {
+        (this.listeners[t] ||= []).push(f);
+      },
+      removeEventListener() {},
+    };
+    created.push(el);
+    return el;
+  };
+  const textNode = (t) => ({ tagName: '#text', children: [], textContent: String(t) });
+  return {
+    created,
+    createElement: mk,
+    createTextNode: textNode,
+  };
+}
+
+const all = (el) => [el, ...(el.children || []).flatMap(all)];
+
+test('cards: active/held/done classes, four lines, PR link, empty text', () => {
+  const now = Date.parse('2026-11-30T11:05:00+09:00');
+  const todos = [
+    { id: 't1', title: '정산 재실행', text: '', owner: 'billing', item: 'i1', state: 'active', started: '2026-11-30T09:00:00+09:00', heldMs: 0, heldSince: null, ended: null },
+    { id: 't2', title: '배포 확인', text: '', owner: 'ops', item: 'i2', state: 'held', started: '2026-11-30T09:00:00+09:00', heldMs: 0, heldSince: '2026-11-30T10:10:00+09:00', ended: null },
+    { id: 't3', title: '끝난 일', text: '', owner: 'ops', item: 'i3', state: 'done', started: '2026-11-30T09:00:00+09:00', heldMs: 0, heldSince: null, ended: '2026-11-30T10:40:00+09:00' },
+  ];
+  const items = { i1: { timeline: [{ at: '2026-11-30T10:30:00+09:00', who: 'billing', kind: { type: 'note' }, text: 'PR https://github.com/a/b/pull/12 올림' }] } };
+  const doc = fakeDoc();
+  const root = buildTodo(doc, { todos, items, selected: 't1', showDone: false, nowMs: now, today: '2026-11-30' });
+  const cards = all(root).filter((e) => e.classList && e.classList.contains('todo-card'));
+  assert.equal(cards.length, 2, 'done cards stay folded');
+  assert.ok(cards[0].classList.contains('active') && cards[0].classList.contains('sel'));
+  assert.ok(cards[1].classList.contains('held'));
+  const text = root.textContent;
+  for (const s of ['①', '⏳ 진행', 'billing', '정산 재실행', '시작 09:00 · 경과 2시간 05분', '↳ 10:30', 'PR #12', '②', '⏸ 보류', '경과 1시간 10분 (멈춤)', '완료한 업무 (1) ▸']) {
+    assert.ok(text.includes(s), s);
+  }
+  const pr = all(root).find((e) => e.dataset && e.dataset.url);
+  assert.equal(pr.dataset.url, 'https://github.com/a/b/pull/12');
+  const open = buildTodo(fakeDoc(), { todos, items, showDone: true, nowMs: now, today: '2026-11-30' });
+  assert.ok(open.textContent.includes('✅ 끝난 일 · ops · 걸린 시간 1시간 40분 · 10:40 끝'));
+  assert.ok(open.textContent.includes('완료한 업무 (1) ▾'));
+  const empty = buildTodo(fakeDoc(), { todos: [], items: {}, nowMs: now, today: '2026-11-30' });
+  assert.ok(empty.textContent.includes('할일 없음 — dispatcher에게 말하면 추가합니다'));
 });

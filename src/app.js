@@ -54,7 +54,9 @@ import {
   choose,
   pickDoc,
 } from './overlays.js';
-import { mountInbox, configureInbox, setInboxFocus } from './inbox.js';
+import { mountInbox, configureInbox, setInboxFocus, revealInboxItem } from './inbox.js';
+import { mountTodo, configureTodo } from './todo.js';
+import { inboxJumpCommand } from './todo-logic.js';
 import { mountDoc, configureDocView, renderMarkdown, loadImages } from './docview.js';
 import { mountMemo, configureMemo } from './memo.js';
 import { mountDashboard, configureDashboard, updateDashboard, setDashboardFocus } from './dashboard.js';
@@ -617,7 +619,8 @@ configurePanes({
   // Applet panes (Task 10): the inbox view replaces the xterm. Its keys are handled on the
   // applet element (bubble phase), so the router's app chords always win.
   // Document tabs (Task 14) mount the markdown viewer the same way; the memo (below the inbox)
-  // renders MEMO.md's body with the same pipeline; the "작업 상태" tab is the dashboard.
+  // renders MEMO.md's body with the same pipeline; the "작업 상태" tab is the dashboard; the todo
+  // cards (between the inbox and the memo) are view-only.
   mountApplet: (kind, paneId, model) =>
     kind === 'inbox'
       ? mountInbox()
@@ -625,13 +628,30 @@ configurePanes({
         ? mountDoc(paneId, model)
         : kind === 'memo'
           ? mountMemo(paneId)
-          : kind === 'dashboard' ? mountDashboard(paneId) : null,
+          : kind === 'dashboard' ? mountDashboard(paneId) : kind === 'todo' ? mountTodo(paneId) : null,
 });
 configureInbox({ toast, confirm, promptText, choose, onOpenFile: openDoc });
 configureDocView({ toast, prompt, choose });
 configureMemo({ render: renderMarkdown, loadImages, confirm, toast });
 // Enter / double-click on a dashboard row focuses that pane (a user action, queued like keys)
 configureDashboard({ jump: (cmd) => enqueue(() => execute([cmd])), toast });
+// Enter on a todo card: focus the inbox applet of that tab and open the item there (a user
+// action, queued like keys — the no-auto-focus rule holds)
+configureTodo({
+  openItem: (itemId, fromPane) =>
+    enqueue(async () => {
+      const cmd = current && inboxJumpCommand(current.workspace, fromPane);
+      if (!cmd) {
+        toast('인박스 창이 없습니다');
+        return;
+      }
+      if ((await execute([cmd])) && !revealInboxItem(itemId)) {
+        toast('인박스 목록에 보이지 않는 항목입니다(완료 숨김 h · 집중근무)', 'info');
+      }
+    }),
+  openUrl: (url) => api.docOpenUrl(url).catch(showError),
+  toast,
+});
 // Tab drag & drop (spec 6.6). Errors from MoveTab/SplitGroupWith are toasted by sendCmd.
 installDnd($('groups'), {
   getWs: () => (current ? current.workspace : null),
