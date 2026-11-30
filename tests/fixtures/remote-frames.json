@@ -1,0 +1,19 @@
+{
+  "valid": [
+    { "name": "OUT p1 hi", "kind": 1, "pane": "p1", "call": null, "body": "6869", "hex": "010270316869" },
+    { "name": "OUT empty body", "kind": 1, "pane": "p1", "call": null, "body": "", "hex": "01027031" },
+    { "name": "SNAP p12 call 7", "kind": 2, "pane": "p12", "call": 7, "body": "1b5b41", "hex": "0203703132000000071b5b41" },
+    { "name": "IN p3 call 258 hangul", "kind": 17, "pane": "p3", "call": 258, "body": "ed959c", "hex": "1102703300000102ed959c" },
+    { "name": "IN empty text", "kind": 17, "pane": "p1", "call": 1, "body": "", "hex": "1102703100000001" },
+    { "name": "RAW tm1 call max", "kind": 18, "pane": "tm1", "call": 4294967295, "body": "00ff", "hex": "1203746d31ffffffff00ff" }
+  ],
+  "invalid": [
+    { "name": "empty", "hex": "", "error": "short" },
+    { "name": "kind only", "hex": "01", "error": "short" },
+    { "name": "unknown kind", "hex": "05027031", "error": "kind" },
+    { "name": "zero pane length", "hex": "0100", "error": "pane" },
+    { "name": "pane cut short", "hex": "0105703132", "error": "short" },
+    { "name": "space in pane", "hex": "01027020", "error": "pane" },
+    { "name": "IN call cut short", "hex": "11027031000000", "error": "short" }
+  ]
+}
