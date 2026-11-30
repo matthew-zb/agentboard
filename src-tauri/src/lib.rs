@@ -370,14 +370,14 @@ fn pty_attach(
 pub const RAW_WRITE_MAX: usize = 64 * 1024;
 
 /// User keystrokes / paste: counts as input (R4 — bridge PTY fallback, nightly quiet check).
-fn write_user(state: &AppState, pane: &str, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_user(state: &AppState, pane: &str, bytes: &[u8]) -> Result<(), String> {
     bridge::note_input(state, pane);
     state.pty.write(pane, bytes)
 }
 
 /// Terminal replies (CPR, DA, focus, mouse reports) and xterm binary data: written as-is,
 /// never counted as input.
-fn write_raw(state: &AppState, pane: &str, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_raw(state: &AppState, pane: &str, bytes: &[u8]) -> Result<(), String> {
     if bytes.len() > RAW_WRITE_MAX {
         return Err(format!("입력이 너무 깁니다: {}바이트(최대 {RAW_WRITE_MAX})", bytes.len()));
     }
