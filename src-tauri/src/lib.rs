@@ -577,6 +577,19 @@ fn inbox_confirm_done(state: State<'_, AppState>, id: String) -> Result<Option<S
     bridge::confirm_done(&state, &id)
 }
 
+/// The 할일 applet's list: `{version, todos}` (array order = priority, done ones included).
+#[tauri::command]
+fn todo_list(state: State<'_, AppState>) -> todo::TodoList {
+    state.todos.list()
+}
+
+/// 인박스 「할일로 (i)」: record 「할일 추가 요청」 and ask the dispatcher to `todo_add`
+/// (`title` empty = the item's title; `text` may be empty).
+#[tauri::command]
+fn inbox_todo_request(state: State<'_, AppState>, id: String, title: String, text: String) -> Result<(), String> {
+    todo_ops::request(&state, &id, &title, &text)
+}
+
 /// Ask (via the dispatcher) the owner Manager to create an issue for the item.
 #[tauri::command]
 fn inbox_request_issue(state: State<'_, AppState>, id: String) -> Result<(), String> {
@@ -936,7 +949,9 @@ pub fn run() {
             inbox_mark_read,
             inbox_confirm_done,
             inbox_add_files,
+            inbox_todo_request,
             inbox_request_issue,
+            todo_list,
             inbox_issue_files,
             doc_read,
             doc_list_md,
@@ -1218,6 +1233,14 @@ mod tests {
         memo_save_in(&f.state, "x").unwrap();
         assert_eq!(std::fs::read_to_string(root.join("MEMO.md")).unwrap(), "x");
         assert_eq!(std::fs::read_to_string(root.join(".agentboard/memo.bak")).unwrap(), memo::DEFAULT_MEMO);
+    }
+
+    /// IPC contract of the 할일 applet: `todo_list` → `{version, todos}` (empty at first).
+    #[test]
+    fn todo_commands_read_the_store() {
+        let f = write_fx();
+        let l = serde_json::to_value(f.state.todos.list()).unwrap();
+        assert_eq!(l, serde_json::json!({"version": 0, "todos": []}));
     }
 
     /// The exit (flush up to 5 s, kill all) runs off the UI thread now, so the window stays

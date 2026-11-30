@@ -1192,9 +1192,11 @@ mod tests {
         let f = fx(TWO_MANAGERS);
         let id = f.call("billing", "inbox_post", json!({"title":"정산","check":[],"risk":[],"source":"s"})).unwrap();
         let id = id.as_str().unwrap().to_string();
+        f.call("dispatcher", "todo_add", json!({"owner": "billing", "title": "t", "text": "", "item": id})).unwrap();
         let b = f.who("billing").tab;
         crate::launcher::execute(&f.state, WsCommand::RenameTab { tab: b, name: "billing2".into() }).unwrap();
         assert_eq!(f.state.inbox.get(&id).unwrap().owner_name, "billing2");
+        assert_eq!(f.state.todos.get("t1").unwrap().owner, "billing2", "its todos follow the name too");
         let v: Value = serde_json::from_str(&f.config_text()).unwrap();
         assert_eq!(v["tabs"][0]["name"], "billing2");
         // the live session keeps its name (R15) but owns the items through its tab
@@ -1205,6 +1207,7 @@ mod tests {
         let o = f.who("ops").tab;
         assert!(crate::launcher::execute(&f.state, WsCommand::RenameTab { tab: o.clone(), name: "billing2".into() }).is_err());
         assert_eq!(f.state.inbox.get(&id).unwrap().owner_name, "billing2");
+        assert_eq!(f.state.todos.get("t1").unwrap().owner, "billing2");
         // closing the owner tab: refused while the item is open (④ decision c) …
         let b = f.who("billing").tab;
         let err = crate::launcher::execute(&f.state, WsCommand::CloseTab { tab: b.clone() }).unwrap_err();
@@ -2002,11 +2005,13 @@ mod tests {
     fn role_tab_rename_refused_when_config_cannot_be_written() {
         let f = fx(R27_CONFIG);
         let billing = tab_of(&f, "billing");
+        f.call("dispatcher", "todo_add", json!({"owner": "billing", "title": "t", "text": ""})).unwrap();
         // config.json became unparseable meanwhile: the rename is refused, model unchanged
         std::fs::write(f.root.join(".agentboard/config.json"), "{ broken").unwrap();
         let e = crate::launcher::execute(&f.state, WsCommand::RenameTab { tab: billing.clone(), name: "b2".into() }).unwrap_err();
         assert!(e.contains("config.json") && e.contains("billing"), "{e}");
         assert_eq!(tab_of(&f, "billing"), billing);
+        assert_eq!(f.state.todos.get("t1").unwrap().owner, "billing", "a refused rename keeps the todo's owner");
         assert_eq!(f.config_text(), "{ broken");
         let e = crate::launcher::execute(&f.state, WsCommand::CloseTab { tab: billing.clone() }).unwrap_err();
         assert!(e.contains("닫지 않았습니다"), "{e}");
