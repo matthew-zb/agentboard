@@ -29,3 +29,43 @@ export function reconnectEvents(ws) {
   }
   return out;
 }
+
+// ---------------------------------------------------------------- this PC (spec §9.2, §9.3)
+
+/** Palette entries for `RemoteStatus` `st`; null (unknown — a remote browser never asks) → none. */
+export function remotePaletteItems(st) {
+  if (!st) return [];
+  const toggle = st.on
+    ? { label: '원격 접속 끄기', hint: `현재: 켜짐 · 접속 ${st.clients.length}`, action: { type: 'remote', op: 'off' } }
+    : { label: '원격 접속 켜기', hint: '현재: 꺼짐', action: { type: 'remote', op: 'on' } };
+  return [
+    toggle,
+    { label: '원격 접속 정보', hint: '', action: { type: 'remote', op: 'info' } },
+    { label: '원격 접속 토큰 새로 만들기', hint: '', action: { type: 'remote', op: 'reset' } },
+  ];
+}
+
+/** How long 「원격 입력 중」 stays after a remote change input (`inputAt`). */
+export const INPUT_SHOW_MS = 3000;
+
+/** Status bar flag `{text, title, input}` at time `now` (ms); null when off or unknown. */
+export function remoteFlags(st, now) {
+  if (!st || !st.on) return null;
+  const n = st.clients.length;
+  const input = !!st.inputAt && now - Date.parse(st.inputAt) <= INPUT_SHOW_MS;
+  const who = st.clients.map((c) => `${c.login || '이 PC(127.0.0.1)'} · ${c.since.slice(11, 16)}`).join('\n');
+  const base = n ? `원격 ${n}` : '원격 켜짐';
+  return { text: input ? `${base} · 원격 입력 중` : base, title: n ? who : '접속 없음', input };
+}
+
+/** 「원격 접속 정보」 lines (never the token): state, addresses, what blocks Tailscale access. */
+export function remoteInfoLines(st) {
+  const lines = [`상태: ${st.on ? `켜짐 · 접속 ${st.clients.length}` : '꺼짐'}`];
+  if (st.error) lines.push(`오류: ${st.error}`);
+  lines.push(`이 PC 주소: ${st.localUrl}`);
+  lines.push(st.tsUrl ? `Tailscale 주소: ${st.tsUrl}` : 'Tailscale 주소: remote.json 의 tsHost 가 비어 있음 — Tailscale 접속은 모두 거부');
+  lines.push(st.allowedLogins.length ? `허용 계정: ${st.allowedLogins.join(', ')}` : '허용 계정: 없음 — Tailscale 접속은 모두 거부');
+  lines.push(`설정 파일: ${st.settingsPath}`);
+  for (const c of st.clients) lines.push(`접속: ${c.login || '이 PC(127.0.0.1)'} · ${c.since}`);
+  return lines;
+}

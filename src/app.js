@@ -54,6 +54,7 @@ import {
   choose,
   pickDoc,
   pickFiles,
+  remoteInfo,
 } from './overlays.js';
 import { mountInbox, configureInbox, setInboxFocus, revealInboxItem } from './inbox.js';
 import { mountTodo, configureTodo } from './todo.js';
@@ -65,7 +66,7 @@ import { configureCopyMode, toggleCopyMode, copyActive, pruneCopySessions } from
 import { pickCommands, paletteItems, missingDirsFlow, closeFlow, envStatusFlag, reloadFlow, closeTabInfo, closeTabFlow } from './overlay-logic.js';
 import { hiddenAttentionTabs, statusEntryText } from './attention-logic.js';
 import { focusFlag, makeFocusSync } from './focus-logic.js';
-import { connectionFlag, reconnectEvents } from './remote-logic.js';
+import { connectionFlag, reconnectEvents, remoteFlags, remoteInfoLines, INPUT_SHOW_MS } from './remote-logic.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -76,6 +77,10 @@ if (api.isRemote()) {
   if (globalThis.location.hash.startsWith('#t=')) history.replaceState(null, '', location.pathname + location.search);
 }
 let remoteConn = 'connecting'; // remote only: transport state for the status bar flag
+// This PC only (spec §9.2): RemoteStatus for the palette and the status bar; null = unknown
+// (never asked in a remote browser, or a backend without remote_*) → no entries, no flag.
+let remoteStatus = null;
+let remoteInputTimer = null; // the one timer that clears 「원격 입력 중」
 
 let current = null; // last rendered Snapshot
 let builtSig = null; // layoutSignature of the split DOM currently mounted
@@ -204,7 +209,7 @@ async function openPalette() {
   // login autostart state for its entry (unknown → no entry; remote: never — this PC only)
   const autostart = api.isRemote() ? null : await api.autostartGet().catch(() => null);
   if (!current || overlayOpen()) return;
-  const items = paletteItems(current.workspace, { bindings, has: hasCommand, autostart, focus: focusSync.state });
+  const items = paletteItems(current.workspace, { bindings, has: hasCommand, autostart, focus: focusSync.state, remote: remoteStatus });
   return palette(items.map((it) => ({ label: it.label, hint: it.hint, run: () => runPaletteAction(it.action) })));
 }
 
@@ -214,6 +219,52 @@ function setAutostart(on) {
     (now) => toast(now ? '로그인 시 자동 실행을 켰습니다' : '로그인 시 자동 실행을 껐습니다', 'info'),
     showError,
   );
+}
+
+// ---------------------------------------------------------------- 원격 접속 (this PC, spec §9)
+
+function setRemote(s) {
+  remoteStatus = s;
+  renderRemoteFlag();
+}
+
+/** Redraw the status bar for the remote flag. While 「원격 입력 중」 shows, one timer redraws it
+ * when it expires; a newer input (remote-status) replaces that timer. */
+function renderRemoteFlag() {
+  clearTimeout(remoteInputTimer);
+  remoteInputTimer = null;
+  if (current) renderStatus(current);
+  const f = remoteFlags(remoteStatus, Date.now());
+  if (f && f.input) {
+    const left = Date.parse(remoteStatus.inputAt) + INPUT_SHOW_MS - Date.now();
+    remoteInputTimer = setTimeout(renderRemoteFlag, Math.max(0, left) + 50);
+  }
+}
+
+async function showRemoteInfo() {
+  const st = await api.remoteGet();
+  setRemote(st);
+  return remoteInfo(remoteInfoLines(st), { reveal: () => api.remoteToken(), copy: (t) => api.writeClipboardText(t) });
+}
+
+/** Palette 「원격 접속 켜기/끄기 · 정보 · 토큰 새로 만들기」. */
+async function remoteAction(op) {
+  try {
+    if (op === 'on' || op === 'off') {
+      const st = await api.remoteSet(op === 'on');
+      setRemote(st);
+      if (st.error) toast(st.error);
+      else toast(st.on ? `원격 접속을 켰습니다 — ${st.localUrl}` : '원격 접속을 껐습니다', 'info');
+    } else if (op === 'info') {
+      await showRemoteInfo();
+    } else if (op === 'reset') {
+      if (!(await confirm('원격 접속 토큰을 새로 만들까요?\n접속 중인 기기는 모두 끊기고 토큰을 다시 넣어야 합니다.', { enterYes: false }))) return;
+      await api.remoteTokenReset();
+      toast('새 토큰을 만들었습니다 — 「원격 접속 정보」에서 확인', 'info');
+    }
+  } catch (err) {
+    showError(err);
+  }
 }
 
 function runPaletteAction(a) {
@@ -240,6 +291,8 @@ function runPaletteAction(a) {
       return api.focusSet(a.mode).catch(showError);
     case 'closeTab':
       return closeCurrentTab(a.tab);
+    case 'remote':
+      return remoteAction(a.op);
     default:
       return undefined;
   }
@@ -489,6 +542,9 @@ function renderStatus(snap) {
   if (api.isRemote()) {
     const rc = connectionFlag(remoteConn);
     if (rc) flags.appendChild(flag(rc, 'remote-conn', '이 PC 와의 연결이 끊겨 다시 연결하는 중입니다'));
+  } else {
+    const rf = remoteFlags(remoteStatus, Date.now()); // null while off/unknown: nothing, as before
+    if (rf) flags.appendChild(flag(rf.text, rf.input ? 'remote-on remote-input' : 'remote-on', rf.title));
   }
   const fm = focusFlag(focusSync.state);
   if (fm) flags.appendChild(flag(fm.text, 'focus-mode', fm.title));
@@ -689,6 +745,11 @@ if (api.isRemote()) {
     remoteConn = s;
     if (current) renderStatus(current);
   });
+} else {
+  // This PC (spec §9.2): remote access state for the palette and the status bar flag. A backend
+  // without remote_* (older build) rejects: stay unknown → no entries, no flag.
+  api.on('remote-status', setRemote);
+  api.remoteGet().then(setRemote, () => {});
 }
 api.on('env-changed', refreshEnv);
 refreshEnv();

@@ -36,3 +36,42 @@ test('reconnect refresh: every list re-reads, each document/memo pane reloads', 
   ]);
   assert.equal(reconnectEvents(null).length, 6);
 });
+
+// ---- this PC (remote F6): palette, status bar flag, info lines
+import { remotePaletteItems, remoteFlags, remoteInfoLines } from '../../src/remote-logic.js';
+
+const off = { on: false, port: 47615, localUrl: 'http://127.0.0.1:47615', tsUrl: null, allowedLogins: [], clients: [], inputAt: null, error: null, settingsPath: 'C:\\a\\remote.json' };
+const on = { ...off, on: true, tsUrl: 'https://pc.tn.ts.net', allowedLogins: ['me@example.com'], clients: [{ id: 1, login: 'me@example.com', since: '2026-11-30T20:00:00+09:00' }, { id: 2, login: null, since: '2026-11-30T20:01:00+09:00' }], inputAt: '2026-11-30T20:02:00+09:00' };
+
+test('palette: on/off by state, info and token reset always', () => {
+  assert.deepEqual(remotePaletteItems(off).map((i) => [i.label, i.hint, i.action.op]), [
+    ['원격 접속 켜기', '현재: 꺼짐', 'on'], ['원격 접속 정보', '', 'info'], ['원격 접속 토큰 새로 만들기', '', 'reset'],
+  ]);
+  assert.deepEqual(remotePaletteItems(on)[0], { label: '원격 접속 끄기', hint: '현재: 켜짐 · 접속 2', action: { type: 'remote', op: 'off' } });
+  assert.deepEqual(remotePaletteItems(null), [], 'unknown state (remote browser): nothing');
+});
+
+test('status bar: nothing when off; on, count, logins, input for 3 s', () => {
+  assert.equal(remoteFlags(off, Date.now()), null);
+  const t = Date.parse(on.inputAt);
+  assert.deepEqual(remoteFlags({ ...on, clients: [] }, t + 10_000), { text: '원격 켜짐', title: '접속 없음', input: false });
+  const f = remoteFlags(on, t + 1000);
+  assert.equal(f.text, '원격 2 · 원격 입력 중');
+  assert.equal(f.input, true);
+  assert.match(f.title, /me@example\.com/);
+  assert.match(f.title, /이 PC\(127\.0\.0\.1\)/);
+  assert.equal(remoteFlags(on, t + 3001).text, '원격 2');
+});
+
+test('info lines name what to fix when Tailscale access cannot work', () => {
+  const lines = remoteInfoLines({ ...off, tsUrl: null, allowedLogins: [] });
+  assert.ok(lines.some((l) => l.includes('꺼짐')));
+  assert.ok(lines.some((l) => l.includes('tsHost') && l.includes('비어')));
+  assert.ok(lines.some((l) => l.includes('허용 계정') && l.includes('모두 거부')));
+  assert.ok(lines.some((l) => l.includes('C:\\a\\remote.json')));
+  const l2 = remoteInfoLines(on);
+  assert.ok(l2.some((l) => l.includes('https://pc.tn.ts.net')));
+  assert.ok(l2.some((l) => l.includes('http://127.0.0.1:47615')));
+  assert.ok(!l2.join('\n').match(/[0-9a-f]{64}/), 'the token is never in these lines');
+  assert.ok(remoteInfoLines({ ...off, error: '포트 47615를 열 수 없습니다 — x' }).some((l) => l.includes('포트 47615')));
+});
