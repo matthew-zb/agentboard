@@ -5,6 +5,9 @@
 //! The token and the `#t=` address live only inside the QR picture: never in the upload's
 //! comment, a log line, an error text, a toast or `RemoteStatus`.
 use serde::{Deserialize, Serialize};
+use std::ffi::OsString;
+use std::path::Path;
+use std::time::Duration;
 
 /// `remote.json` `"slack"` (all fields optional; unknown keys are refused like the rest of the
 /// file).
@@ -80,6 +83,99 @@ pub fn qr_png(text: &str) -> Result<Vec<u8>, String> {
     w.write_image_data(&px).map_err(|e| format!("QR 그림을 만들 수 없습니다 — {e}"))?;
     w.finish().map_err(|e| format!("QR 그림을 만들 수 없습니다 — {e}"))?;
     Ok(out)
+}
+
+/// How a `holla` run ended. `out` is its stderr then stdout (capped), raw: callers redact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunOutcome {
+    Ok,
+    Exit { code: Option<i32>, out: String },
+    Timeout,
+    Error(String),
+}
+
+/// Runs a program (injectable: tests use a fake). Blocking — call off the UI thread.
+pub trait Runner: Send + Sync {
+    fn run(&self, program: &Path, args: &[OsString], timeout: Duration) -> RunOutcome;
+}
+
+/// The real runner: no shell (the argument list goes to the program as is), no window, stdin
+/// closed, killed when `timeout` passes.
+pub struct ProcessRunner;
+
+/// Bytes kept from each of stdout / stderr (the rest is drained and dropped).
+const OUT_CAP: u64 = 64 * 1024;
+
+/// Read a pipe on its own thread (capped, then drained so the child never blocks on a full
+/// pipe); the bytes arrive on the returned channel when the pipe closes.
+fn drain<R: std::io::Read + Send + 'static>(pipe: Option<R>) -> std::sync::mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut p) = pipe {
+            let _ = std::io::Read::read_to_end(&mut std::io::Read::take(&mut p, OUT_CAP), &mut buf);
+            let _ = std::io::copy(&mut p, &mut std::io::sink());
+        }
+        let _ = tx.send(buf);
+    });
+    rx
+}
+
+impl Runner for ProcessRunner {
+    /// Like `envcheck::run_shell`: the process goes into its own job object (KILL_ON_JOB_CLOSE)
+    /// right after it starts; on timeout the job is closed and the process killed.
+    fn run(&self, program: &Path, args: &[OsString], timeout: Duration) -> RunOutcome {
+        use std::process::{Command, Stdio};
+        use std::time::Instant;
+        let mut cmd = Command::new(program);
+        cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => return RunOutcome::Error(format!("holla 를 실행할 수 없습니다 — {e}")),
+        };
+        #[cfg(windows)]
+        let job = crate::winjob::JobGuard::new().ok();
+        #[cfg(windows)]
+        if let Some(j) = &job {
+            let _ = j.assign(child.id());
+        }
+        let (out, err) = (drain(child.stdout.take()), drain(child.stderr.take()));
+        let deadline = Instant::now() + timeout;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break st,
+                Ok(None) if Instant::now() >= deadline => {
+                    #[cfg(windows)]
+                    drop(job);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return RunOutcome::Timeout;
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return RunOutcome::Error(format!("holla 를 기다릴 수 없습니다 — {e}"));
+                }
+            }
+        };
+        #[cfg(windows)]
+        drop(job);
+        if status.success() {
+            return RunOutcome::Ok;
+        }
+        let text = |rx: std::sync::mpsc::Receiver<Vec<u8>>| {
+            rx.recv_timeout(Duration::from_millis(500)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
+        };
+        let out = format!("{}\n{}", text(err), text(out)).trim().to_string();
+        RunOutcome::Exit { code: status.code(), out }
+    }
 }
 
 /// Starts with an ASCII letter/digit (never read as a flag), then letters, digits, `_`, `-`.

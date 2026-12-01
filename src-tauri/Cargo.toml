@@ -42,5 +42,10 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 # remote Slack notice test: decode the QR PNG back ((MIT OR Apache-2.0) AND ISC)
 rqrr = { version = "0.11", default-features = false }
 
+# the Slack notice's process path: its main doubles as the fake holla.exe (see the file)
+[[test]]
+name = "remote_slack"
+harness = false
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
