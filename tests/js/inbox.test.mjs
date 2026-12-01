@@ -18,6 +18,7 @@ import {
   ownerLabel,
   markUnknownOwners,
   splitTodoInput,
+  closeConfirmText,
   TODO_SOURCE,
 } from '../../src/inbox-logic.js';
 import { buildList, buildDetail, flatFiles } from '../../src/inbox.js';
@@ -368,4 +369,14 @@ test('todo timeline labels and the dispatcher route of todo items', () => {
   assert.equal(timelineLabel({ type: 'todo' }), '할일');
   assert.equal(timelineLabel({ type: 'instruction' }), '지시', 'old items still read');
   assert.equal(routeText({ source: TODO_SOURCE, ownerName: 'billing' }), 'dispatcher → billing');
+});
+
+test('종료 확인 (c) dialog: 「끝나지 않은 할일 N건도 완료됩니다.」 as the second line when N > 0', () => {
+  assert.equal(
+    closeConfirmText('정산 배치', 2),
+    "'정산 배치' 항목을 완료로 바꿀까요?\n끝나지 않은 할일 2건도 완료됩니다.\n담당 Manager에게 알립니다.",
+  );
+  const plain = "'정산 배치' 항목을 완료로 바꿀까요?\n담당 Manager에게 알립니다.";
+  assert.equal(closeConfirmText('정산 배치', 0), plain, 'no unfinished todo: the dialog as before');
+  assert.equal(closeConfirmText('정산 배치', null), plain, 'todo list unread: the dialog as before');
 });

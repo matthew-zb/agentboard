@@ -21,8 +21,10 @@ import {
   ownerLabel,
   markUnknownOwners,
   splitTodoInput,
+  closeConfirmText,
 } from './inbox-logic.js';
 import { fileModeKey } from './docview-logic.js';
+import { CONFIRM_ENDS_TODOS, todosEndedByConfirm } from './todo-logic.js';
 
 // ---------------------------------------------------------------- DOM builders (pure-ish)
 
@@ -516,7 +518,12 @@ export function mountInbox() {
     close: () =>
       withItem('close', '종료 제안된 항목만 종료 확인할 수 있습니다', (item) =>
         flow(async () => {
-          const ok = await deps.confirm(`'${item.title}' 항목을 완료로 바꿀까요?\n담당 Manager에게 알립니다.`, { enterYes: false });
+          // the confirm also ends the item's unfinished todos (policy ②): say how many — read
+          // fresh (todo_list, remote rpc too); unreadable → the dialog without that line
+          const ended = CONFIRM_ENDS_TODOS
+            ? await api.todoList().then((r) => todosEndedByConfirm(r && r.todos, item.id), () => null)
+            : 0;
+          const ok = await deps.confirm(closeConfirmText(item.title, ended), { enterYes: false });
           if (!ok) return;
           const warning = await api.inboxConfirmDone(item.id);
           deps.toast('완료로 바꿨습니다', 'info');

@@ -7,6 +7,7 @@ import {
   CONFIRM_ENDS_TODOS,
 } from '../../src/todo-logic.js';
 import { buildTodo, mountTodo, configureTodo } from '../../src/todo.js';
+import { mountInbox, configureInbox } from '../../src/inbox.js';
 
 const T = (iso) => Date.parse(iso);
 const todo = (id, state, extra = {}) => ({
@@ -460,7 +461,7 @@ const ITEMS = {
  * todo_list call (default: TODOS). Timers of 1 s or more (the minute timer) are recorded in
  * `t.timers` and never run by themselves; `t.cleared` holds what clearTimeout got.
  */
-function setupTodo({ todoList = async () => TODOS } = {}) {
+function setupTodo({ todoList = async () => TODOS, inboxList = async () => ITEMS } = {}) {
   const t = { calls: [], listeners: {}, opened: [], urls: [], toasts: [], timers: [], cleared: [], storage: new Map() };
   globalThis.document = fakeDom();
   globalThis.__TAURI__ = {
@@ -468,7 +469,7 @@ function setupTodo({ todoList = async () => TODOS } = {}) {
       invoke: async (cmd, args) => {
         t.calls.push([cmd, args]);
         if (cmd === 'todo_list') return todoList();
-        if (cmd === 'inbox_list') return ITEMS;
+        if (cmd === 'inbox_list') return inboxList();
         return null;
       },
     },
@@ -699,4 +700,52 @@ test('app.js mounts kind "todo" and wires card Enter to the inbox applet', () =>
   assert.match(cfg, /revealInboxItem\(itemId\)/);
   assert.match(cfg, /enqueue\(/, 'a user action, queued like keys');
   assert.match(cfg, /docOpenUrl\(url\)/);
+});
+
+test('inbox 종료 확인 (c): the dialog counts the unfinished todos of the item (todo_list), none when unreadable', async () => {
+  const inboxItem = {
+    id: 'i1', ownerTab: 'tb', ownerName: 'billing', title: '정산', state: 'close_proposed', read: true,
+    created: '2026-11-30T09:00:00+09:00', source: 'app', check: [], risk: [], refs: [], timeline: [],
+  };
+  const base = { text: '', owner: 'billing', heldMs: 0, heldSince: null, ended: null, added: '2026-11-30T08:00:00+09:00', started: null };
+  let todoList = async () => ({
+    version: 3,
+    todos: [
+      { ...base, id: 'a', title: '1. 가', item: 'i1', state: 'active', started: '2026-11-30T09:00:00+09:00' },
+      { ...base, id: 'w', title: '2. 나', item: 'i1', state: 'waiting' },
+      { ...base, id: 'd', title: '3. 다', item: 'i1', state: 'done', ended: '2026-11-30T10:00:00+09:00' },
+      { ...base, id: 'x', title: '4. 라', item: 'other', state: 'active' },
+    ],
+  });
+  const t = setupTodo({ todoList: () => todoList(), inboxList: async () => ({ version: 1, items: [inboxItem], unknownOwners: [] }) });
+  const asked = [];
+  let answer = false;
+  configureInbox({
+    confirm: async (msg) => {
+      asked.push(msg);
+      return answer;
+    },
+    toast: (m) => t.toasts.push(String(m)),
+  });
+  const v = mountInbox();
+  try {
+    await settle();
+    press(v.el, 'KeyC');
+    await settle();
+    assert.deepEqual(asked, ["'정산' 항목을 완료로 바꿀까요?\n끝나지 않은 할일 2건도 완료됩니다.\n담당 Manager에게 알립니다."]);
+    assert.equal(t.count('inbox_confirm_done'), 0, 'declined: nothing changes');
+    // todo_list fails: the dialog as before, the confirm still works
+    todoList = async () => {
+      throw new Error('읽기 실패');
+    };
+    answer = true;
+    press(v.el, 'KeyC');
+    await settle();
+    assert.equal(asked[1], "'정산' 항목을 완료로 바꿀까요?\n담당 Manager에게 알립니다.");
+    assert.deepEqual(t.calls.filter((c) => c[0] === 'inbox_confirm_done').map((c) => c[1]), [{ id: 'i1' }]);
+    assert.ok(t.toasts.includes('완료로 바꿨습니다'), t.toasts.join('|'));
+  } finally {
+    v.dispose();
+    teardownTodo(t, { dispose() {} });
+  }
 });
