@@ -244,22 +244,22 @@ split 노드(`horizontal` = 좌|우, `vertical` = 위/아래, `sizes` 퍼센트)
 | `env_skip(item)` · `env_set_source(item, url)` | dispatcher | 점검 건너뛰기 기록 · 설치 저장소 주소 기록 |
 | `config_reload()` | dispatcher | 설정 다시 읽기(재시작 없음, 아래 "기본 템플릿" 절) — 추가된 탭·닫지 않은 탭·갱신한 시작 프롬프트 수 |
 | `focus_status()` · `focus_set(mode)` | dispatcher | 집중근무 모드 조회 · 변경(`normal`·`hold`(전달 멈춤)·`focus`(집중근무), 사용자가 말로 요청할 때만) — `{mode, since}` |
-| `todo_add(owner, title, text, item?, top?)` · `todo_move(todo, position)` · `todo_hold/resume/remove(todo)` · `todo_clear()` · `todo_list()` | dispatcher | 할일 목록(사용자가 말할 때만). 추가 = 기록 + 담당 Manager에게 바로 전달(항목 없으면 만듦, 항목은 진행 중), 맨 위로·보류·재개·취소는 Manager에게 알림, 담당 Manager가 꺼져 있으면 추가 거부 |
+| `todo_add(owner, title, text, item?, top?)` · `todo_start(todo, notify?)` · `todo_done(todo)` · `todo_move(todo, position)` · `todo_hold/resume/remove(todo)` · `todo_clear()` · `todo_list()` | dispatcher | 할일 목록(사용자가 말할 때만). 추가 = **대기**로 기록(Manager에게 보내지 않음, 항목 없으면 만듦, 항목 상태는 그대로), 시작 = 진행으로 바꾸고 담당 Manager에게 전달(`notify:false`면 상태만), 완료 = 사용자가 끝났다고 할 때. 진행 중인 할일의 맨 위로·보류·재개·완료·취소는 Manager에게 알림. 담당 탭이 없으면 추가 거부, 담당 Manager가 꺼져 있으면 시작 거부 |
 
 팀 문서: Manager는 리드를 채용하기 전에 `<작업 폴더>/teams/<팀id>/brief.md`(첫 줄 `상태: 진행 중`)와 `roster.md`(팀원 구성)를 씁니다. 끝난 팀은 brief에 `상태: 완료`를 적어 재채용 대상에서 뺍니다.
 
 ### 인박스 애플릿
 
-dispatcher 탭 오른쪽 창(`{"applet":{"name":"inbox","kind":"inbox"}}`)입니다. 터미널과 애플릿 사이는 `Alt+h`/`Alt+l`로 오갑니다. 항목 상태: 새 항목 → 진행 중 → 종료 제안됨(Manager의 최종 의견) → 완료(**사용자만**). 종료 제안됨에서 할일을 다시 추가하면 진행 중으로 돌아갑니다.
+dispatcher 탭 오른쪽 창(`{"applet":{"name":"inbox","kind":"inbox"}}`)입니다. 터미널과 애플릿 사이는 `Alt+h`/`Alt+l`로 오갑니다. 항목 상태: 새 항목 → 진행 중 → 종료 제안됨(Manager의 최종 의견) → 완료(**사용자만**). 종료 제안됨에서 그 항목의 할일을 시작하면(`todo_start`) 진행 중으로 돌아갑니다. 할일을 추가(대기)만 해서는 항목 상태가 바뀌지 않습니다.
 
 | 키 | 동작 |
 |---|---|
 | `j`/`k` (`↓`/`↑`) | 목록에서 항목 이동, 상세에서 스크롤 |
 | `Enter` / `Esc` | 상세 보기(읽음 처리) / 목록으로 |
-| `i` | 할일로: 첫 줄 = 할일 제목(비우면 항목 제목), 다음 줄부터 = 지시(`Ctrl+Enter` 보내기) → dispatcher가 `todo_add`로 할일에 넣고 담당 Manager에게 전달 |
+| `i` | 할일로: 첫 줄 = 할일 제목(비우면 항목 제목), 다음 줄부터 = 지시(`Ctrl+Enter` 보내기) → dispatcher가 `todo_add`로 할일에 **대기**로 넣습니다(담당 Manager에게는 dispatcher에게 「N번 진행」이라고 해 시작할 때 갑니다) |
 | `s` | 자료 저장: 파일 경로(여러 줄) → 이슈 폴더 `input/` 또는 `output/`에 복사. 이슈가 없으면 먼저 등록할지 묻습니다 |
 | `u` | 이슈 등록 요청(담당 Manager가 `issue_create`) |
-| `c` | 종료 확인(종료 제안됨 항목만) |
+| `c` | 종료 확인(종료 제안됨 항목만). 그 항목의 끝나지 않은 할일(대기 포함)도 완료됩니다 — 확인창에 건수를 보여 줍니다 |
 | `d` | 삭제(확인창, 어느 상태든): 항목 파일을 `.agentboard/inbox/archive/`로 옮겨 목록에서 뺍니다(파일을 되돌려 놓으면 다음 시작 때 복구). 연결된 할일도 빠지고, 끝나지 않은 항목이면 담당 Manager에게 「항목 삭제」 알림. 이슈 폴더는 그대로. dispatcher도 사용자가 말할 때만 MCP `inbox_delete`로 같은 일을 합니다 |
 | `h` | 완료 항목 보기/숨기기 |
 | `Tab` | 상세의 이슈 파일 목록으로 → `j`/`k`, md 파일에서 `Enter`로 문서 탭 열기 |
@@ -270,13 +270,31 @@ dispatcher 탭 오른쪽 창(`{"applet":{"name":"inbox","kind":"inbox"}}`)입니
 
 ### 할일
 
-dispatcher 오른쪽 열의 가운데 창(`{"applet":{"name":"todo","kind":"todo"}}`, 기본 비율 인박스 45 / 할일 30 / 메모 25, 경계 드래그나 `Alt+Shift+J/K`로 조절)입니다. 담당 Manager에게 맡긴 할일의 진행을 보는 **보기 전용** 창이며 할일을 바꾸는 키는 없습니다. 추가·맨 위로·보류·재개·삭제·초기화는 dispatcher에게 말로 시키면 dispatcher가 MCP `todo_*`로 합니다(초기화는 확인을 받은 뒤).
+dispatcher 오른쪽 열의 가운데 창(`{"applet":{"name":"todo","kind":"todo"}}`, 기본 비율 인박스 45 / 할일 30 / 메모 25, 경계 드래그나 `Alt+Shift+J/K`로 조절)입니다. 할일은 **사용자가 챙길 업무 목록**이고, 실제 일은 담당 Manager가 하고 인박스로 올립니다. 이 창은 **보기 전용**이며 할일을 바꾸는 키는 없습니다. 상태는 사용자가 dispatcher에게 말로 시킬 때만 바뀝니다(dispatcher가 MCP `todo_*`로, 초기화는 확인을 받은 뒤).
 
-- 카드는 위에서 아래로 우선순위 순입니다. 1줄 번호·`⏳ 진행`/`⏸ 보류`·담당, 2줄 제목, 3줄 `시작 09:12 · 경과 2시간 05분`(오늘이 아니면 `시작 11-29 16:40`, 경과는 매 분 갱신, 보류 중이면 `(멈춤)`, 하루를 넘으면 `1일 3시간`), 4줄 `↳` 담당 Manager의 최근 진행 메모(`inbox_note`, 시각 포함, PR 주소는 `PR #번호`로 줄여 클릭하면 브라우저). 끝난 할일은 아래 `완료한 업무 (N) ▸`에 접혀 있습니다.
+```mermaid
+stateDiagram-v2
+    [*] --> 대기: 추가 (todo_add)
+    대기 --> 진행: 「N번 진행」 (todo_start)
+    진행 --> 보류: todo_hold
+    보류 --> 진행: todo_resume
+    대기 --> 완료: todo_done · 인박스 c
+    진행 --> 완료: todo_done · 인박스 c
+    보류 --> 완료: todo_done · 인박스 c
+```
+
+- **추가 = 대기**: 앱이 기록만 하고 담당 Manager에게는 보내지 않습니다. 인박스 항목 없이 추가하면 담당 이름으로 항목을 만듭니다. 항목 상태는 바뀌지 않고 타임라인에 「할일 — 등록: …」만 남습니다. 담당 상시업무 탭이 없으면 거부합니다.
+- **시작 = 진행**: 사용자가 dispatcher에게 「6번 진행」처럼 말하면(번호 = 제목 머리 번호) dispatcher가 `todo_start` 합니다. 앱이 담당 Manager에게 `[AgentBoard] 할일 — 항목 …` 메시지를 보내고(dispatcher를 거치지 않음), 인박스 항목은 진행 중이 되며, 경과가 이때부터 셉니다. 담당 Manager 세션이 꺼져 있으면 거부합니다. `notify:false`는 Manager가 이미 그 일을 하고 있을 때 상태만 맞춥니다.
+- **완료**: 사용자가 끝났다고 하면 dispatcher가 `todo_done` 합니다. 인박스에서 항목을 완료 확인(`c`)해도 그 항목의 끝나지 않은 할일이 모두 완료됩니다. 담당 Manager의 종료 제안(`inbox_propose_close`)은 할일 상태를 바꾸지 않고 카드에 `종료 제안`으로만 보입니다.
+- 진행·보류 중인 할일의 맨 위로·보류·재개·완료·취소(삭제·초기화)는 담당 Manager에게 알립니다. 대기 중인 할일은 Manager가 모르므로 알리지 않습니다.
+- 화면: 맨 위 `할일 N · 진행 a · 대기 b · 보류 c`, 그 아래 진행 → 보류 → 대기 순으로 묶고(묶음 안은 목록 순서 = 우선순위), 제목 머리 번호(`6.`·`c54e-1.`)를 카드 앞에 `6번`으로 크게 보입니다.
+  - 진행: `▶ 진행 · 6번 · 담당` / 제목 / `시작 09:12 · 경과 2시간 05분`(오늘이 아니면 `시작 11-29 16:40`, 매 분 갱신, 하루를 넘으면 `1일 3시간`) / `↳` 시작 뒤 담당 Manager의 최근 진행 메모(`inbox_note`, PR 주소는 `PR #번호`로 줄여 클릭하면 브라우저).
+  - 보류: `⏸ 보류`, 경과 옆 `(멈춤)`.
+  - 대기: 흐린 한 줄 `○ 6번 제목 · 등록 오늘`(또는 `등록 3일`).
+  - 끝난 할일은 아래 `완료한 업무 (N) ▸`에 접혀 있습니다(대기에서 바로 끝난 것은 걸린 시간 `—`).
 - 키: `j`/`k`(`↓`/`↑`) 카드 고르기, `Enter` 연결된 인박스 항목으로 이동(인박스 창에서 선택·펼침), `z` 완료 접기/펴기.
-- 추가하면 앱이 기록하고 담당 Manager에게 `[AgentBoard] 할일 — 항목 …` 메시지를 바로 보냅니다(dispatcher를 거치지 않음). 인박스 항목 없이 추가하면 담당 이름으로 항목을 만들고, 항목은 진행 중이 됩니다. 담당 Manager 세션이 꺼져 있으면 추가를 거부합니다. 맨 위로·보류·재개·취소(삭제·초기화)도 담당 Manager에게 알립니다.
-- 끝 = 담당 Manager의 종료 제안(`inbox_propose_close`) 시각입니다. 그 항목의 진행·보류 중인 할일이 모두 끝나고 걸린 시간이 고정됩니다. 같은 항목에 할일을 다시 추가하면 항목은 다시 진행 중입니다.
-- 저장은 `<workspaceRoot>/.agentboard/todo.json` 한 파일(배열 순서 = 우선순위)입니다. 손상되면 `todo.json.bak`으로 옮기고 빈 목록으로 시작합니다(오류 목록에 표시).
+- 저장은 `<workspaceRoot>/.agentboard/todo.json` 한 파일(배열 순서 = 우선순위, `"format": 2`)입니다. 손상되면 `todo.json.bak`으로 옮기고 빈 목록으로 시작합니다(오류 목록에 표시).
+- **이전 판의 todo.json**(`format` 없음)은 처음 불러올 때 바꿉니다: 원본을 `todo.json.v1.bak`으로 복사한 뒤, 진행으로 보이던 할일은 모두 대기(등록 시각 유지, 시작 시각 비움), 보류·완료는 그대로. 이미 진행 중인 일은 dispatcher에게 말해 `todo_start(todo, notify:false)`로 상태만 맞춥니다. 이전 판으로 되돌리면 이전 판은 새 형식을 읽지 못해 `todo.json.bak`으로 옮기고 빈 목록으로 시작하므로, 그때는 앱을 끄고 `todo.json.v1.bak`을 `todo.json`으로 되돌려 놓으세요.
 - **이미 쓰던 설치**: 저장된 배치(`workspace.json`)가 dispatcher 탭을 예전 모양으로 복원하고, 복사된 `templates/dispatcher-inbox.json`·`roles/*.md`는 업그레이드해도 바뀌지 않습니다. 할일 창을 붙이려면 앱을 끈 상태에서 ① `.agentboard/templates/dispatcher-inbox.json` 오른쪽 열을 위 모양(`inbox`·`todo`·`memo`, `[45, 30, 25]`)으로 고치거나 지우고(지우면 새 기본값이 복사됩니다), ② 역할 사본(`roles/dispatcher.md`·`manager.md`)에 같은 문구를 넣거나 지우고(지우면 기본판이 복사되므로 직접 고친 내용은 먼저 옮겨 두세요), ③ `%APPDATA%/agentboard/workspace.json`을 지운 뒤 다시 시작하세요. ⚠ ③에서 역할 없는 탭(일반·문서 탭)과 그룹·탭 배치가 config 기준으로 초기화됩니다. 역할 탭은 config.json에서 다시 열리고, 인박스 항목·할일·메모는 그대로입니다.
 
 ### 메모

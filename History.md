@@ -4,7 +4,7 @@
 
 ### Features
 - 원격 접속(Tailscale Serve): 다른 기기 브라우저에서 같은 화면으로 일한다(미러, 터미널 크기는 이 PC 기준). 팔레트 「원격 접속 켜기/끄기·정보·토큰 새로 만들기」, 기본·재시작 때 꺼짐, 127.0.0.1 전용 별도 서버, 허용 Tailscale 계정 + 앱 토큰 이중 인증, 상태 표시줄 표시, 업로드(25MB), PWA 「홈 화면에 추가」, 폰 로그인 QR(QR: qrcode-generator 2.0.4, MIT).
-- 할일 목록(dispatcher 오른쪽 열 인박스 45 / 할일 30 / 메모 25): dispatcher MCP todo_add·todo_move·todo_hold·todo_resume·todo_remove·todo_clear·todo_list로만 바뀌고, 추가하면 담당 Manager에게 바로 전달된다. 카드에 시작·경과(매 분)·최근 진행 메모, 끝 = 담당 Manager의 종료 제안. 인박스 「지시 (i)」는 「할일로 (i)」(dispatcher에게 할일 추가 요청)로 바뀌었다.
+- 할일 목록(dispatcher 오른쪽 열 인박스 45 / 할일 30 / 메모 25) = 사용자가 챙길 업무 목록. dispatcher MCP todo_add·todo_start·todo_done·todo_move·todo_hold·todo_resume·todo_remove·todo_clear·todo_list로만, 사용자가 말할 때만 바뀐다. 추가 = 대기(담당 Manager에게 보내지 않고 인박스 항목 상태도 그대로), 사용자가 「N번 진행」이라고 하면 todo_start = 진행(그때 담당 Manager에게 전달, 경과 시작), 완료 = todo_done 또는 인박스 완료 확인. 담당 Manager의 종료 제안은 할일 상태를 바꾸지 않고 카드에 표시만 한다. 카드는 진행 → 보류 → 대기 순, 제목 머리 번호(「6번」)를 크게, 대기는 흐린 한 줄 「등록 N일」, 맨 위에 「할일 N · 진행 a · 대기 b · 보류 c」. 인박스 「지시 (i)」는 「할일로 (i)」(dispatcher에게 할일 추가 요청)로 바뀌었다.
 - 인박스 항목 삭제(인박스 창 `d`, dispatcher MCP `inbox_delete` — 사용자가 말할 때만): `.agentboard/inbox/archive/`로 보관(복구 가능), 연결된 할일도 빼고 끝나지 않은 항목이면 담당 Manager에게 알린다.
 - 설정 다시 읽기(팔레트, dispatcher MCP `config_reload`): 앱을 재시작하지 않고 config.json·템플릿·프로필·키 설정을 다시 읽고, config에만 있는 역할 탭(handover 포함)을 띄운다. 다른 창은 재시작하지 않고, 오류가 있으면 아무것도 바꾸지 않는다.
 - 집중근무(전달 멈춤·집중근무): 팔레트나 dispatcher MCP `focus_set`으로 켜고 끄며 재시작 뒤에도 유지된다. dispatcher는 다른 세션의 보고를 `DISPATCHER.md` 「## 보류(집중근무)」에 쌓아 두고 해제 때 결정 요청 → 알림 순으로 요약한다. 모드 중 에이전트의 `need_user` ⚠는 해제될 때 표시된다(권한 확인·폴더 신뢰 ⚠는 바로 표시).
@@ -24,6 +24,7 @@
 
 ### Notes
 - 이미 쓰던 설치는 템플릿·역할 사본과 저장된 배치가 바뀌지 않는다 — README 「할일」 절의 이행 절차.
+- 이전 설치판의 `todo.json`(등록하면 바로 진행으로 기록하던 판)은 처음 불러올 때 원본을 `todo.json.v1.bak`으로 복사하고 진행이던 할일을 모두 대기로 바꾼다(`"format": 2`). 이미 하고 있던 일은 dispatcher가 `todo_start(todo, notify:false)`로 상태만 맞춘다. 이 판에서 이전 판으로 되돌리면 이전 판은 새 형식을 읽지 못하므로 `todo.json.v1.bak`을 되돌려 놓는다. 역할 사본(`roles/dispatcher.md`·`manager.md`)의 할일 줄은 기본판의 새 문구로 바꿔야 dispatcher가 「N번 진행」을 todo_start로 처리한다.
 - push·PR마다 JS·Rust 테스트를 도는 CI(`.github/workflows/ci.yml`)를 추가했다. 릴리스 빌드는 산출물이 빠지면 실패하고, 태그 없이 수동 실행할 수 있다.
 - `docs/spikes.md`의 1단계 체크리스트 중 현재 키·마법사와 어긋난 곳을 고쳤다.
 
