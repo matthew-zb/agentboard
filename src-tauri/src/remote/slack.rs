@@ -278,7 +278,9 @@ fn upload(job: &Job, runner: &dyn Runner, dir: &Path, timeout: Duration) -> Resu
         "--channel".into(),
         job.channel.clone().into(),
         "--file".into(),
-        tmp.0.clone().into(),
+        // `/` separators: holla names the Slack file `path.split("/").pop()`; with `\` the whole
+        // path (the Windows user name included) would become the file's name in Slack
+        tmp.0.to_string_lossy().replace('\\', "/").into(),
         "--title".into(),
         TITLE.into(),
         "--comment".into(),
@@ -370,6 +372,10 @@ pub fn redact(s: &str, token: &str, tmp: Option<&Path>) -> String {
             }
         }
     }
+    // holla colours its messages (`\x1b[31m✗\x1b[0m …`): escape codes and other controls go
+    static ANSI: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\x1b\[[0-9;?]*[ -/]*[@-~]").unwrap());
+    let s = ANSI.replace_all(&s, "");
+    let s: String = s.chars().map(|c| if c.is_control() && !c.is_whitespace() { ' ' } else { c }).collect();
     let s = TMP.replace_all(&s, "$1");
     let s = FRAGMENT.replace_all(&s, "#t=<토큰>");
     let s = HEX.replace_all(&s, "<토큰>");
@@ -578,12 +584,16 @@ mod notice_tests {
         let (program, a, timeout, png) = &calls[0];
         assert_eq!(program, Path::new(r"C:\tools\holla\holla.exe"));
         assert_eq!(*timeout, TIMEOUT);
-        let file = PathBuf::from(arg(a, "--file"));
-        assert_eq!(file.parent().unwrap(), d.path());
-        let name = file.file_name().unwrap().to_str().unwrap();
+        // `/` separators: holla names the Slack file `path.split("/").pop()` — with `\` the
+        // whole path (and the Windows user name) would become the file name
+        let file_arg = arg(a, "--file").to_string();
+        assert!(!file_arg.contains('\\'), "{file_arg}");
+        let name = file_arg.rsplit('/').next().unwrap();
         assert!(name.starts_with(TMP_PREFIX) && name.ends_with(".png"), "{name}");
+        let file = PathBuf::from(&file_arg);
+        assert_eq!(file.parent().unwrap(), d.path());
         let comment = arg(a, "--comment").to_string();
-        let want: Vec<String> = ["slack", "files", "upload", "--workspace", "zigbang", "--channel", "D012", "--file", file.to_str().unwrap(), "--title", TITLE, "--comment", &comment]
+        let want: Vec<String> = ["slack", "files", "upload", "--workspace", "zigbang", "--channel", "D012", "--file", &file_arg, "--title", TITLE, "--comment", &comment]
             .iter()
             .map(|s| s.to_string())
             .collect();
@@ -593,6 +603,12 @@ mod notice_tests {
         assert_eq!(read_qr(png.as_ref().unwrap()), vec![login_url(TS, TOKEN)], "the token is in the QR picture");
         for x in a {
             assert!(!x.contains(TOKEN) && !x.contains("#t="), "only the picture carries the token: {x}");
+            // only plain space quoting on the command line (no `"`, no trailing `\`), which
+            // Rust's quoting and holla's (Bun) argv parsing read the same way; never a flag
+            assert!(!x.contains('"') && !x.ends_with('\\') && !x.is_empty(), "{x}");
+        }
+        for v in a[4..].iter().step_by(2) {
+            assert!(!v.starts_with('-'), "a value read as a flag: {v}");
         }
         assert!(dir_is_empty(d.path()), "temp PNG removed");
     }
@@ -661,6 +677,10 @@ mod notice_tests {
         assert!(!r.contains("someone"), "{r}");
         assert!(r.contains("agentboard-remote-qr-12-0011223344556677.png"), "the file name may stay: {r}");
         assert!(!r.contains('\n'), "{r}");
+        // holla colours its errors (`\x1b[31m✗\x1b[0m …`): no escape codes or controls in a toast
+        assert_eq!(redact("\x1b[31m✗\x1b[0m invalid_auth\x07", TOKEN, None), "✗ invalid_auth");
+        let fwd = Path::new("C:/Users/someone/AppData/Local/Temp/agentboard-remote-qr-12-0011223344556677.png");
+        assert_eq!(redact(&format!("File {} failed", fwd.display()), TOKEN, Some(fwd)), "File agentboard-remote-qr-12-0011223344556677.png failed");
         let long = redact(&"가".repeat(500), TOKEN, None);
         assert_eq!(long.chars().count(), ERR_MAX + 1, "cut on a char boundary + …");
     }

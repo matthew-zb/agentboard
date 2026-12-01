@@ -191,6 +191,7 @@ fn notice_end_to_end_ok() {
     assert_eq!(n.text, slack::SENT);
     let seen: Vec<String> = serde_json::from_str(&std::fs::read_to_string(d.path().join("args.json")).unwrap()).unwrap();
     assert_eq!(seen[1..7], ["--workspace", "fakeok", "--channel", "D012AB", "--file", seen[6].as_str()]);
+    assert!(!seen[6].contains('\\') && seen[6].rsplit('/').next().unwrap().starts_with(slack::TMP_PREFIX), "{}", seen[6]);
     assert_eq!(seen[7..9], ["--title", slack::TITLE]);
     assert!(seen[10].starts_with("AgentBoard 원격 접속 켜짐 — https://pc.tn.ts.net · "), "{}", seen[10]);
     assert!(seen.iter().all(|a| !a.contains(TOKEN) && !a.contains("#t=")), "{seen:?}");
