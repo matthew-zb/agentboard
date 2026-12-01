@@ -1,6 +1,7 @@
 // 할일 창 순수 로직 (spec docs/superpowers/specs/2026-11-30-agentboard-todo-design.md §6):
-// 경과(Rust todo::elapsed_ms와 같은 식, 시작부터)·글자 형식·제목 머리 번호·등록 N일·카드 묶기
-// (진행 → 보류 → 대기)·머리줄·진행 메모·PR 줄이기·키·분 타이머·Enter 대상·완료 확인 정책.
+// 경과(Rust todo::elapsed_ms와 같은 식, 시작부터)·글자 형식·제목 머리 번호·등록 N일·목록 묶기
+// (진행 → 보류 → 대기)와 카드의 진행 할일·머리줄·진행 메모·PR 줄이기·키(카드↔목록)·분 타이머·
+// Enter 대상·완료 확인 정책.
 // 상태(2026-12-01 개편): 등록 = 대기, 진행·보류·완료는 사용자 말(dispatcher)로만.
 // No DOM, no Tauri: unit-tested in Node. todo.js draws.
 
@@ -75,7 +76,8 @@ export function titleNumber(title) {
 
 /**
  * Unfinished todos grouped 진행 → 보류 → 대기 (list order = priority inside a group; any other
- * state counts as 대기), done ones newest end first, and the counts of the head line.
+ * state counts as 대기), done ones newest end first, the counts of the head line, and `current`:
+ * the 진행 todo of the left card (one at a time; with bad data, the first in list order), or null.
  */
 export function todoCards(todos) {
   const g = { active: [], held: [], waiting: [] };
@@ -86,7 +88,8 @@ export function todoCards(todos) {
   }
   done.sort((a, b) => (ms(b.ended) ?? 0) - (ms(a.ended) ?? 0));
   const open = [...g.active, ...g.held, ...g.waiting];
-  return { open, done, counts: { open: open.length, active: g.active.length, held: g.held.length, waiting: g.waiting.length } };
+  const counts = { open: open.length, active: g.active.length, held: g.held.length, waiting: g.waiting.length };
+  return { current: g.active[0] || null, open, done, counts };
 }
 
 /** `할일 5 · 진행 1 · 대기 3 · 보류 1`; '' when nothing is unfinished (the empty text shows instead). */
@@ -137,10 +140,19 @@ export function prSegments(text) {
   return out;
 }
 
-const KEYS = { KeyJ: 'down', ArrowDown: 'down', KeyK: 'up', ArrowUp: 'up', Enter: 'open', NumpadEnter: 'open', KeyZ: 'toggleDone' };
-const REPEATS = new Set(['down', 'up']);
+// j/k move in the list, h/l (←/→) pick the card or the list, Tab swaps them; nothing changes a
+// todo's state (that is the dispatcher's, on the user's word)
+const KEYS = {
+  KeyJ: 'down', ArrowDown: 'down', KeyK: 'up', ArrowUp: 'up',
+  KeyH: 'card', ArrowLeft: 'card', KeyL: 'list', ArrowRight: 'list', Tab: 'swap',
+  Enter: 'open', NumpadEnter: 'open', KeyZ: 'toggleDone',
+};
+const REPEATS = new Set(['down', 'up', 'card', 'list']);
 
-/** Applet key (by `code`, so the Korean layout works); chords and IME are not ours. */
+/**
+ * Applet key (by `code`, so the Korean layout works); chords (Alt+h/l = the app's pane focus,
+ * Shift+Tab, …) and IME are not ours.
+ */
 export function todoKeyAction(e) {
   if (!e || e.ctrlKey || e.altKey || e.shiftKey || e.metaKey || e.isComposing) return null;
   const a = KEYS[e.code] || null;
