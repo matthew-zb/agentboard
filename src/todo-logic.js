@@ -1,6 +1,7 @@
 // 할일 창 순수 로직 (spec docs/superpowers/specs/2026-11-30-agentboard-todo-design.md §6):
-// 경과(Rust todo::elapsed_ms와 같은 식, 시작부터)·글자 형식·제목 머리 번호·등록 N일·카드 묶기
-// (진행 → 보류 → 대기)·머리줄·진행 메모·PR 줄이기·키·분 타이머·Enter 대상·완료 확인 정책.
+// 경과(Rust todo::elapsed_ms와 같은 식, 시작부터)·글자 형식·제목 머리 번호·등록 N일·목록 묶기
+// (진행 → 보류 → 대기)와 카드의 진행 할일·머리줄·진행 메모·PR 줄이기·키(카드↔목록)·분 타이머·
+// Enter 대상·완료 확인 정책.
 // 상태(2026-12-01 개편): 등록 = 대기, 진행·보류·완료는 사용자 말(dispatcher)로만.
 // No DOM, no Tauri: unit-tested in Node. todo.js draws.
 

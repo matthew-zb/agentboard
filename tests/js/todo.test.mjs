@@ -645,50 +645,120 @@ test('mounted: reads todo_list and inbox_list once, draws the cards and the ↳ 
   }
 });
 
-test('mounted keys: j selects the next card, Enter opens its inbox item, z unfolds/folds done, chords ignored', async () => {
+const sideFocus = (root) => all(root).filter((e) => hasClass('todo-side')(e) && hasClass('focus')(e)).map((e) => (hasClass('todo-cardside')(e) ? 'card' : 'list'));
+
+test('mounted sides: the card first; l/→ the list, h/← the card, Tab swaps — the focused side is drawn', async () => {
   const t = setupTodo();
   const v = mountTodo('todo-pane');
   try {
     await settle();
     const root = v.el;
-    assert.ok(press(root, 'KeyJ').defaultPrevented);
-    assert.deepEqual(selOf(root), ['t2']);
-    assert.ok(press(root, 'Enter').defaultPrevented);
-    assert.deepEqual(t.opened, [['i2', 'todo-pane']]);
-    // z: done cards shown (and remembered), again: folded
-    press(root, 'KeyZ');
-    assert.deepEqual(idsOf(root), ['t1', 't2', 't0', 't3']);
-    assert.ok(rowsOfList(root)[3].classList.contains('done'));
-    assert.ok(root.textContent.includes('완료한 업무 (1) ▾'));
-    assert.equal(t.storage.get('agentboard.todo.showDone'), '1');
-    press(root, 'KeyJ');
-    assert.deepEqual(selOf(root), ['t0'], 'j walks 보류 → 대기');
-    press(root, 'KeyJ');
-    assert.deepEqual(selOf(root), ['t3'], 'j walks into the unfolded done cards');
-    press(root, 'KeyZ');
-    assert.deepEqual(idsOf(root), ['t1', 't2', 't0']);
-    assert.equal(t.storage.get('agentboard.todo.showDone'), '0');
-    assert.deepEqual(selOf(root), ['t0'], 'a folded selection falls back to its neighbour');
-    assert.ok(press(root, 'Enter').defaultPrevented);
-    assert.deepEqual(t.opened, [['i2', 'todo-pane'], ['i0', 'todo-pane']], 'a waiting card opens its item too');
-    // app chords belong to the key router: nothing moves, nothing opens
-    assert.equal(press(root, 'KeyK', { altKey: true }).defaultPrevented, false);
-    assert.equal(press(root, 'Enter', { ctrlKey: true }).defaultPrevented, false);
-    assert.deepEqual(selOf(root), ['t0']);
-    assert.equal(t.opened.length, 2);
-    // a key the router already took is not handled again
-    press(root, 'KeyK', { defaultPrevented: true });
-    assert.deepEqual(selOf(root), ['t0']);
-    // no start / status keys: the pane is view-only (status changes only through the dispatcher)
-    for (const code of ['KeyS', 'KeyP', 'KeyC', 'KeyD', 'Space']) assert.equal(press(root, code).defaultPrevented, false, code);
-    // Tab never moves focus out of the applet
-    assert.ok(press(root, 'Tab').defaultPrevented);
+    assert.deepEqual(sideFocus(root), ['card']);
+    for (const [code, side] of [['KeyL', 'list'], ['KeyH', 'card'], ['ArrowRight', 'list'], ['ArrowLeft', 'card'], ['Tab', 'list'], ['Tab', 'card'], ['KeyH', 'card']]) {
+      assert.ok(press(root, code).defaultPrevented, code);
+      assert.deepEqual(sideFocus(root), [side], code);
+    }
+    // a re-read keeps the side
+    press(root, 'KeyL');
+    t.emit('todo-changed');
+    await settle();
+    assert.deepEqual(sideFocus(root), ['list']);
+    // Alt+h / Alt+l are the app's pane focus (the router takes them first); Shift+Tab only stays in
+    for (const [code, extra] of [['KeyH', { altKey: true }], ['KeyL', { altKey: true }], ['KeyH', { ctrlKey: true, altKey: true }], ['ArrowLeft', { shiftKey: true }]]) {
+      assert.equal(press(root, code, extra).defaultPrevented, false, code);
+      assert.deepEqual(sideFocus(root), ['list'], code);
+    }
+    assert.ok(press(root, 'Tab', { shiftKey: true }).defaultPrevented, 'Shift+Tab never leaves the applet');
+    assert.deepEqual(sideFocus(root), ['list'], 'and does not swap');
+    assert.ok(press(root, 'Tab', { repeat: true }).defaultPrevented);
+    assert.deepEqual(sideFocus(root), ['list'], 'a held Tab does not flicker');
+    press(root, 'KeyH', { defaultPrevented: true }); // the router already took it
+    assert.deepEqual(sideFocus(root), ['list']);
   } finally {
     teardownTodo(t, v);
   }
 });
 
-test('mounted mouse: PR link opens the browser, the fold line toggles, a card click selects', async () => {
+test('mounted keys: Enter on the card opens the running todo; on the list j/k pick, Enter opens, z folds; chords ignored', async () => {
+  const t = setupTodo();
+  const v = mountTodo('todo-pane');
+  try {
+    await settle();
+    const root = v.el;
+    // the card: Enter = the 진행 todo's inbox item
+    assert.ok(press(root, 'Enter').defaultPrevented);
+    assert.deepEqual(t.opened, [['i1', 'todo-pane']]);
+    // j on the card side goes to the list (the selection stays)
+    assert.ok(press(root, 'KeyJ').defaultPrevented);
+    assert.deepEqual([sideFocus(root), selOf(root)], [['list'], ['t1']]);
+    assert.ok(press(root, 'KeyJ').defaultPrevented);
+    assert.deepEqual(selOf(root), ['t2']);
+    assert.ok(press(root, 'Enter').defaultPrevented);
+    assert.deepEqual(t.opened.at(-1), ['i2', 'todo-pane']);
+    // z: done rows shown (and remembered), again: folded
+    press(root, 'KeyZ');
+    assert.deepEqual(idsOf(root), ['t1', 't2', 't0', 't3']);
+    assert.ok(rowsOfList(root)[3].classList.contains('done'));
+    assert.ok(root.textContent.includes('완료한 업무 (1) ▾'));
+    assert.equal(t.storage.get('agentboard.todo.showDone'), '1');
+    press(root, 'ArrowDown');
+    assert.deepEqual(selOf(root), ['t0'], '↓ walks 보류 → 대기');
+    press(root, 'KeyJ');
+    assert.deepEqual(selOf(root), ['t3'], 'j walks into the unfolded done rows');
+    press(root, 'ArrowUp');
+    press(root, 'KeyK');
+    assert.deepEqual(selOf(root), ['t2']);
+    press(root, 'KeyJ');
+    press(root, 'KeyJ');
+    press(root, 'KeyZ');
+    assert.deepEqual(idsOf(root), ['t1', 't2', 't0']);
+    assert.equal(t.storage.get('agentboard.todo.showDone'), '0');
+    assert.deepEqual(selOf(root), ['t0'], 'a folded selection falls back to its neighbour');
+    press(root, 'Enter');
+    assert.deepEqual(t.opened.at(-1), ['i0', 'todo-pane'], 'a waiting row opens its item too');
+    // back on the card, Enter is the card's again; k there goes to the list without moving
+    press(root, 'KeyH');
+    press(root, 'Enter');
+    assert.deepEqual(t.opened.at(-1), ['i1', 'todo-pane']);
+    press(root, 'KeyK');
+    assert.deepEqual([sideFocus(root), selOf(root)], [['list'], ['t0']]);
+    // app chords belong to the key router: nothing moves, nothing opens
+    const opened = t.opened.length;
+    assert.equal(press(root, 'KeyK', { altKey: true }).defaultPrevented, false);
+    assert.equal(press(root, 'Enter', { ctrlKey: true }).defaultPrevented, false);
+    assert.equal(press(root, 'KeyZ', { altKey: true }).defaultPrevented, false, 'Alt+z = pane maximize');
+    assert.deepEqual(selOf(root), ['t0']);
+    assert.equal(t.opened.length, opened);
+    assert.equal(t.storage.get('agentboard.todo.showDone'), '0');
+    // a key the router already took is not handled again
+    press(root, 'KeyK', { defaultPrevented: true });
+    assert.deepEqual(selOf(root), ['t0']);
+    // no start / status keys: the pane is view-only (status changes only through the dispatcher)
+    for (const code of ['KeyS', 'KeyP', 'KeyC', 'KeyD', 'KeyX', 'Space', 'Delete']) assert.equal(press(root, code).defaultPrevented, false, code);
+    assert.equal(t.calls.filter((c) => !['todo_list', 'inbox_list'].includes(c[0])).length, 0, 'no command but the two reads');
+  } finally {
+    teardownTodo(t, v);
+  }
+});
+
+test('mounted: no 진행 todo → the empty card, Enter there opens nothing', async () => {
+  const t = setupTodo({ todoList: async () => ({ version: 1, todos: TODOS.todos.filter((x) => x.state !== 'active') }) });
+  const v = mountTodo('todo-pane');
+  try {
+    await settle();
+    assert.ok(v.el.textContent.includes(TODO_CARD_EMPTY));
+    assert.deepEqual(sideFocus(v.el), ['card']);
+    assert.ok(press(v.el, 'Enter').defaultPrevented);
+    assert.deepEqual(t.opened, []);
+    press(v.el, 'KeyL');
+    press(v.el, 'Enter');
+    assert.deepEqual(t.opened, [['i2', 'todo-pane']], 'the list still opens the held one');
+  } finally {
+    teardownTodo(t, v);
+  }
+});
+
+test('mounted mouse: PR link opens the browser; the card focuses the card; a row or the fold line focuses the list', async () => {
   const t = setupTodo();
   const v = mountTodo('todo-pane');
   try {
@@ -701,8 +771,11 @@ test('mounted mouse: PR link opens the browser, the fold line toggles, a card cl
     assert.equal(t.urls.length, 1, 'right button does not open');
     mouse(root, all(root).find(hasClass('todo-done-toggle')));
     assert.deepEqual(idsOf(root), ['t1', 't2', 't0', 't3']);
+    assert.deepEqual(sideFocus(root), ['list']);
+    mouse(root, all(root).find(hasClass('todo-title'))); // inside the card
+    assert.deepEqual(sideFocus(root), ['card']);
     mouse(root, all(rowsOfList(root)[1]).find(hasClass('todo-no')) || rowsOfList(root)[1]);
-    assert.deepEqual(selOf(root), ['t2']);
+    assert.deepEqual([sideFocus(root), selOf(root)], [['list'], ['t2']]);
     assert.deepEqual(t.opened, [], 'a click only selects');
   } finally {
     teardownTodo(t, v);
@@ -740,7 +813,7 @@ test('mounted: a late older todo_list answer is dropped; a failed read shows the
   }
 });
 
-test('mounted minute timer: next minute, elapsed text only, re-armed; dispose clears it and unlistens', async () => {
+test('mounted minute timer: next minute, only the card elapsed text, re-armed; dispose clears it and unlistens', async () => {
   const t = setupTodo();
   const v = mountTodo('todo-pane');
   try {
@@ -751,10 +824,16 @@ test('mounted minute timer: next minute, elapsed text only, re-armed; dispose cl
     const node = span();
     const before = node.textContent;
     assert.match(before, /^\d+(일|시간|분)/, before);
+    assert.ok(all(byClass(v.el, 'todo-cardside')[0]).includes(node), 'the card carries the timer');
+    assert.deepEqual(all(v.el).filter(hasClass('todo-elapsed')).map((e) => e.dataset.id), ['t1'], 'list rows have none');
+    const rows = rowsOfList(v.el);
+    const rowTexts = rows.map((r) => r.textContent);
     node.textContent = 'x';
-    t.timers[0].fn(); // the minute, same day: elapsed texts only
-    assert.equal(span(), node, 'cards not rebuilt');
+    t.timers[0].fn(); // the minute, same day: the card's elapsed text only
+    assert.equal(span(), node, 'card not rebuilt');
     assert.equal(node.textContent, before);
+    assert.deepEqual(rowsOfList(v.el), rows, 'list not rebuilt');
+    assert.deepEqual(rowsOfList(v.el).map((r) => r.textContent), rowTexts);
     assert.deepEqual([t.count('todo_list'), t.count('inbox_list')], [1, 1], 'no IPC on a tick');
     assert.equal(t.timers.length, 2, 're-armed');
     // dispose: the armed timer is cleared and both events are no longer heard

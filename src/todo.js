@@ -1,10 +1,13 @@
-// 할일 창 (spec 2026-11-30 todo design §6): 보기 전용 카드. 조작은 dispatcher의 MCP 도구로만 —
-// 상태(대기 → 진행 ⇄ 보류 → 완료)는 사용자 말을 들은 dispatcher만 바꾸므로 여기엔 시작 키·버튼이
-// 없다. 머리줄 `할일 N · 진행 · 대기 · 보류`, 카드는 진행 → 보류 → 대기 묶음(제목 머리 번호 `6번`).
+// 할일 창 (spec 2026-11-30 todo design §6, 2차 개편 contract §11.2): 보기 전용. 조작은 dispatcher의
+// MCP 도구로만 — 상태(대기 → 진행 ⇄ 보류 → 완료)는 사용자 말을 들은 dispatcher만 바꾸므로 여기엔
+// 상태를 바꾸는 키·버튼이 없다. 머리줄 `할일 N · 진행 · 대기 · 보류` 아래 좌우 반: 왼쪽 카드 = 진행
+// 중인 할일 하나(경과는 매 분), 오른쪽 목록 = 전체 한 줄씩(진행 → 보류 → 대기(흐림) → 완료 접기).
+// 칸이 좁으면(< 520px) style.css 의 container query 가 위아래로 쌓는다(JS 분기 없음).
 // Mounted by pane.js into an applet pane `{type:'applet', kind:'todo'}` (dispatcher 오른쪽 열,
 // 인박스와 메모 사이). todo_list를 todo-changed 때, 진행 메모용 인박스 항목을 inbox-changed 때
 // 다시 읽고, 경과 글자는 매 분 정각 타이머로만 고친다(파일·IPC 없음). 키는 애플릿 요소에서
-// (bubble): 앱 단축키가 먼저. j/k·↑/↓ 카드 고르기, Enter 연결된 인박스 항목으로, z 완료 접기/펴기.
+// (bubble, 수식키 없는 것만): 앱 단축키(Alt+h/l 등)가 먼저. h/← 카드, l/→ 목록, Tab 카드↔목록,
+// 목록에서 j/k·↑/↓ 고르기, Enter 카드의 진행 할일 / 고른 줄의 인박스 항목으로, z 완료 접기/펴기.
 // 모든 글자는 textContent로만 넣는다(제목·메모는 Manager가 쓴 글 — innerHTML 금지).
 // No top-level DOM access (Node-importable): buildTodo takes a `doc` and is unit-tested in Node.
 import * as api from './api.js';
@@ -162,6 +165,8 @@ export function buildTodo(doc, { todos = [], items = {}, selected = null, showDo
 // ---------------------------------------------------------------- mounted applet
 
 const SHOW_DONE_KEY = 'agentboard.todo.showDone';
+// scrolled parts whose position survives a redraw (the split stacks and scrolls when narrow)
+const SCROLLERS = ['.todo-split', '.todo-cardside', '.todo-listside'];
 function loadShowDone() {
   try {
     return globalThis.localStorage ? localStorage.getItem(SHOW_DONE_KEY) === '1' : false;
@@ -200,9 +205,10 @@ export function mountTodo(paneId) {
     seq: 0,
     itemsVersion: -1,
     itemsSeq: 0,
+    side: 'card', // where the keys are: 'card' (the 진행 todo) | 'list'
   };
 
-  // what j/k walk over: 진행 → 보류 → 대기, then (unfolded) done cards — the drawn order
+  // what j/k walk over on the list side: 진행 → 보류 → 대기, then (unfolded) done rows — the drawn order
   const selectable = () => {
     const c = todoCards(st.todos);
     return [...c.open, ...(st.showDone ? c.done : [])];
@@ -215,7 +221,7 @@ export function mountTodo(paneId) {
     st.sel = keepSelection(list, st.sel, st.selIndex);
     st.selIndex = list.findIndex((t) => t.id === st.sel);
     const hadFocus = root.contains(document.activeElement);
-    const scroll = root.scrollTop;
+    const scrolls = [root, ...SCROLLERS.map((q) => root.querySelector(q))].map((n) => (n && n.scrollTop) || 0);
     const view = buildTodo(document, {
       todos: st.todos,
       items: st.items,
@@ -224,13 +230,14 @@ export function mountTodo(paneId) {
       nowMs: Date.now(),
       today: st.today,
       error: st.error,
+      focus: st.side,
     });
     root.replaceChildren(view);
-    root.scrollTop = scroll;
+    [root, ...SCROLLERS.map((q) => root.querySelector(q))].forEach((n, i) => n && (n.scrollTop = scrolls[i]));
     // replaced nodes may have held focus: keep the applet's keys alive
     if (focusLost(hadFocus, document.activeElement, root, document.body)) root.focus({ preventScroll: true });
-    const card = root.querySelector('.todo-card.sel');
-    if (card && card.scrollIntoView) card.scrollIntoView({ block: 'nearest' });
+    const shown = root.querySelector(st.side === 'list' ? '.todo-row.sel' : '.todo-cardside');
+    if (shown && shown.scrollIntoView) shown.scrollIntoView({ block: 'nearest' });
   };
 
   /** Minute tick: only the elapsed texts change (no file, no IPC). */
@@ -291,11 +298,24 @@ export function mountTodo(paneId) {
     render();
   };
 
+  const toSide = (side) => {
+    if (side === st.side) return;
+    st.side = side;
+    render();
+  };
+
+  // j/k on the card side only step over to the list (the selection stays where it was)
+  const move = (step) => (st.side === 'list' ? select(moveSelection(selectable(), st.sel, step)) : toSide('list'));
+
   const actions = {
-    down: () => select(moveSelection(selectable(), st.sel, 1)),
-    up: () => select(moveSelection(selectable(), st.sel, -1)),
+    down: () => move(1),
+    up: () => move(-1),
+    card: () => toSide('card'),
+    list: () => toSide('list'),
+    swap: () => toSide(st.side === 'card' ? 'list' : 'card'),
+    // Enter: the card's 진행 todo (nothing without one), or the selected row's
     open: () => {
-      const t = selected();
+      const t = st.side === 'card' ? todoCards(st.todos).current : selected();
       if (t) deps.openItem(t.item, paneId);
     },
     toggleDone,
@@ -303,12 +323,11 @@ export function mountTodo(paneId) {
 
   const onKey = (e) => {
     if (e.defaultPrevented) return; // the app key router / an overlay owns it
-    if (isFocusTrapKey(e)) {
-      e.preventDefault(); // focus never wanders into a neighbouring terminal
+    const a = todoKeyAction(e);
+    if (!a) {
+      if (isFocusTrapKey(e)) e.preventDefault(); // Shift+Tab, a held Tab: focus stays in the applet
       return;
     }
-    const a = todoKeyAction(e);
-    if (!a) return;
     e.preventDefault();
     e.stopPropagation();
     actions[a]();
@@ -324,11 +343,20 @@ export function mountTodo(paneId) {
     }
     const toggle = t && t.closest ? t.closest('.todo-done-toggle') : null;
     if (toggle && root.contains(toggle)) {
-      if (e.button === 0) toggleDone();
+      if (e.button !== 0) return;
+      st.side = 'list';
+      toggleDone();
       return;
     }
+    // a click picks the side (and a row): selection only, DOM focus goes to the root
     const row = t && t.closest ? t.closest('.todo-row[data-id]') : null;
-    if (row && root.contains(row)) select(row.dataset.id); // selection only (focus goes to the root)
+    const side = t && t.closest ? t.closest('.todo-side') : null;
+    if (!side || !root.contains(side)) return;
+    const next = side.classList.contains('todo-cardside') ? 'card' : 'list';
+    if (next === st.side && (!row || row.dataset.id === st.sel)) return;
+    st.side = next;
+    if (row) st.sel = row.dataset.id;
+    render();
   };
 
   const tick = () => {
