@@ -86,3 +86,10 @@ test('QR payload: Tailscale URL + token fragment, none without tsUrl', () => {
   assert.equal(qrPayload({ tsUrl: 'https://pc.tn.ts.net' }, ''), null);
   assert.equal(qrPayload(null, t), null);
 });
+
+test('QR payload matches the shared login-URL cases (same file as the Rust Slack notice test)', async () => {
+  const { readFileSync } = await import('node:fs');
+  const v = JSON.parse(readFileSync(new URL('../fixtures/remote-login-url.json', import.meta.url), 'utf8'));
+  assert.ok(v.cases.length >= 2);
+  for (const c of v.cases) assert.equal(qrPayload({ tsUrl: c.tsUrl }, c.token), c.url, c.tsHost);
+});

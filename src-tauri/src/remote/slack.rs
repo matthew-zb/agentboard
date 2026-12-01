@@ -45,6 +45,12 @@ impl SlackSettings {
     }
 }
 
+/// The phone-login address `<tsUrl>/#t=<token>` — the same string as the frontend's
+/// `qrPayload` (shared cases: `tests/fixtures/remote-login-url.json`). Goes only into the QR.
+pub fn login_url(ts_url: &str, token: &str) -> String {
+    format!("{ts_url}/#t={token}")
+}
+
 /// Starts with an ASCII letter/digit (never read as a flag), then letters, digits, `_`, `-`.
 fn name_ok(s: &str, max: usize) -> bool {
     let b = s.as_bytes();
@@ -62,6 +68,21 @@ mod tests {
         SlackSettings { enabled: true, holla: holla.into(), workspace: workspace.into(), channel: channel.into() }
     }
     const HOLLA: &str = r"C:\tools\holla\holla.exe";
+
+    /// Same cases as the frontend's `qrPayload` test (tests/js/remote-logic.test.mjs).
+    #[test]
+    fn login_url_matches_the_shared_frontend_cases() {
+        let p = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/remote-login-url.json");
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
+        let cases = v["cases"].as_array().unwrap();
+        assert!(cases.len() >= 2);
+        for c in cases {
+            let s = crate::remote::settings::RemoteSettings { ts_host: c["tsHost"].as_str().unwrap().into(), ..Default::default() };
+            let ts_url = s.ts_url().unwrap();
+            assert_eq!(ts_url, c["tsUrl"].as_str().unwrap());
+            assert_eq!(login_url(&ts_url, c["token"].as_str().unwrap()), c["url"].as_str().unwrap());
+        }
+    }
 
     #[test]
     fn disabled_is_never_checked() {
