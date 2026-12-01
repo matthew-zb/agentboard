@@ -46,6 +46,7 @@ const leaks = [];
 async function screenText(p) {
   return p.run(async () => {
     let t = document.body.innerText;
+    if (!document.querySelector('.xterm')) return t; // e.g. the login page (no terminals, no app modules yet)
     const m = await import('./pane.js');
     for (const id of m.knownPaneIds()) {
       const b = m.getPane(id).term?.buffer?.active;
@@ -117,8 +118,21 @@ async function statusBar(p) {
     return { x: b.left, y: b.top, w: b.width, h: b.height };
   });
 }
-/** A toast on screen right now (the memo applet used to show 「문서 창이 아닙니다」 at load). */
-const toastText = (p) => p.run(() => [...document.querySelectorAll('.toast')].map((t) => t.textContent).join(' | '));
+/** Every toast from page load on (before the app's scripts run), in `globalThis.__guideToasts`. */
+const TOAST_WATCH = `addEventListener('DOMContentLoaded', () => {
+  globalThis.__guideToasts = [];
+  new MutationObserver((ms) => {
+    for (const m of ms) for (const n of m.addedNodes) if (n.classList && n.classList.contains('toast')) globalThis.__guideToasts.push(n.textContent);
+  }).observe(document.body, { childList: true, subtree: true });
+});`;
+/** No toast at load: the memo applet used to show 「문서 창이 아닙니다」 (fixed in the memo watch). */
+async function checkLoadToasts(p) {
+  const ts = await p.run(() => globalThis.__guideToasts || []);
+  if (ts.length) {
+    console.log('  ✗ 시작 알림:', ts.join(' | '));
+    process.exitCode = 1;
+  }
+}
 
 async function withScene(scene, fn) {
   console.log(`[${scene}]`);
@@ -129,8 +143,10 @@ async function withScene(scene, fn) {
     await demo.ready();
     b = await launch({ port: 9333 });
     p = await openPage(b.port);
+    await p.send('Page.addScriptToEvaluateOnNewDocument', { source: TOAST_WATCH });
     await p.viewport(W, H);
     await login(p, demo);
+    await checkLoadToasts(p);
     await fn(p, demo);
   } catch (err) {
     console.log('  ✗', scene, err.message);
@@ -153,10 +169,6 @@ async function withScene(scene, fn) {
 
 const scenes = {
   async main(p, demo) {
-    await sleep(1000);
-    const t = await toastText(p);
-    if (t) console.log('  · 시작 알림:', t);
-    await sleep(2500); // any load-time toast is gone
     // 03 overview: groups' tab bars, a pane, the applet column, the status bar
     const overview = [
       { r: await rect(p, { sel: '.tabbar', n: 0 }), at: 'in-tr' },
@@ -246,9 +258,7 @@ const scenes = {
 
     // 04 todo applet, maximized (Alt+z) so the halves sit side by side: card | list (l → list)
     {
-      await goPane(p, 'dispatcher');
-      await p.press('Alt+l');
-      await p.press('Alt+j');
+      await p.click('.todo-applet');
       await p.press('Alt+z');
       await sleep(500);
       await p.press('l');
@@ -330,7 +340,7 @@ const scenes = {
   },
 
   async first(p, demo) {
-    await sleep(3500);
+    await sleep(500);
     await shot(p, demo, '02-first-start.png');
   },
 
@@ -373,7 +383,7 @@ const scenes = {
   },
 
   async hold(p, demo) {
-    await sleep(3500);
+    await sleep(500);
     const marks = [];
     const held = await rect(p, { sel: '.inbox-held' });
     if (held) marks.push({ rect: held, n: '1', at: 'tr', pad: 3 });
@@ -384,7 +394,7 @@ const scenes = {
   },
 
   async focus(p, demo) {
-    await sleep(3500);
+    await sleep(500);
     const marks = [];
     const note = await rect(p, { sel: '.inbox-focus' });
     if (!note) throw new Error('집중근무 머리줄이 없습니다');
