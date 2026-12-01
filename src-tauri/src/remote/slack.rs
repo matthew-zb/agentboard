@@ -51,6 +51,37 @@ pub fn login_url(ts_url: &str, token: &str) -> String {
     format!("{ts_url}/#t={token}")
 }
 
+/// Pixels per QR module and the quiet zone (modules) around the code.
+const QR_SCALE: usize = 8;
+const QR_QUIET: usize = 4;
+
+/// `text` as a QR code (ECC M) in an 8-bit grayscale PNG: black modules on white.
+pub fn qr_png(text: &str) -> Result<Vec<u8>, String> {
+    use qrcode::{Color, EcLevel, QrCode};
+    let code = QrCode::with_error_correction_level(text.as_bytes(), EcLevel::M).map_err(|e| format!("QR 을 만들 수 없습니다 — {e}"))?;
+    let n = code.width();
+    let colors = code.to_colors();
+    let side = (n + 2 * QR_QUIET) * QR_SCALE;
+    let mut px = vec![255u8; side * side];
+    for (i, c) in colors.iter().enumerate() {
+        if *c != Color::Dark {
+            continue;
+        }
+        let (mx, my) = (i % n + QR_QUIET, i / n + QR_QUIET);
+        for y in my * QR_SCALE..(my + 1) * QR_SCALE {
+            px[y * side + mx * QR_SCALE..y * side + (mx + 1) * QR_SCALE].fill(0);
+        }
+    }
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, side as u32, side as u32);
+    enc.set_color(png::ColorType::Grayscale);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut w = enc.write_header().map_err(|e| format!("QR 그림을 만들 수 없습니다 — {e}"))?;
+    w.write_image_data(&px).map_err(|e| format!("QR 그림을 만들 수 없습니다 — {e}"))?;
+    w.finish().map_err(|e| format!("QR 그림을 만들 수 없습니다 — {e}"))?;
+    Ok(out)
+}
+
 /// Starts with an ASCII letter/digit (never read as a flag), then letters, digits, `_`, `-`.
 fn name_ok(s: &str, max: usize) -> bool {
     let b = s.as_bytes();
@@ -82,6 +113,26 @@ mod tests {
             assert_eq!(ts_url, c["tsUrl"].as_str().unwrap());
             assert_eq!(login_url(&ts_url, c["token"].as_str().unwrap()), c["url"].as_str().unwrap());
         }
+    }
+
+    /// Decode a grayscale PNG and read the QR codes in it.
+    fn read_qr(png_bytes: &[u8]) -> Vec<String> {
+        let mut r = png::Decoder::new(std::io::Cursor::new(png_bytes)).read_info().unwrap();
+        let mut buf = vec![0; r.output_buffer_size().unwrap()];
+        let info = r.next_frame(&mut buf).unwrap();
+        assert_eq!(info.color_type, png::ColorType::Grayscale);
+        assert_eq!(info.bit_depth, png::BitDepth::Eight);
+        let (w, h) = (info.width as usize, info.height as usize);
+        let mut img = rqrr::PreparedImage::prepare_from_greyscale(w, h, |x, y| buf[y * info.line_size + x]);
+        img.detect_grids().iter().map(|g| g.decode().unwrap().1).collect()
+    }
+
+    #[test]
+    fn qr_png_decodes_back_to_the_login_url() {
+        let url = login_url("https://my-pc.tail0a1b.ts.net", &"ab".repeat(32));
+        let png = qr_png(&url).unwrap();
+        assert_eq!(&png[..8], &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
+        assert_eq!(read_qr(&png), vec![url]);
     }
 
     #[test]

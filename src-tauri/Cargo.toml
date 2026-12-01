@@ -23,6 +23,10 @@ getrandom = "0.3"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json", "ws"] }
 tokio = { version = "1", features = ["net", "rt", "macros", "time", "sync"] }
+# remote Slack notice: the phone-login QR as a PNG (qrcode: MIT OR Apache-2.0, no deps; png
+# was already in the tree via ico/image)
+qrcode = { version = "0.15", default-features = false }
+png = "0.18"
 
 [target.'cfg(windows)'.dependencies]
 win32job = "2"
@@ -35,6 +39,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "io-util"] }
 # remote tests: a WebSocket client — the same tokio-tungstenite as axum's `ws` (0.29)
 tokio-tungstenite = "0.29"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+# remote Slack notice test: decode the QR PNG back ((MIT OR Apache-2.0) AND ISC)
+rqrr = { version = "0.11", default-features = false }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
