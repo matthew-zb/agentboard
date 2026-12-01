@@ -75,7 +75,8 @@ export function titleNumber(title) {
 
 /**
  * Unfinished todos grouped 진행 → 보류 → 대기 (list order = priority inside a group; any other
- * state counts as 대기), done ones newest end first, and the counts of the head line.
+ * state counts as 대기), done ones newest end first, the counts of the head line, and `current`:
+ * the 진행 todo of the left card (one at a time; with bad data, the first in list order), or null.
  */
 export function todoCards(todos) {
   const g = { active: [], held: [], waiting: [] };
@@ -86,7 +87,8 @@ export function todoCards(todos) {
   }
   done.sort((a, b) => (ms(b.ended) ?? 0) - (ms(a.ended) ?? 0));
   const open = [...g.active, ...g.held, ...g.waiting];
-  return { open, done, counts: { open: open.length, active: g.active.length, held: g.held.length, waiting: g.waiting.length } };
+  const counts = { open: open.length, active: g.active.length, held: g.held.length, waiting: g.waiting.length };
+  return { current: g.active[0] || null, open, done, counts };
 }
 
 /** `할일 5 · 진행 1 · 대기 3 · 보류 1`; '' when nothing is unfinished (the empty text shows instead). */
@@ -137,10 +139,19 @@ export function prSegments(text) {
   return out;
 }
 
-const KEYS = { KeyJ: 'down', ArrowDown: 'down', KeyK: 'up', ArrowUp: 'up', Enter: 'open', NumpadEnter: 'open', KeyZ: 'toggleDone' };
-const REPEATS = new Set(['down', 'up']);
+// j/k move in the list, h/l (←/→) pick the card or the list, Tab swaps them; nothing changes a
+// todo's state (that is the dispatcher's, on the user's word)
+const KEYS = {
+  KeyJ: 'down', ArrowDown: 'down', KeyK: 'up', ArrowUp: 'up',
+  KeyH: 'card', ArrowLeft: 'card', KeyL: 'list', ArrowRight: 'list', Tab: 'swap',
+  Enter: 'open', NumpadEnter: 'open', KeyZ: 'toggleDone',
+};
+const REPEATS = new Set(['down', 'up', 'card', 'list']);
 
-/** Applet key (by `code`, so the Korean layout works); chords and IME are not ours. */
+/**
+ * Applet key (by `code`, so the Korean layout works); chords (Alt+h/l = the app's pane focus,
+ * Shift+Tab, …) and IME are not ours.
+ */
 export function todoKeyAction(e) {
   if (!e || e.ctrlKey || e.altKey || e.shiftKey || e.metaKey || e.isComposing) return null;
   const a = KEYS[e.code] || null;

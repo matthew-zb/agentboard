@@ -56,8 +56,17 @@ test('cards: 진행 → 보류 → 대기 groups, list order inside each; done o
   assert.deepEqual(c.open.map((t) => t.id), ['a1', 'a2', 'h1', 'h2', 'w1', 'w2']);
   assert.deepEqual(c.done.map((t) => t.id), ['d2', 'd1']);
   assert.deepEqual(c.counts, { open: 6, active: 2, held: 2, waiting: 2 });
-  assert.deepEqual(todoCards([]), { open: [], done: [], counts: { open: 0, active: 0, held: 0, waiting: 0 } });
+  assert.deepEqual(todoCards([]), { current: null, open: [], done: [], counts: { open: 0, active: 0, held: 0, waiting: 0 } });
   assert.equal(todoCards(null).counts.open, 0);
+});
+
+test('the card: the one 진행 todo; none while nothing runs; two or more (bad data) → the first in list order', () => {
+  assert.equal(todoCards([todo('w1', 'waiting'), todo('a1', 'active'), todo('h1', 'held')]).current.id, 'a1');
+  assert.equal(todoCards([todo('w1', 'waiting'), todo('h1', 'held'), todo('d1', 'done')]).current, null, 'held is not running');
+  assert.equal(todoCards([]).current, null);
+  const two = todoCards([todo('w1', 'waiting'), todo('a2', 'active'), todo('a1', 'active')]);
+  assert.equal(two.current.id, 'a2');
+  assert.deepEqual(two.open.map((t) => t.id), ['a2', 'a1', 'w1'], 'the list still has both');
 });
 
 test('head line: 할일 N · 진행 a · 대기 b · 보류 c over the unfinished ones; none when nothing is open', () => {
@@ -147,6 +156,22 @@ test('keys: j/k/arrows, Enter, z; modifiers, IME and held non-move keys ignored'
   assert.equal(todoKeyAction(k('KeyJ', { altKey: true })), null);
   assert.equal(todoKeyAction(k('KeyJ', { isComposing: true })), null);
   assert.equal(todoKeyAction(k('KeyE')), null, 'no edit keys: the pane is view-only');
+});
+
+test('keys: h/← card, l/→ list, Tab swaps; chords (Alt+h/l = app pane focus, Shift+Tab) are not ours', () => {
+  const k = (code, extra = {}) => ({ code, ...extra });
+  assert.equal(todoKeyAction(k('KeyH')), 'card');
+  assert.equal(todoKeyAction(k('ArrowLeft')), 'card');
+  assert.equal(todoKeyAction(k('KeyL')), 'list');
+  assert.equal(todoKeyAction(k('ArrowRight')), 'list');
+  assert.equal(todoKeyAction(k('Tab')), 'swap');
+  assert.equal(todoKeyAction(k('KeyH', { repeat: true })), 'card', 'held h/l land on the same side');
+  assert.equal(todoKeyAction(k('Tab', { repeat: true })), null, 'a held Tab does not flicker');
+  for (const mod of ['altKey', 'ctrlKey', 'shiftKey', 'metaKey']) {
+    for (const code of ['KeyH', 'KeyL', 'ArrowLeft', 'ArrowRight', 'Tab']) assert.equal(todoKeyAction(k(code, { [mod]: true })), null, `${mod}+${code}`);
+  }
+  // no key changes a todo's state: start / hold / done stay with the dispatcher
+  for (const code of ['KeyS', 'KeyP', 'KeyC', 'KeyD', 'KeyX', 'Space', 'Delete', 'Backspace']) assert.equal(todoKeyAction(k(code)), null, code);
 });
 
 test('minute timer fires on the minute', () => {
