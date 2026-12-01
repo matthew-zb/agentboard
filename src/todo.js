@@ -25,6 +25,7 @@ import {
 import { moveSelection, keepSelection, isFocusTrapKey, focusLost } from './inbox-logic.js';
 
 export const TODO_EMPTY = '할일 없음 — dispatcher에게 말하면 추가합니다';
+export const TODO_CARD_EMPTY = '진행 중인 할일 없음 — dispatcher에게 「N번 처리 시작」이라고 말하면 여기에 보입니다';
 
 const deps = {
   openItem: () => {}, // (itemId, fromPane): app.js focuses the inbox applet and opens the item
@@ -46,7 +47,7 @@ function el(doc, tag, cls, text) {
   return e;
 }
 
-/** The elapsed text of a card: `2시간 05분`, held ones `… (멈춤)` (the minute timer rewrites it). */
+/** The elapsed text of the card: `2시간 05분` (the minute timer rewrites it; held: `… (멈춤)`). */
 function elapsedText(todo, nowMs) {
   return formatElapsed(elapsedMs(todo, nowMs)) + (todo.state === 'held' ? ' (멈춤)' : '');
 }
@@ -56,25 +57,18 @@ function numberSpan(doc, no) {
   return no == null ? [] : [el(doc, 'span', 'todo-no', `${no}번`)];
 }
 
-function cardEl(doc, todo, cls, selected) {
-  const card = el(doc, 'div', `todo-card ${cls}`);
-  card.classList.toggle('sel', todo.id === selected);
+/** The card: head (▶ 진행 · 번호 · 종료 제안 · 담당), title, 시작 · 경과, ↳ the latest note. */
+function runningCard(doc, todo, { items, nowMs, today }) {
+  const card = el(doc, 'div', 'todo-card active');
   card.dataset.id = todo.id;
-  return card;
-}
-
-/** 진행 / 보류: head (state · 번호 · 종료 제안 · 담당), title, 시작 · 경과, ↳ the latest note. */
-function runningCard(doc, todo, { items, selected, nowMs, today }) {
-  const held = todo.state === 'held';
-  const card = cardEl(doc, todo, held ? 'held' : 'active', selected);
   const { no, rest } = titleNumber(todo.title);
   const item = items && items[todo.item];
   // ▶ 진행 · 6번 · 종료 제안 … 담당
   const head = el(doc, 'div', 'todo-head');
-  head.append(el(doc, 'span', 'todo-state', held ? '⏸ 보류' : '▶ 진행'), ...numberSpan(doc, no));
+  head.append(el(doc, 'span', 'todo-state', '▶ 진행'), ...numberSpan(doc, no));
   if (item && item.state === 'close_proposed') head.appendChild(el(doc, 'span', 'todo-close', '종료 제안'));
   head.appendChild(el(doc, 'span', 'todo-owner', todo.owner));
-  // 제목 without its number (one line, the whole title on hover)
+  // 제목 without its number (the whole title on hover)
   const title = el(doc, 'div', 'todo-title', rest);
   title.title = String(todo.title ?? '');
   // 시작 09:12 · 경과 2시간 05분
@@ -103,46 +97,65 @@ function runningCard(doc, todo, { items, selected, nowMs, today }) {
   return card;
 }
 
-/** 대기: one dimmed line `○ 6번 제목 · 등록 오늘|N일` — no note (nothing has started). */
-function waitingCard(doc, todo, { selected, nowMs }) {
-  const card = cardEl(doc, todo, 'waiting', selected);
-  const { no, rest } = titleNumber(todo.title);
-  card.append('○ ', ...numberSpan(doc, no), `${no == null ? '' : ' '}${rest} · 등록 ${addedText(todo.added, nowMs)}`);
-  card.title = String(todo.title ?? '');
-  return card;
-}
+const ROW_ICON = { active: '▶', held: '⏸', waiting: '○', done: '✅' };
 
-/** 완료: one line `✅ 6번 제목 · 담당 · 걸린 시간 2시간 05분|— · 10:40 끝` (— = never started). */
-function doneCard(doc, todo, { selected, nowMs, today }) {
-  const card = cardEl(doc, todo, 'done', selected);
-  const { no, rest } = titleNumber(todo.title);
+/** What follows `번호 제목` on a list line: `· 담당` and the state's own part. */
+function rowTail(todo, kind, { nowMs, today }) {
+  const owner = ` · ${todo.owner}`;
+  if (kind === 'active') return owner;
+  if (kind === 'held') return `${owner} · 보류`;
+  if (kind === 'waiting') return `${owner} · 등록 ${addedText(todo.added, nowMs)}`;
+  // 완료: 걸린 시간 (— = never started) · 10:40 끝
   const end = clockText(todo.ended, today);
   const took = Number.isFinite(Date.parse(todo.started || '')) ? formatElapsed(elapsedMs(todo, nowMs)) : '—';
-  const tail = ` · ${todo.owner} · 걸린 시간 ${took}${end ? ` · ${end} 끝` : ''}`;
-  card.append('✅ ', ...numberSpan(doc, no), `${no == null ? '' : ' '}${rest}${tail}`);
-  card.title = `✅ ${todo.title ?? ''}${tail}`;
-  return card;
+  return `${owner} · 걸린 시간 ${took}${end ? ` · ${end} 끝` : ''}`;
+}
+
+/**
+ * One list line: `▶ 6번 제목 · 담당` · `⏸ … · 담당 · 보류` · `○ … · 담당 · 등록 오늘|N일` (dimmed) ·
+ * `✅ … · 담당 · 걸린 시간 … · 10:40 끝`. No note, no timer; hover = the line with the whole title.
+ */
+function listRow(doc, todo, { selected, nowMs, today }) {
+  const kind = Object.hasOwn(ROW_ICON, todo.state) ? todo.state : 'waiting'; // as todoCards groups
+  const row = el(doc, 'div', `todo-row ${kind}`);
+  row.classList.toggle('sel', todo.id === selected);
+  row.dataset.id = todo.id;
+  const { no, rest } = titleNumber(todo.title);
+  const tail = rowTail(todo, kind, { nowMs, today });
+  row.append(`${ROW_ICON[kind]} `, ...numberSpan(doc, no), `${no == null ? '' : ' '}${rest}${tail}`);
+  row.title = `${ROW_ICON[kind]} ${todo.title ?? ''}${tail}`;
+  return row;
 }
 
 /**
  * The todo view: the head line `할일 N · 진행 a · 대기 b · 보류 c` (only while something is
- * unfinished, else `할일 없음 …`), the unfinished cards grouped 진행 → 보류 → 대기 (list order
- * inside a group), then `완료한 업무 (N) ▸|▾` and — when `showDone` — one-line done cards, newest
- * end first. Cards carry `data-id`; classes `active|held|waiting|done` and `sel`.
+ * unfinished), then two sides (`.todo-split`, side by side or stacked by the container query):
+ * the card side — the one 진행 todo as a card, else `TODO_CARD_EMPTY` — and the list side — every
+ * todo one line each, 진행 → 보류 → 대기 (list order inside a group; `할일 없음 …` when none), then
+ * `완료한 업무 (N) ▸|▾` and — when `showDone` — the done lines, newest end first. Rows carry
+ * `data-id` and `active|held|waiting|done` + `sel`; the side named by `focus` gets `focus`.
  */
-export function buildTodo(doc, { todos = [], items = {}, selected = null, showDone = false, nowMs = Date.now(), today = '', error = null } = {}) {
+export function buildTodo(doc, { todos = [], items = {}, selected = null, showDone = false, nowMs = Date.now(), today = '', error = null, focus = null } = {}) {
   const root = el(doc, 'div', 'todo');
-  const { open, done, counts } = todoCards(todos);
+  const { current, open, done, counts } = todoCards(todos);
   const head = todoHeadline(counts);
   if (head) root.appendChild(el(doc, 'div', 'todo-summary', head));
   if (error) root.appendChild(el(doc, 'div', 'todo-error', `할일 목록을 읽을 수 없습니다: ${error}`));
   const ctx = { items, selected, nowMs, today };
-  for (const t of open) root.appendChild(t.state === 'active' || t.state === 'held' ? runningCard(doc, t, ctx) : waitingCard(doc, t, ctx));
-  if (!open.length) root.appendChild(el(doc, 'div', 'todo-empty', TODO_EMPTY));
+  const cardSide = el(doc, 'div', 'todo-side todo-cardside');
+  cardSide.appendChild(current ? runningCard(doc, current, ctx) : el(doc, 'div', 'todo-card-empty', TODO_CARD_EMPTY));
+  const listSide = el(doc, 'div', 'todo-side todo-listside');
+  for (const t of open) listSide.appendChild(listRow(doc, t, ctx));
+  if (!open.length) listSide.appendChild(el(doc, 'div', 'todo-empty', TODO_EMPTY));
   if (done.length) {
-    root.appendChild(el(doc, 'div', 'todo-done-toggle', `완료한 업무 (${done.length}) ${showDone ? '▾' : '▸'}`));
-    if (showDone) for (const t of done) root.appendChild(doneCard(doc, t, ctx));
+    listSide.appendChild(el(doc, 'div', 'todo-done-toggle', `완료한 업무 (${done.length}) ${showDone ? '▾' : '▸'}`));
+    if (showDone) for (const t of done) listSide.appendChild(listRow(doc, t, ctx));
   }
+  cardSide.classList.toggle('focus', focus === 'card');
+  listSide.classList.toggle('focus', focus === 'list');
+  const split = el(doc, 'div', 'todo-split');
+  split.append(cardSide, listSide);
+  root.appendChild(split);
   return root;
 }
 
@@ -314,8 +327,8 @@ export function mountTodo(paneId) {
       if (e.button === 0) toggleDone();
       return;
     }
-    const card = t && t.closest ? t.closest('.todo-card[data-id]') : null;
-    if (card && root.contains(card)) select(card.dataset.id); // selection only (focus goes to the root)
+    const row = t && t.closest ? t.closest('.todo-row[data-id]') : null;
+    if (row && root.contains(row)) select(row.dataset.id); // selection only (focus goes to the root)
   };
 
   const tick = () => {

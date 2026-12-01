@@ -6,7 +6,7 @@ import {
   latestNote, prSegments, todoKeyAction, msToNextMinute, inboxJumpCommand, todosEndedByConfirm,
   CONFIRM_ENDS_TODOS,
 } from '../../src/todo-logic.js';
-import { buildTodo, mountTodo, configureTodo } from '../../src/todo.js';
+import { buildTodo, mountTodo, configureTodo, TODO_CARD_EMPTY } from '../../src/todo.js';
 import { mountInbox, configureInbox } from '../../src/inbox.js';
 
 const T = (iso) => Date.parse(iso);
@@ -278,7 +278,10 @@ const all = (el) => [el, ...(el.children || []).flatMap(all)];
 
 const byClass = (root, c) => all(root).filter((e) => e.classList && e.classList.contains(c));
 
-test('view: head line, 진행 → 보류 → 대기 cards with title numbers, one-line waiting cards without a note', () => {
+const sideOf = (root, c) => byClass(root, c)[0];
+const rowsOf = (root) => byClass(root, 'todo-row');
+
+test('view: head line, then the card (left) and the one-line list (right) — 진행 → 보류 → 대기 → 완료', () => {
   const now = Date.parse('2026-11-30T11:05:00+09:00');
   const twoDaysAgo = new Date(now - 2 * 86400000).toISOString();
   const base = { text: '', heldMs: 0, heldSince: null, ended: null, added: twoDaysAgo };
@@ -295,68 +298,123 @@ test('view: head line, 진행 → 보류 → 대기 cards with title numbers, on
     i1: { state: 'in_progress', timeline: [note('billing', 'PR https://github.com/a/b/pull/12 올림')] },
     i4: { state: 'new', timeline: [note('RTCmod', '대기 중에 쓴 노트')] },
   };
-  const root = buildTodo(fakeDoc(), { todos, items, selected: 't1', showDone: false, nowMs: now, today: '2026-11-30' });
-  // head line first: N = unfinished ones
+  const root = buildTodo(fakeDoc(), { todos, items, selected: 't2', showDone: false, nowMs: now, today: '2026-11-30' });
+  // head line first (N = unfinished ones), then the split: card side, list side
   assert.equal(root.children[0].classList.contains('todo-summary'), true);
   assert.equal(root.children[0].textContent, '할일 4 · 진행 1 · 대기 2 · 보류 1');
-  // order and classes (done folded)
-  const cards = byClass(root, 'todo-card');
-  assert.deepEqual(cards.map((c) => c.dataset.id), ['t1', 't2', 'w1', 'w2']);
-  assert.deepEqual(cards.map((c) => ['active', 'held', 'waiting', 'done'].filter((k) => c.classList.contains(k))), [['active'], ['held'], ['waiting'], ['waiting']]);
-  assert.ok(cards[0].classList.contains('sel'));
-  const [active, held, w1, w2] = cards;
-  // 진행: ▶ 진행 · 23번 · 담당 / rest of the title (whole title on hover) / 시작 · 경과 / ↳ note
-  assert.deepEqual(byClass(active, 'todo-no').map((e) => e.textContent), ['23번']);
-  for (const s of ['▶ 진행', 'billing', '시작 09:00 · 경과 2시간 05분', '↳ 10:30', 'PR #12']) assert.ok(active.textContent.includes(s), s);
-  const title = byClass(active, 'todo-title')[0];
+  const split = root.children[1];
+  assert.ok(split.classList.contains('todo-split'));
+  assert.deepEqual(split.children.map((c) => ['todo-cardside', 'todo-listside'].filter((k) => c.classList.contains(k))), [['todo-cardside'], ['todo-listside']]);
+  // the card: only the running todo — ▶ 진행 · 23번 · 담당 / rest of the title / 시작 · 경과 / ↳ note
+  const cardSide = sideOf(root, 'todo-cardside');
+  const cards = byClass(cardSide, 'todo-card');
+  assert.deepEqual(cards.map((c) => c.dataset.id), ['t1']);
+  const [card] = cards;
+  assert.ok(card.classList.contains('active'));
+  assert.deepEqual(byClass(card, 'todo-no').map((e) => e.textContent), ['23번']);
+  for (const s of ['▶ 진행', 'billing', '시작 09:00 · 경과 2시간 05분', '↳ 10:30', 'PR #12']) assert.ok(card.textContent.includes(s), s);
+  const title = byClass(card, 'todo-title')[0];
   assert.equal(title.textContent, '정산 재실행');
   assert.equal(title.title, '23) 정산 재실행');
-  assert.equal(all(root).find((e) => e.dataset && e.dataset.url).dataset.url, 'https://github.com/a/b/pull/12');
-  // 보류: no number, elapsed stopped
-  assert.deepEqual(byClass(held, 'todo-no'), []);
-  for (const s of ['⏸ 보류', '배포 확인', '경과 1시간 10분 (멈춤)']) assert.ok(held.textContent.includes(s), s);
-  // 대기: one line, no note even when the item has one, no elapsed
-  assert.equal(w1.textContent, '○ 6번 Keep-alive 점검 · 등록 2일');
-  assert.equal(w1.title, '6. Keep-alive 점검');
-  assert.deepEqual(byClass(w1, 'todo-no').map((e) => e.textContent), ['6번']);
-  assert.deepEqual([...byClass(w1, 'todo-note'), ...byClass(w1, 'todo-elapsed')], []);
+  assert.equal(all(card).find((e) => e.dataset && e.dataset.url).dataset.url, 'https://github.com/a/b/pull/12');
+  assert.deepEqual(byClass(card, 'todo-elapsed').map((e) => e.dataset.id), ['t1'], 'the minute timer rewrites this one');
+  // the list: everything, one line each, 진행 → 보류 → 대기 (list order inside), done folded
+  const listSide = sideOf(root, 'todo-listside');
+  const rows = rowsOf(listSide);
+  assert.deepEqual(rows.map((c) => c.dataset.id), ['t1', 't2', 'w1', 'w2']);
+  assert.deepEqual(rows.map((c) => ['active', 'held', 'waiting', 'done'].filter((k) => c.classList.contains(k))), [['active'], ['held'], ['waiting'], ['waiting']]);
+  assert.deepEqual(rows.map((c) => c.textContent), [
+    '▶ 23번 정산 재실행 · billing',
+    '⏸ 배포 확인 · ops · 보류',
+    '○ 6번 Keep-alive 점검 · RTCmod · 등록 2일',
+    '○ OTA 정리 · ops · 등록 —',
+  ]);
+  assert.deepEqual(rows.map((c) => c.title), [
+    '▶ 23) 정산 재실행 · billing',
+    '⏸ 배포 확인 · ops · 보류',
+    '○ 6. Keep-alive 점검 · RTCmod · 등록 2일',
+    '○ OTA 정리 · ops · 등록 —',
+  ], 'hover: the whole title');
+  assert.deepEqual(rows.map((c) => byClass(c, 'todo-no').map((e) => e.textContent)), [['23번'], [], ['6번'], []]);
+  assert.deepEqual(rows.filter((c) => c.classList.contains('sel')).map((c) => c.dataset.id), ['t2']);
+  assert.deepEqual(byClass(cardSide, 'sel'), [], 'the card is not a list selection');
+  // list rows carry no note and no timer (only the card's elapsed changes every minute)
+  assert.deepEqual([...byClass(listSide, 'todo-note'), ...byClass(listSide, 'todo-elapsed')], []);
   assert.ok(!root.textContent.includes('대기 중에 쓴 노트'));
-  assert.equal(w2.textContent, '○ OTA 정리 · 등록 —');
   // the circled priority numbers are gone
   assert.ok(!/[①-⑳]/.test(root.textContent), root.textContent);
-  assert.ok(root.textContent.includes('완료한 업무 (2) ▸'));
-  // 완료: ✅ number + rest · 담당 · 걸린 시간 (— without a start) · 끝
+  assert.equal(byClass(listSide, 'todo-done-toggle')[0].textContent, '완료한 업무 (2) ▸');
+  // 완료 unfolded: ✅ number + rest · 담당 · 걸린 시간 (— without a start) · 끝, newest end first
   const open = buildTodo(fakeDoc(), { todos, items, showDone: true, nowMs: now, today: '2026-11-30' });
-  const done = byClass(open, 'done');
+  const done = rowsOf(open).filter((c) => c.classList.contains('done'));
   assert.deepEqual(done.map((c) => c.textContent), [
     '✅ 바로 끝 · ops · 걸린 시간 — · 10:50 끝',
     '✅ c54e-1번 끝난 일 · ops · 걸린 시간 1시간 40분 · 10:40 끝',
   ]);
   assert.equal(done[1].title, '✅ c54e-1. 끝난 일 · ops · 걸린 시간 1시간 40분 · 10:40 끝', 'hover: the whole title');
-  assert.ok(open.textContent.includes('완료한 업무 (2) ▾'));
+  assert.equal(byClass(sideOf(open, 'todo-listside'), 'todo-done-toggle')[0].textContent, '완료한 업무 (2) ▾');
+  assert.deepEqual(rowsOf(open).map((c) => c.dataset.id), ['t1', 't2', 'w1', 'w2', 't5', 't3']);
 });
 
-test('view: 종료 제안 on 진행·보류 cards whose inbox item is close_proposed', () => {
+test('view: no 진행 todo → the empty card text; held ones stay in the list only', () => {
+  const now = Date.parse('2026-11-30T11:05:00+09:00');
+  const base = { text: '', owner: 'ops', heldMs: 0, heldSince: null, ended: null, added: '2026-11-30T08:00:00+09:00' };
+  const todos = [
+    { ...base, id: 'h', title: '2. 나', item: 'i', state: 'held', started: '2026-11-30T09:00:00+09:00', heldSince: '2026-11-30T10:00:00+09:00' },
+    { ...base, id: 'w', title: '3. 다', item: 'i', state: 'waiting', started: null },
+  ];
+  const root = buildTodo(fakeDoc(), { todos, items: {}, nowMs: now, today: '2026-11-30' });
+  const cardSide = sideOf(root, 'todo-cardside');
+  assert.deepEqual(byClass(cardSide, 'todo-card'), []);
+  assert.equal(byClass(cardSide, 'todo-card-empty')[0].textContent, TODO_CARD_EMPTY);
+  assert.equal(TODO_CARD_EMPTY, '진행 중인 할일 없음 — dispatcher에게 「N번 처리 시작」이라고 말하면 여기에 보입니다');
+  assert.deepEqual(rowsOf(root).map((c) => c.dataset.id), ['h', 'w']);
+});
+
+test('view: two 진행 todos (bad data) → the first in list order on the card, both in the list', () => {
+  const now = Date.parse('2026-11-30T11:05:00+09:00');
+  const base = { text: '', owner: 'ops', item: 'i', heldMs: 0, heldSince: null, ended: null, added: '', started: '2026-11-30T09:00:00+09:00' };
+  const todos = [
+    { ...base, id: 'w', title: '1. 대기', state: 'waiting', started: null },
+    { ...base, id: 'b', title: '2. 둘째', state: 'active' },
+    { ...base, id: 'a', title: '3. 셋째', state: 'active' },
+  ];
+  const root = buildTodo(fakeDoc(), { todos, items: {}, nowMs: now, today: '2026-11-30' });
+  assert.deepEqual(byClass(sideOf(root, 'todo-cardside'), 'todo-card').map((c) => c.dataset.id), ['b']);
+  assert.deepEqual(rowsOf(root).map((c) => c.dataset.id), ['b', 'a', 'w']);
+  assert.equal(root.children[0].textContent, '할일 3 · 진행 2 · 대기 1 · 보류 0');
+});
+
+test('view: 종료 제안 on the card when its inbox item is close_proposed', () => {
   const now = Date.parse('2026-11-30T11:05:00+09:00');
   const base = { text: '', owner: 'ops', heldMs: 0, heldSince: null, ended: null, added: '2026-11-30T08:00:00+09:00', started: '2026-11-30T09:00:00+09:00' };
-  const todos = [
-    { ...base, id: 'a', title: '1. 가', item: 'cp', state: 'active' },
-    { ...base, id: 'h', title: '2. 나', item: 'cp', state: 'held', heldSince: '2026-11-30T10:00:00+09:00' },
-    { ...base, id: 'b', title: '3. 다', item: 'ip', state: 'active' },
-  ];
   const items = { cp: { state: 'close_proposed', timeline: [] }, ip: { state: 'in_progress', timeline: [] } };
-  const root = buildTodo(fakeDoc(), { todos, items, nowMs: now, today: '2026-11-30' });
-  const marks = Object.fromEntries(byClass(root, 'todo-card').map((c) => [c.dataset.id, byClass(c, 'todo-close').map((e) => e.textContent)]));
-  assert.deepEqual(marks, { a: ['종료 제안'], h: ['종료 제안'], b: [] });
-  const head = byClass(byClass(root, 'todo-card')[0], 'todo-head')[0];
-  assert.ok(head.textContent.includes('종료 제안'), 'in the head line of the card');
+  const markOf = (todos) => {
+    const card = byClass(buildTodo(fakeDoc(), { todos, items, nowMs: now, today: '2026-11-30' }), 'todo-card')[0];
+    return byClass(byClass(card, 'todo-head')[0], 'todo-close').map((e) => e.textContent);
+  };
+  assert.deepEqual(markOf([{ ...base, id: 'a', title: '1. 가', item: 'cp', state: 'active' }]), ['종료 제안'], 'in the head line of the card');
+  assert.deepEqual(markOf([{ ...base, id: 'b', title: '3. 다', item: 'ip', state: 'active' }]), []);
 });
 
-test('view: nothing unfinished → the empty text and no head line', () => {
+test('view: the focused side is marked (card | list), none by default', () => {
+  const now = Date.parse('2026-11-30T11:05:00+09:00');
+  const todos = [{ id: 'a', title: '1. 가', text: '', owner: 'ops', item: 'i', state: 'active', added: '', started: '2026-11-30T09:00:00+09:00', heldMs: 0, heldSince: null, ended: null }];
+  const focused = (focus) => {
+    const root = buildTodo(fakeDoc(), { todos, items: {}, nowMs: now, today: '2026-11-30', focus });
+    return byClass(root, 'todo-side').filter((s) => s.classList.contains('focus')).map((s) => (s.classList.contains('todo-cardside') ? 'card' : 'list'));
+  };
+  assert.deepEqual(focused('card'), ['card']);
+  assert.deepEqual(focused('list'), ['list']);
+  assert.deepEqual(focused(undefined), []);
+});
+
+test('view: nothing unfinished → no head line, the empty card and the empty list text', () => {
   const now = Date.parse('2026-11-30T11:05:00+09:00');
   const empty = buildTodo(fakeDoc(), { todos: [], items: {}, nowMs: now, today: '2026-11-30' });
-  assert.ok(empty.textContent.includes('할일 없음 — dispatcher에게 말하면 추가합니다'));
   assert.deepEqual(byClass(empty, 'todo-summary'), []);
+  assert.equal(byClass(sideOf(empty, 'todo-cardside'), 'todo-card-empty')[0].textContent, TODO_CARD_EMPTY);
+  assert.equal(byClass(sideOf(empty, 'todo-listside'), 'todo-empty')[0].textContent, '할일 없음 — dispatcher에게 말하면 추가합니다');
   const onlyDone = buildTodo(fakeDoc(), {
     todos: [{ id: 'd', title: '끝', owner: 'ops', item: 'i', state: 'done', added: '', started: null, heldMs: 0, heldSince: null, ended: '2026-11-30T10:00:00+09:00' }],
     items: {}, nowMs: now, today: '2026-11-30',
@@ -562,9 +620,9 @@ const mouse = (root, target, extra = {}) => {
 };
 
 const hasClass = (c) => (e) => !!(e.classList && e.classList.contains(c));
-const cardsOf = (root) => all(root).filter(hasClass('todo-card'));
-const idsOf = (root) => cardsOf(root).map((c) => c.dataset.id);
-const selOf = (root) => cardsOf(root).filter(hasClass('sel')).map((c) => c.dataset.id);
+const rowsOfList = (root) => all(root).filter(hasClass('todo-row'));
+const idsOf = (root) => rowsOfList(root).map((c) => c.dataset.id);
+const selOf = (root) => rowsOfList(root).filter(hasClass('sel')).map((c) => c.dataset.id);
 
 test('mounted: reads todo_list and inbox_list once, draws the cards and the ↳ note; events re-read', async () => {
   const t = setupTodo();
@@ -600,7 +658,7 @@ test('mounted keys: j selects the next card, Enter opens its inbox item, z unfol
     // z: done cards shown (and remembered), again: folded
     press(root, 'KeyZ');
     assert.deepEqual(idsOf(root), ['t1', 't2', 't0', 't3']);
-    assert.ok(cardsOf(root)[3].classList.contains('done'));
+    assert.ok(rowsOfList(root)[3].classList.contains('done'));
     assert.ok(root.textContent.includes('완료한 업무 (1) ▾'));
     assert.equal(t.storage.get('agentboard.todo.showDone'), '1');
     press(root, 'KeyJ');
@@ -643,7 +701,7 @@ test('mounted mouse: PR link opens the browser, the fold line toggles, a card cl
     assert.equal(t.urls.length, 1, 'right button does not open');
     mouse(root, all(root).find(hasClass('todo-done-toggle')));
     assert.deepEqual(idsOf(root), ['t1', 't2', 't0', 't3']);
-    mouse(root, all(cardsOf(root)[1]).find(hasClass('todo-title')));
+    mouse(root, all(rowsOfList(root)[1]).find(hasClass('todo-no')) || rowsOfList(root)[1]);
     assert.deepEqual(selOf(root), ['t2']);
     assert.deepEqual(t.opened, [], 'a click only selects');
   } finally {
@@ -689,10 +747,10 @@ test('mounted minute timer: next minute, elapsed text only, re-armed; dispose cl
     await settle();
     assert.equal(t.timers.length, 1);
     assert.ok(t.timers[0].ms > 0 && t.timers[0].ms <= 60000, String(t.timers[0].ms));
-    const span = () => all(v.el).find((e) => hasClass('todo-elapsed')(e) && e.dataset.id === 't2');
+    const span = () => all(v.el).find((e) => hasClass('todo-elapsed')(e) && e.dataset.id === 't1');
     const node = span();
     const before = node.textContent;
-    assert.ok(before.endsWith(' (멈춤)'), before);
+    assert.match(before, /^\d+(일|시간|분)/, before);
     node.textContent = 'x';
     t.timers[0].fn(); // the minute, same day: elapsed texts only
     assert.equal(span(), node, 'cards not rebuilt');
