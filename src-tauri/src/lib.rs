@@ -935,6 +935,11 @@ async fn create_manager_tab(app: AppHandle, name: String, dir: String) -> Result
 /// server was turned on/off, a client came or went, the token changed, or a remote change arrived.
 pub const REMOTE_STATUS: &str = "remote-status";
 
+/// Event (this PC's window only, never sent to remote clients): `remote::slack::Notice` — the
+/// Slack login-QR notice's result after this PC turned remote access on (`remote.json`
+/// `slack`, off by default). Never carries the token.
+pub const REMOTE_NOTICE: &str = "remote-notice";
+
 /// The frontend files the remote server serves (`TauriAssets`, built once in setup).
 struct RemoteAssets(Arc<dyn remote::server::Assets>);
 
@@ -948,6 +953,7 @@ fn remote_get(srv: State<'_, remote::server::RemoteServer>) -> remote::server::R
 #[tauri::command]
 async fn remote_set(app: AppHandle, on: bool) -> Result<remote::server::RemoteStatus, String> {
     let srv = app.try_state::<remote::server::RemoteServer>().ok_or("앱 상태가 아직 준비되지 않았습니다")?;
+    let was_on = srv.status().on;
     let st = if on {
         let assets = app.try_state::<RemoteAssets>().ok_or("앱 상태가 아직 준비되지 않았습니다")?.0.clone();
         srv.start(app.clone(), assets).await
@@ -955,6 +961,14 @@ async fn remote_set(app: AppHandle, on: bool) -> Result<remote::server::RemoteSt
         srv.stop()
     };
     let _ = app.emit(REMOTE_STATUS, &st);
+    if on && !was_on && st.on {
+        // Slack login-QR notice (skipped unless remote.json `slack` is enabled and tsHost set):
+        // its own thread, so the start answers at once and a failure changes nothing
+        let h = app.clone();
+        remote::slack::spawn_send(srv.login_notice_plan(), Arc::new(remote::slack::ProcessRunner), std::env::temp_dir(), move |n| {
+            let _ = h.emit(REMOTE_NOTICE, &n);
+        });
+    }
     Ok(st)
 }
 
@@ -1250,6 +1264,25 @@ mod tests {
         for n in ["remote_get,", "remote_set,", "remote_token,", "remote_token_reset,"] {
             assert!(list.contains(n), "{n}");
         }
+    }
+
+    /// The Slack login-QR notice (remote spec, `remote/slack.rs`): started by `remote_set` only
+    /// when that call turned remote access on, on its own thread, and its result goes to this
+    /// PC's window only (`remote-notice` is never handed to the hub).
+    #[test]
+    fn remote_notice_is_started_by_remote_set_and_local_only() {
+        let lib = include_str!("lib.rs");
+        let code = &lib[..lib.find("#[cfg(test)]\nmod tests {").unwrap()];
+        assert!(code.contains("pub const REMOTE_NOTICE: &str = \"remote-notice\";"));
+        let f = &code[code.find("async fn remote_set(").unwrap()..];
+        let f = &f[..f.find("
+}
+").unwrap()];
+        assert!(f.contains("let was_on = srv.status().on;"), "{f}");
+        assert!(f.contains("if on && !was_on && st.on {"), "{f}");
+        assert!(f.contains("remote::slack::spawn_send(srv.login_notice_plan()"), "{f}");
+        assert!(f.contains(".emit(REMOTE_NOTICE, &n)"), "{f}");
+        assert!(!code.contains("event(REMOTE_NOTICE") && !code.contains("event(\"remote-notice\""), "never to the hub");
     }
 
     /// R29 legacy migration: the stored name wins; a tab id is trusted only in a restored

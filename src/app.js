@@ -66,7 +66,7 @@ import { configureCopyMode, toggleCopyMode, copyActive, pruneCopySessions } from
 import { pickCommands, paletteItems, missingDirsFlow, closeFlow, envStatusFlag, reloadFlow, closeTabInfo, closeTabFlow } from './overlay-logic.js';
 import { hiddenAttentionTabs, statusEntryText } from './attention-logic.js';
 import { focusFlag, makeFocusSync } from './focus-logic.js';
-import { connectionFlag, reconnectEvents, remoteFlags, remoteInfoLines, qrPayload, INPUT_SHOW_MS } from './remote-logic.js';
+import { connectionFlag, reconnectEvents, remoteFlags, remoteInfoLines, remoteNoticeToast, qrPayload, INPUT_SHOW_MS } from './remote-logic.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -760,6 +760,11 @@ if (api.isRemote()) {
   // without remote_* (older build) rejects: stay unknown → no entries, no flag.
   api.on('remote-status', setRemote);
   api.remoteGet().then(setRemote, () => {});
+  // the Slack login-QR notice's result after turning remote on (remote.json `slack`)
+  api.on('remote-notice', (n) => {
+    const t = remoteNoticeToast(n);
+    if (t) toast(t.text, t.kind);
+  });
 }
 api.on('env-changed', refreshEnv);
 refreshEnv();
