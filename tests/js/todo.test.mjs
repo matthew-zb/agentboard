@@ -911,3 +911,23 @@ test('inbox 종료 확인 (c): the dialog counts the unfinished todos of the ite
     teardownTodo(t, { dispose() {} });
   }
 });
+
+test('style.css: the todo pane is a size container; under 520px the card and the list stack (no JS branch)', () => {
+  const css = readFileSync(new URL('../../src/style.css', import.meta.url), 'utf8');
+  // the body of the top-level rule written exactly `sel { … }` at a line start
+  const rule = (sel) => {
+    const at = css.indexOf(`\n${sel} {`);
+    return at < 0 ? null : css.slice(css.indexOf('{', at) + 1, css.indexOf('}', at));
+  };
+  assert.match(rule('.todo-applet') || '', /container:\s*todo\s*\/\s*inline-size/);
+  assert.match(rule('.todo-split') || '', /display:\s*flex/);
+  assert.doesNotMatch(rule('.todo-split') || '', /flex-direction:\s*column/, 'side by side when wide');
+  const at = css.indexOf('@container todo (width < 520px)');
+  assert.ok(at > 0, '@container todo (width < 520px)');
+  const block = css.slice(at, css.indexOf('\n}', at));
+  assert.match(block, /\.todo-split\s*\{[^}]*flex-direction:\s*column/);
+  // the focused side and the dimmed waiting rows are drawn
+  assert.ok(rule('.todo-row.waiting') && /opacity/.test(rule('.todo-row.waiting')));
+  assert.ok(css.includes('.todo-side.focus'));
+  assert.ok(!css.includes('.todo-card.waiting'), 'old card-per-todo rules are gone');
+});
