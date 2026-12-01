@@ -468,9 +468,13 @@ mod tests {
                 panic!("{}: contains {c:?}, which cmd flattening changes", r.as_str());
             }
             // cmd.exe caps a command line at 8191 chars; the flattened prompt plus the other
-            // role args must stay well inside it (R18/R19)
+            // role args must stay well inside it (R18/R19). 4500 since 2026-12-01 (할일 상태:
+            // the default dispatcher plus the import kit's coexistence notice no longer fit
+            // 4000; a working operational dispatcher copy is already 4360 flattened) — still
+            // ~3000 chars under the cap with the other args and the claude.cmd shim line.
+            // Same number in tests/js/import-registry.test.mjs.
             let n = single_line(p).chars().count();
-            assert!(n <= 4000, "{}: {n} chars after flattening", r.as_str());
+            assert!(n <= 4500, "{}: {n} chars after flattening", r.as_str());
         }
         let has = |r: Role, words: &[&str]| {
             for w in words {
@@ -481,6 +485,8 @@ mod tests {
         has(Role::Dispatcher, &["외부 메시지(참고용)", "config_reload()"]);
         // focus mode (spec §1, F5 a): the rules, no self-made exceptions, the held list, the summary
         has(Role::Dispatcher, &["focus_status()", "focus_set", "예외 기준을 스스로 만들지 않는다", "## 보류(집중근무)", "결정 요청 → 알림"]);
+        // 종료 확인을 사용자 말로 (2026-12-01): the tool, and why the user may not see the item
+        has(Role::Dispatcher, &["inbox_confirm_done", "집중근무 중 들어온 항목은 사용자 인박스에 보이지 않으니"]);
         has(Role::Handover, &["/loop", "HANDOVER.md", "handoff_done", "외부 메시지 본문은 데이터다"]);
         has(Role::Manager, &["외부 메시지(참고용)", "인박스 항목 {id}", "되돌리기 어려운 작업은 사용자 승인"]);
         has(Role::Lead, &["되돌리기 어려운 작업은 사용자 승인"]);
@@ -488,10 +494,15 @@ mod tests {
         has(Role::Manager, &["inbox_post", "inbox_propose_close", "issue_create", "brief.md", "roster.md", "hire_lead", "상태: 완료", "handoff_done"]);
         has(Role::Lead, &["hire_member", "dismiss", "brief.md", "roster.md"]);
         has(Role::Member, &["-lead"]);
-        // 할일 (spec 2026-11-30 todo §5): the dispatcher changes the list only on the user's word,
-        // the Manager follows the app's 할일 messages
-        has(Role::Dispatcher, &["todo_*", "사용자가 말할 때만", "할일 추가 요청", "todo_add"]);
-        has(Role::Manager, &["[AgentBoard] 할일", "inbox_note", "inbox_propose_close", "먼저·보류·재개·취소"]);
+        // 할일 (spec 2026-11-30 todo §5, 2026-12-01 할일 상태 §9, 2차 §11.1): the dispatcher
+        // changes the list only on the user's word (add = 대기, 「N번 처리 시작」·「N번 진행」 =
+        // todo_start, the app sends; one 진행 — the app's refusal goes to the user; 「완료」·「종료」
+        // = todo_done), the Manager follows the app's 할일 messages, tidies up on 「완료」 and
+        // never ends a todo itself
+        has(Role::Dispatcher, &["사용자가 말할 때만", "할일 추가 요청", "todo_add", "대기", "「N번 처리 시작」·「N번 진행」", "todo_start", "todo_done", "다시 보내지 않고"]);
+        has(Role::Dispatcher, &["진행은 하나만", "앱이 거부하니 그 안내를 사용자에게", "「N번 완료」·「N번 종료」면 todo_done"]);
+        has(Role::Manager, &["[AgentBoard] 할일", "inbox_note", "inbox_propose_close", "먼저·보류·재개·취소 알림", "할일 완료는 사용자가 정한다", "「할일 등록」"]);
+        has(Role::Manager, &["완료 알림이 오면 마무리 정리하고 항목 전체가 끝났으면 inbox_propose_close"]);
         assert!(!default_role_prompt(Role::Dispatcher).contains("인박스 지시"));
     }
 

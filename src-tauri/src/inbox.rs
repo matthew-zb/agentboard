@@ -5,8 +5,9 @@
 //!
 //! # Item lifecycle
 //! `new` → `in_progress` → `close_proposed` → `done`. Only the user (Tauri command
-//! [`Inbox::confirm_done`]) moves an item to `done`, and only from `close_proposed`. A todo
-//! (`todo_add`, [`Inbox::todo`]) moves `new`/`close_proposed` to `in_progress` (from
+//! [`Inbox::confirm_done`]) moves an item to `done`, and only from `close_proposed`. Adding a
+//! todo (`todo_add`, [`Inbox::todo_added`]) only records it; starting one (`todo_start`,
+//! [`Inbox::todo_started`]) moves `new`/`close_proposed` to `in_progress` (from
 //! `close_proposed` it records `reopened` first). `done` is final.
 //!
 //! # Who may do what
@@ -80,7 +81,8 @@ pub enum TimelineKind {
     IssueRequested,
     /// The user asked (인박스 「할일로 (i)」) the dispatcher to add a todo; text = its title.
     TodoRequested,
-    /// A todo was added on this item (`todo_add`); text = title, then the instruction lines.
+    /// A todo of this item: 「등록: 제목」 + the instruction lines (`todo_add`) or 「시작: 제목」
+    /// (`todo_start`). (Entries before 2026-12-01: title, then the instruction lines.)
     Todo,
     CloseProposed { opinion: String },
     Reopened,
@@ -739,19 +741,32 @@ impl Inbox {
         self.insert(g, item)
     }
 
-    /// `todo_add` (spec §4): the old instruction transition — `new`/`close_proposed` →
-    /// `in_progress` (`reopened` first from close_proposed) — recorded as 「할일: 제목」 with the
-    /// instruction on the following lines.
-    pub fn todo(&self, id: &str, title: &str, text: &str) -> Result<(), String> {
+    /// `todo_add` (contract §1, 대기): recorded as a `todo` entry 「등록: 제목」 with the
+    /// instruction on the following lines; the state stays (nothing is sent to the Manager).
+    pub fn todo_added(&self, id: &str, title: &str, text: &str) -> Result<(), String> {
         let title = non_empty(title, "제목")?;
-        let body = if text.trim().is_empty() { title } else { format!("{title}\n{}", text.trim()) };
+        let body =
+            if text.trim().is_empty() { format!("등록: {title}") } else { format!("등록: {title}\n{}", text.trim()) };
+        self.update(id, |it| {
+            not_done(it)?;
+            it.timeline.push(entry(WHO_USER, TimelineKind::Todo, &body));
+            it.read = true;
+            Ok(true)
+        })
+    }
+
+    /// `todo_start` (contract §1): the instruction transition — `new`/`close_proposed` →
+    /// `in_progress` (`reopened` first from close_proposed) — recorded as a `todo` entry
+    /// 「시작: 제목」. (No new timeline kind: the installed app must still read the file.)
+    pub fn todo_started(&self, id: &str, title: &str) -> Result<(), String> {
+        let title = non_empty(title, "제목")?;
         self.update(id, |it| {
             not_done(it)?;
             if it.state == ItemState::CloseProposed {
                 it.timeline.push(entry(WHO_USER, TimelineKind::Reopened, ""));
             }
             it.state = ItemState::InProgress;
-            it.timeline.push(entry(WHO_USER, TimelineKind::Todo, &body));
+            it.timeline.push(entry(WHO_USER, TimelineKind::Todo, &format!("시작: {title}")));
             it.read = true;
             Ok(true)
         })
@@ -1159,7 +1174,7 @@ mod tests {
 
         // done only from close_proposed, and only through the user path
         assert!(f.inbox.confirm_done(&id).unwrap_err().contains("종료 제안"));
-        f.inbox.todo(&id, "금액", "다시 확인").unwrap();
+        f.inbox.todo_started(&id, "금액").unwrap();
         assert_eq!(f.inbox.get(&id).unwrap().state, ItemState::InProgress);
         assert!(f.inbox.confirm_done(&id).is_err());
         f.inbox.propose_close(&m, &id, "환불 완료, 종료해도 됨").unwrap();
@@ -1179,7 +1194,8 @@ mod tests {
         // done is final for agents and instructions
         assert!(f.inbox.propose_close(&m, &id, "x").is_err());
         assert!(f.inbox.note(&m, &id, "x").is_err());
-        assert!(f.inbox.todo(&id, "x", "").is_err());
+        assert!(f.inbox.todo_added(&id, "x", "").is_err());
+        assert!(f.inbox.todo_started(&id, "x").is_err());
         assert!(f.inbox.confirm_done(&id).is_err());
         // list hides done unless asked
         assert!(f.inbox.list(false).items.is_empty());
@@ -1190,26 +1206,47 @@ mod tests {
         assert_eq!(again.get(&id).unwrap(), it);
     }
 
+    /// Contract §7: adding a todo only records 「등록: …」 (state kept, even close_proposed);
+    /// starting one is the instruction transition with 「시작: …」 — both the old `todo` kind.
     #[test]
-    fn todo_from_close_proposed_returns_in_progress() {
+    fn todo_added_keeps_the_state_and_todo_started_returns_in_progress() {
         let f = fx();
         let m = mgr();
         let id = f.inbox.post(&m, new_item("x")).unwrap();
         f.inbox.propose_close(&m, &id, "끝").unwrap();
-        f.inbox.todo(&id, "하나 더", "확인해 줘").unwrap();
+        assert!(!f.inbox.get(&id).unwrap().read);
+        f.inbox.todo_added(&id, "하나 더", "  확인해 줘\n").unwrap();
+        let it = f.inbox.get(&id).unwrap();
+        assert_eq!((it.state, it.read), (ItemState::CloseProposed, true), "added = 대기: the item's state stays");
+        let last = it.timeline.last().unwrap();
+        assert_eq!((last.kind.clone(), last.who.as_str(), last.text.as_str()), (TimelineKind::Todo, WHO_USER, "등록: 하나 더\n확인해 줘"));
+        f.inbox.todo_added(&id, "둘", "").unwrap();
+        assert_eq!(f.inbox.get(&id).unwrap().timeline.last().unwrap().text, "등록: 둘");
+        f.inbox.todo_started(&id, "하나 더").unwrap();
         let it = f.inbox.get(&id).unwrap();
         assert_eq!(it.state, ItemState::InProgress);
         let kinds: Vec<&TimelineKind> = it.timeline.iter().map(|e| &e.kind).collect();
-        assert_eq!(kinds.len(), 4, "{kinds:?}");
-        assert_eq!(*kinds[2], TimelineKind::Reopened);
-        assert_eq!(*kinds[3], TimelineKind::Todo);
-        assert_eq!(it.timeline[3].text, "하나 더\n확인해 줘");
-        assert_eq!(it.timeline[3].who, WHO_USER);
-        // proposing again works and the cycle can repeat
+        assert_eq!(kinds.len(), 6, "{kinds:?}");
+        assert_eq!((kinds[4], kinds[5]), (&TimelineKind::Reopened, &TimelineKind::Todo));
+        assert_eq!((it.timeline[5].text.as_str(), it.timeline[5].who.as_str()), ("시작: 하나 더", WHO_USER));
+        // starting another todo while in progress: recorded, no second reopen
+        f.inbox.todo_started(&id, "둘").unwrap();
+        let it = f.inbox.get(&id).unwrap();
+        assert_eq!((it.timeline.len(), it.state), (7, ItemState::InProgress));
+        // from new: straight to in progress
+        let n = f.inbox.post(&m, new_item("y")).unwrap();
+        f.inbox.todo_added(&n, "a", "").unwrap();
+        assert_eq!(f.inbox.get(&n).unwrap().state, ItemState::New);
+        f.inbox.todo_started(&n, "a").unwrap();
+        assert_eq!(f.inbox.get(&n).unwrap().state, ItemState::InProgress);
+        // proposing again works and the cycle can repeat; done refuses both
         f.inbox.propose_close(&m, &id, "이제 끝").unwrap();
         f.inbox.confirm_done(&id).unwrap();
-        assert!(f.inbox.todo(&id, "x", "").is_err());
-        assert!(f.inbox.todo("nope", "x", "").is_err());
+        assert!(f.inbox.todo_added(&id, "x", "").unwrap_err().contains("완료"));
+        assert!(f.inbox.todo_started(&id, "x").unwrap_err().contains("완료"));
+        assert!(f.inbox.todo_added("nope", "x", "").is_err());
+        assert!(f.inbox.todo_started("nope", "x").is_err());
+        assert!(f.inbox.todo_added(&n, " ", "").is_err() && f.inbox.todo_started(&n, " ").is_err());
     }
 
     #[test]
@@ -1223,9 +1260,9 @@ mod tests {
         let last = f.inbox.get(&id).unwrap().timeline.last().unwrap().clone();
         assert_eq!((last.kind.clone(), last.who.as_str(), last.text.as_str()), (TimelineKind::TodoRequested, WHO_USER, "재확인"));
         assert_eq!(f.inbox.get(&id).unwrap().state, ItemState::New, "a request changes no state");
-        f.inbox.todo(&id, "재확인", "").unwrap();
+        f.inbox.todo_started(&id, "재확인").unwrap();
         let it = f.inbox.get(&id).unwrap();
-        assert_eq!((it.state, it.timeline.last().unwrap().text.as_str()), (ItemState::InProgress, "재확인"));
+        assert_eq!((it.state, it.timeline.last().unwrap().text.as_str()), (ItemState::InProgress, "시작: 재확인"));
         assert_eq!(serde_json::to_value(&TimelineKind::TodoRequested).unwrap(), serde_json::json!({"type": "todo_requested"}));
         assert_eq!(serde_json::to_value(&TimelineKind::Todo).unwrap(), serde_json::json!({"type": "todo"}));
         assert!(f.inbox.post_todo_item("billing", "  ").is_err());

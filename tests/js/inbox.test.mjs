@@ -18,6 +18,7 @@ import {
   ownerLabel,
   markUnknownOwners,
   splitTodoInput,
+  closeConfirmText,
   TODO_SOURCE,
 } from '../../src/inbox-logic.js';
 import { buildList, buildDetail, flatFiles } from '../../src/inbox.js';
@@ -254,7 +255,7 @@ test('render is text only: item data never becomes markup', () => {
     timeline: [{ at: '2026-10-25T10:00:00+09:00', who: evil, kind: { type: 'close_proposed', opinion: evil }, text: evil }],
   });
   const doc = fakeDoc();
-  const list = buildList(doc, [it], { selected: it.id, hideDone: true, total: 1 });
+  const list = buildList(doc, [it], { selected: it.id, hideDone: true });
   const detail = buildDetail(doc, it, { focused: true });
   const tags = new Set(doc.created.map((e) => e.tagName));
   assert.ok(!tags.has('IMG') && !tags.has('SCRIPT'), [...tags].join(','));
@@ -352,7 +353,7 @@ test('unknown owners (R29): marked from inbox_list, labelled, and not instructab
   assert.equal(canDo('todo', out[1]), false);
   assert.equal(canDo('issue', out[1]), false);
   assert.equal(canDo('save', out[1]), true, 'files can still be saved into a linked issue');
-  const list = buildList(fakeDoc(), out, { selected: null, hideDone: true, total: 2 });
+  const list = buildList(fakeDoc(), out, { selected: null, hideDone: true });
   assert.ok(list.textContent.includes('담당 없음(gone)'));
 });
 
@@ -368,4 +369,14 @@ test('todo timeline labels and the dispatcher route of todo items', () => {
   assert.equal(timelineLabel({ type: 'todo' }), '할일');
   assert.equal(timelineLabel({ type: 'instruction' }), '지시', 'old items still read');
   assert.equal(routeText({ source: TODO_SOURCE, ownerName: 'billing' }), 'dispatcher → billing');
+});
+
+test('종료 확인 (c) dialog: 「끝나지 않은 할일 N건도 완료됩니다.」 as the second line when N > 0', () => {
+  assert.equal(
+    closeConfirmText('정산 배치', 2),
+    "'정산 배치' 항목을 완료로 바꿀까요?\n끝나지 않은 할일 2건도 완료됩니다.\n담당 Manager에게 알립니다.",
+  );
+  const plain = "'정산 배치' 항목을 완료로 바꿀까요?\n담당 Manager에게 알립니다.";
+  assert.equal(closeConfirmText('정산 배치', 0), plain, 'no unfinished todo: the dialog as before');
+  assert.equal(closeConfirmText('정산 배치', null), plain, 'todo list unread: the dialog as before');
 });
