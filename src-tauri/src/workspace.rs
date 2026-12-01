@@ -5,6 +5,7 @@
 
 use crate::config::{check_relative, GroupSpec, Loaded, PaneSpec, Template};
 use crate::docs::{self, DOC_APPLET};
+use crate::memo::MEMO_APPLET;
 
 /// `PaneKind::Applet { kind }` of the work-status dashboard (③ D1a).
 pub const DASHBOARD_APPLET: &str = "dashboard";
@@ -106,6 +107,10 @@ impl PaneKind {
     /// A document tab's pane (`Applet { kind: "doc" }`).
     pub fn is_doc(&self) -> bool {
         matches!(self, PaneKind::Applet { kind } if kind == DOC_APPLET)
+    }
+    /// A pane whose file `doc_watch` may poll: a document tab or the memo applet (MEMO.md).
+    pub fn watches_file(&self) -> bool {
+        self.is_doc() || matches!(self, PaneKind::Applet { kind } if kind == MEMO_APPLET)
     }
 }
 

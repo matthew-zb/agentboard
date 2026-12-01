@@ -773,9 +773,9 @@ async fn doc_list_md(app: AppHandle, query: Option<String>) -> Result<Vec<String
     .map_err(|e| format!("문서 목록 작업이 중단되었습니다 — {e}"))?
 }
 
-/// Watch the document a document pane shows (replaces its previous one). The watcher thread
-/// polls mtimes every second and emits `doc-changed {paneId}`. Runs on a blocking thread
-/// (canonicalize can be slow on a network share — review #12).
+/// Watch the document a document pane shows, or the memo applet's MEMO.md (replaces the pane's
+/// previous one). The watcher thread polls mtimes every second and emits `doc-changed {paneId}`.
+/// Runs on a blocking thread (canonicalize can be slow on a network share — review #12).
 #[tauri::command]
 async fn doc_watch(app: AppHandle, pane_id: String, path: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -788,8 +788,9 @@ async fn doc_watch(app: AppHandle, pane_id: String, path: String) -> Result<(), 
 
 pub(crate) fn doc_watch_blocking(state: &AppState, pane_id: String, path: String) -> Result<(), String> {
     // ws taken and released; then loaded(read), released; then the watch map (leaf)
-    let is_doc = state.ws.lock().unwrap().pane_by_id(&pane_id).is_some_and(|p| p.kind.is_doc());
-    if !is_doc {
+    // a document pane or the memo applet (memo.js watches MEMO.md); terminals and other applets ✗
+    let watches = state.ws.lock().unwrap().pane_by_id(&pane_id).is_some_and(|p| p.kind.watches_file());
+    if !watches {
         return Err(format!("문서 창이 아닙니다: {pane_id}"));
     }
     // a document missing right now is still watched (inside the root), so it reloads once created
