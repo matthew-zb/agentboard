@@ -1,24 +1,35 @@
-//! 할일 목록 (spec 2026-11-30 todo design §4): `<workspaceRoot>/.agentboard/todo.json`, one file
-//! whose array order is the priority (positions count open todos only). Changed only by the
-//! dispatcher's MCP tools (`todo_ops`); the applet reads `todo_list` again on `todo-changed`.
+//! 할일 목록 (spec 2026-11-30 todo design §4; states per the 2026-12-01 할일 상태 contract):
+//! `<workspaceRoot>/.agentboard/todo.json`, one file whose array order is the priority
+//! (positions count open todos only). A todo is the user's list entry: added as 대기
+//! (`waiting`), and only the user's word (the dispatcher's MCP tools, `todo_ops`) starts,
+//! holds, resumes or ends it; the inbox's 완료 확인 may end an item's todos
+//! (`bridge::confirm_done`). The applet reads `todo_list` again on `todo-changed`.
 //! Locks: `inner` is a leaf except `inner -> emit_lock` (as the inbox): a change writes the file
 //! and bumps `version` under `inner`, takes `emit_lock`, releases `inner`, then notifies.
 //! A file that does not parse is moved to `todo.json.bak` at load (startup error, empty list); if
 //! that move fails, the store refuses every change this run (the original is never overwritten).
+//! A file of an older [`TODO_FORMAT`] is migrated at load (see [`TodoStore::load`]).
 
 use crate::inbox::{self, one_line};
 use chrono::{DateTime, FixedOffset, Local, SecondsFormat};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub const TODO_CHANGED: &str = "todo-changed";
 pub const TODO_FILE: &str = ".agentboard/todo.json";
+/// `todo.json`'s `"format"`: 2 = 대기 state, `added`, `started` null until the todo starts
+/// (2026-12-01). A file without it (the v1 of the installed app) is migrated at load.
+pub const TODO_FORMAT: u32 = 2;
+/// The v1 original kept by the migration (never overwritten).
+const V1_BAK: &str = "todo.json.v1.bak";
 
+/// 대기 → 진행 ⇄ 보류 → 완료 (대기·진행·보류 → 완료).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TodoState {
+    Waiting,
     Active,
     Held,
     Done,
@@ -33,7 +44,12 @@ pub struct Todo {
     pub owner: String,
     pub item: String,
     pub state: TodoState,
-    pub started: String,
+    /// 등록 시각 (RFC 3339).
+    #[serde(default)]
+    pub added: String,
+    /// The first `todo_start`; `None` while waiting (and for one done straight from waiting).
+    #[serde(default)]
+    pub started: Option<String>,
     #[serde(default)]
     pub held_ms: u64,
     #[serde(default)]
@@ -46,6 +62,12 @@ impl Todo {
     pub fn is_open(&self) -> bool {
         self.state != TodoState::Done
     }
+
+    /// 진행·보류: the owner Manager was told to do it, so it hears hold/resume/done/cancel
+    /// (a waiting todo was never sent).
+    pub fn is_underway(&self) -> bool {
+        matches!(self.state, TodoState::Active | TodoState::Held)
+    }
 }
 
 pub struct NewTodo {
@@ -57,6 +79,9 @@ pub struct NewTodo {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct TodoFile {
+    /// [`TODO_FORMAT`]; missing (0) = v1.
+    #[serde(default)]
+    format: u32,
     #[serde(default)]
     next: u64,
     #[serde(default)]
@@ -103,22 +128,71 @@ fn ms_since(from: &str, to: DateTime<Local>) -> u64 {
     parse(from).map_or(0, |f| (to.timestamp_millis() - f.timestamp_millis()).max(0) as u64)
 }
 
-/// 경과 = (ended or now) − started − heldMs − (held: now − heldSince) (spec §4).
+/// 경과 = (ended or now) − started − heldMs − (held: now − heldSince) (spec §4); 0 when the
+/// todo never started (경과 = 진행부터).
 pub fn elapsed_ms(t: &Todo, now: DateTime<Local>) -> u64 {
+    let Some(started) = t.started.as_deref() else { return 0 };
     let end = t.ended.as_deref().and_then(parse).map(|e| e.with_timezone(&Local)).unwrap_or(now);
     let held_now = match (t.state, t.held_since.as_deref()) {
         (TodoState::Held, Some(h)) => ms_since(h, now),
         _ => 0,
     };
-    ms_since(&t.started, end).saturating_sub(t.held_ms).saturating_sub(held_now)
+    ms_since(started, end).saturating_sub(t.held_ms).saturating_sub(held_now)
 }
 
-fn not_found(id: &str) -> String {
+pub fn not_found(id: &str) -> String {
     format!("할일을 찾을 수 없습니다: {id}")
 }
 
 fn finished(id: &str) -> String {
     format!("끝난 할일입니다: {id}")
+}
+
+/// `todo_start` refusals (contract §1): only a waiting todo starts.
+pub fn check_start(t: &Todo) -> Result<(), String> {
+    match t.state {
+        TodoState::Waiting => Ok(()),
+        TodoState::Active => Err(format!("이미 진행 중인 할일입니다: {}", t.id)),
+        TodoState::Held => Err(format!("보류 중인 할일입니다 — todo_resume으로 재개하세요: {}", t.id)),
+        TodoState::Done => Err(finished(&t.id)),
+    }
+}
+
+/// A v1 file (contract §4: every todo `active` from `todo_add`, `started` = the add time), in
+/// memory: `added` = the old `started`; active → waiting, not started, no held time; held and
+/// done keep their state and `started`.
+fn migrate_v1(f: &mut TodoFile) {
+    for t in &mut f.todos {
+        if t.added.is_empty() {
+            t.added = t.started.clone().unwrap_or_default();
+        }
+        if t.state == TodoState::Active {
+            t.state = TodoState::Waiting;
+            t.started = None;
+            t.held_ms = 0;
+            t.held_since = None;
+        }
+    }
+    f.format = TODO_FORMAT;
+}
+
+/// Migrate a file older than [`TODO_FORMAT`] (`original` = its text): copy it to
+/// [`V1_BAK`] (an existing one is kept), then write the new form. `Err((message, broken))`:
+/// the copy failed (broken — nothing changes this run, the original stays) or the write failed
+/// (not broken — the next change writes the file again). `f` is migrated either way.
+fn migrate(path: &Path, original: &str, f: &mut TodoFile) -> Result<(), (String, bool)> {
+    migrate_v1(f);
+    let bak = path.with_file_name(V1_BAK);
+    if !bak.exists() {
+        crate::memo::write_atomic(&bak, original).map_err(|e| {
+            (format!("이전 형식의 할일 목록을 {V1_BAK}로 복사하지 못해 이번 실행에서는 할일을 바꾸지 않습니다 — {e}"), true)
+        })?;
+    }
+    let json = serde_json::to_string_pretty(f).map_err(|e| (e.to_string(), false))?;
+    crate::memo::write_atomic(path, &json)
+        .map_err(|e| (format!("할일 목록을 새 형식으로 쓰지 못했습니다(다음 변경 때 다시 씁니다) — {e}"), false))?;
+    eprintln!("[agentboard] 할일 목록을 새 형식(format {TODO_FORMAT})으로 바꿨습니다 — 원본은 .agentboard/{V1_BAK}");
+    Ok(())
 }
 
 fn open_ids(f: &TodoFile) -> Vec<String> {
@@ -142,10 +216,14 @@ fn next_number(f: &TodoFile) -> u64 {
 }
 
 impl TodoStore {
+    /// Read `todo.json` (missing = empty). Corrupt (unparseable, a duplicate id) → moved to
+    /// `todo.json.bak`, empty list. Older than [`TODO_FORMAT`] → migrated (contract §4): the
+    /// original copied to `todo.json.v1.bak`, the new form written; a successful migration is
+    /// not a startup error.
     pub fn load(path: PathBuf, notify: Notifier) -> (TodoStore, Vec<String>) {
         let mut errors = Vec::new();
         let mut broken = None;
-        let mut file = TodoFile::default();
+        let mut file = TodoFile { format: TODO_FORMAT, ..TodoFile::default() };
         match std::fs::read_to_string(&path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
@@ -157,7 +235,17 @@ impl TodoStore {
                 .map_err(|e| e.to_string())
                 .and_then(|f| validate(&f).map(|_| f))
             {
-                Ok(f) => file = f,
+                Ok(mut f) => {
+                    if f.format < TODO_FORMAT {
+                        if let Err((m, stop)) = migrate(&path, &text, &mut f) {
+                            errors.push(m.clone());
+                            if stop {
+                                broken = Some(m);
+                            }
+                        }
+                    }
+                    file = f;
+                }
                 Err(e) => {
                     let bak = path.with_file_name("todo.json.bak");
                     match std::fs::rename(&path, &bak) {
@@ -194,7 +282,7 @@ impl TodoStore {
         self.inner.lock().unwrap().file.todos.iter().find(|t| t.id == id).cloned()
     }
 
-    /// 1-based priority among the open (active·held) todos; `None` for a done or unknown one.
+    /// 1-based priority among the open (waiting·active·held) todos; `None` for a done or unknown one.
     pub fn position(&self, id: &str) -> Option<usize> {
         open_ids(&self.inner.lock().unwrap().file).iter().position(|x| x == id).map(|i| i + 1)
     }
@@ -225,7 +313,8 @@ impl TodoStore {
         (self.notify)(v);
     }
 
-    /// (the todo, its position, the number of open todos).
+    /// A new todo, waiting (`added` = now, not started). (the todo, its position, the number of
+    /// open todos).
     pub fn add(&self, new: NewTodo, top: bool, now: DateTime<Local>) -> Result<(Todo, usize, usize), String> {
         self.mutate(|f| {
             let t = Todo {
@@ -234,8 +323,9 @@ impl TodoStore {
                 text: new.text,
                 owner: new.owner,
                 item: new.item,
-                state: TodoState::Active,
-                started: stamp(now),
+                state: TodoState::Waiting,
+                added: stamp(now),
+                started: None,
                 held_ms: 0,
                 held_since: None,
                 ended: None,
@@ -246,14 +336,39 @@ impl TodoStore {
             } else {
                 f.todos.push(t.clone())
             }
-            let open = open_ids(f);
-            let pos = open.iter().position(|x| *x == t.id).unwrap() + 1;
-            Ok(((t, pos, open.len()), true))
+            Ok((with_position(f, t), true))
+        })
+    }
+
+    /// 대기 → 진행 (`todo_start`): `started` = now; refused per [`check_start`]. (the todo, its
+    /// position, the number of open todos).
+    pub fn start(&self, id: &str, now: DateTime<Local>) -> Result<(Todo, usize, usize), String> {
+        self.mutate(|f| {
+            let t = f.todos.iter_mut().find(|t| t.id == id).ok_or_else(|| not_found(id))?;
+            check_start(t)?;
+            t.state = TodoState::Active;
+            t.started = Some(stamp(now));
+            let t = t.clone();
+            Ok((with_position(f, t), true))
+        })
+    }
+
+    /// 대기·진행·보류 → 완료 (`todo_done`): an open hold is settled, `ended` = now. Also the
+    /// state it had (only 진행·보류 is told to the owner).
+    pub fn done(&self, id: &str, now: DateTime<Local>) -> Result<(Todo, TodoState), String> {
+        self.mutate(|f| {
+            let t = f.todos.iter_mut().find(|t| t.id == id).ok_or_else(|| not_found(id))?;
+            let was = t.state;
+            if was == TodoState::Done {
+                return Err(finished(id));
+            }
+            end(t, now);
+            Ok(((t.clone(), was), true))
         })
     }
 
     /// Move an open todo to `position` among the open ones (beyond the end = last). The bool is
-    /// true when it newly became the first (the owner hears 「먼저」).
+    /// true when it newly became the first (`todo_ops` tells the owner 「먼저」 for an active one).
     pub fn move_to(&self, id: &str, position: usize) -> Result<(Todo, bool), String> {
         if position == 0 {
             return Err("position은 1 이상이어야 합니다".into());
@@ -280,6 +395,7 @@ impl TodoStore {
             let t = f.todos.iter_mut().find(|t| t.id == id).ok_or_else(|| not_found(id))?;
             match t.state {
                 TodoState::Done => Err(finished(id)),
+                TodoState::Waiting => Err(format!("대기 중인 할일입니다 — 보류는 진행 중인 할일만: {id}")),
                 TodoState::Held => Err(format!("이미 보류 중인 할일입니다: {id}")),
                 TodoState::Active => {
                     t.state = TodoState::Held;
@@ -295,7 +411,7 @@ impl TodoStore {
             let t = f.todos.iter_mut().find(|t| t.id == id).ok_or_else(|| not_found(id))?;
             match t.state {
                 TodoState::Done => Err(finished(id)),
-                TodoState::Active => Err(format!("보류 중인 할일이 아닙니다: {id}")),
+                TodoState::Waiting | TodoState::Active => Err(format!("보류 중인 할일이 아닙니다: {id}")),
                 TodoState::Held => {
                     settle(t, now);
                     t.state = TodoState::Active;
@@ -331,14 +447,14 @@ impl TodoStore {
         })
     }
 
-    /// `inbox_propose_close` succeeded on `item`: its active/held todos end now (spec §4).
+    /// The user confirmed `item` done in the inbox (`bridge::confirm_done`, policy
+    /// `todo_ops::CONFIRM_ENDS_TODOS` — its only caller): every open todo of the item, waiting
+    /// ones too, ends now. A Manager's close proposal changes no todo.
     pub fn finish_item(&self, item: &str, now: DateTime<Local>) -> Result<Vec<Todo>, String> {
         self.mutate(|f| {
             let mut ended = Vec::new();
             for t in f.todos.iter_mut().filter(|t| t.item == item && t.is_open()) {
-                settle(t, now);
-                t.state = TodoState::Done;
-                t.ended = Some(stamp(now));
+                end(t, now);
                 ended.push(t.clone());
             }
             let changed = !ended.is_empty();
@@ -366,6 +482,20 @@ fn settle(t: &mut Todo, now: DateTime<Local>) {
     }
 }
 
+/// → 완료 now (the hold settled; a waiting one stays without `started`).
+fn end(t: &mut Todo, now: DateTime<Local>) {
+    settle(t, now);
+    t.state = TodoState::Done;
+    t.ended = Some(stamp(now));
+}
+
+/// (`t`, its position among the open todos, their number) — `t` must be open and in `f`.
+fn with_position(f: &TodoFile, t: Todo) -> (Todo, usize, usize) {
+    let open = open_ids(f);
+    let pos = open.iter().position(|x| *x == t.id).map_or(0, |i| i + 1);
+    (t, pos, open.len())
+}
+
 // ───────────────────────── titles, instructions, messages (spec §5) ─────────────────────────
 
 /// One line, 1..=[`crate::mcp_tools::TITLE_MAX`] characters.
@@ -390,8 +520,9 @@ pub fn clean_todo_text(s: &str) -> Result<String, String> {
     }
 }
 
-/// `todo_add` → the owner Manager.
-pub fn add_message(t: &Todo, position: usize, total: usize) -> String {
+/// `todo_start` → the owner Manager (the old `todo_add` message, same form — the installed
+/// manager role reads 「[AgentBoard] 할일 — 항목 …」 as the user's instruction).
+pub fn start_message(t: &Todo, position: usize, total: usize) -> String {
     format!(
         "[AgentBoard] 할일 — 항목 {} ({}): {}\n지시: {}\n우선순위: {position}번째(전체 {total}건)\n진행 메모는 inbox_note, 끝나면 inbox_propose_close.",
         t.item,
@@ -407,7 +538,7 @@ pub fn first_message(t: &Todo) -> String {
 }
 
 /// An inbox item was deleted (`inbox_delete`) → its owner Manager, once; `cancelled` = the
-/// open todos that went with it.
+/// underway (진행·보류) todos that went with it — waiting ones were never sent.
 pub fn item_deleted_message(it: &crate::inbox::InboxItem, cancelled: &[Todo]) -> String {
     let mut m = format!(
         "[AgentBoard] 인박스 항목 삭제 — 항목 {} ({}): {}\n사용자가 이 항목을 삭제했다(보관). 이 항목 일은 멈춘다.",
@@ -427,14 +558,17 @@ pub enum Notice {
     Hold,
     Resume,
     Cancel,
+    Done,
 }
 
-/// `todo_hold` / `todo_resume` / `todo_remove`·`todo_clear` of an open todo → the owner Manager.
+/// `todo_hold` / `todo_resume` / `todo_done` / `todo_remove`·`todo_clear` of an underway
+/// (진행·보류) todo → the owner Manager.
 pub fn notice_message(n: Notice, t: &Todo) -> String {
     let w = match n {
         Notice::Hold => "보류",
         Notice::Resume => "재개",
         Notice::Cancel => "취소",
+        Notice::Done => "완료",
     };
     format!("[AgentBoard] 할일 {w} — 항목 {}: {}", t.item, one_line(&t.title))
 }
@@ -472,9 +606,12 @@ mod tests {
         let (c, pos, total) = s.add(new("c", "ops", "i2"), true, at(9, 2)).unwrap();
         assert_eq!((c.id.as_str(), pos, total), ("t3", 1, 3));
         assert_eq!(ids(&s), ["t3", "t1", "t2"]);
-        assert_eq!(c.started, stamp(at(9, 2)));
+        assert_eq!((c.state, c.added.clone(), c.started.clone()), (TodoState::Waiting, stamp(at(9, 2)), None), "added = 대기");
         assert!(last.load(Ordering::SeqCst) >= 3, "todo-changed per change");
         assert!(!d.path().join(".agentboard/todo.json.tmp").exists());
+        let disk: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(d.path().join(TODO_FILE)).unwrap()).unwrap();
+        assert_eq!((disk["format"].as_u64(), disk["todos"][0]["started"].is_null()), (Some(2), true), "{disk}");
         // reload: same order, the id counter goes on
         let (again, _) = store(d.path());
         assert_eq!(ids(&again), ["t3", "t1", "t2"]);
@@ -506,7 +643,9 @@ mod tests {
     fn held_time_is_settled_and_elapsed_matches_the_spec() {
         let d = tempfile::tempdir().unwrap();
         let (s, _) = store(d.path());
-        let t = s.add(new("a", "billing", "i1"), false, at(9, 0)).unwrap().0;
+        let t = s.add(new("a", "billing", "i1"), false, at(8, 0)).unwrap().0;
+        assert_eq!(elapsed_ms(&t, at(10, 0)), 0, "경과 = 진행부터: a waiting todo has none");
+        let t = s.start("t1", at(9, 0)).unwrap().0;
         assert_eq!(elapsed_ms(&t, at(10, 0)), 3_600_000);
         let held = s.hold("t1", at(10, 0)).unwrap();
         assert_eq!((held.state, held.held_since.clone()), (TodoState::Held, Some(stamp(at(10, 0)))));
@@ -528,6 +667,7 @@ mod tests {
         }
     }
 
+    /// 인박스 완료 확인 (CONFIRM_ENDS_TODOS): every open todo of the item ends, waiting ones too.
     #[test]
     fn finish_item_ends_only_that_items_open_todos() {
         let d = tempfile::tempdir().unwrap();
@@ -535,11 +675,139 @@ mod tests {
         s.add(new("a", "billing", "X"), false, at(9, 0)).unwrap();
         s.add(new("b", "billing", "X"), false, at(9, 0)).unwrap();
         s.add(new("c", "billing", "Y"), false, at(9, 0)).unwrap();
+        s.add(new("d", "billing", "X"), false, at(9, 0)).unwrap();
+        s.start("t1", at(9, 10)).unwrap();
+        s.start("t2", at(9, 10)).unwrap();
         s.hold("t2", at(9, 30)).unwrap();
         let ended: Vec<String> = s.finish_item("X", at(10, 0)).unwrap().into_iter().map(|t| t.id).collect();
-        assert_eq!(ended, ["t1", "t2"]);
-        assert_eq!(s.get("t3").unwrap().state, TodoState::Active);
+        assert_eq!(ended, ["t1", "t2", "t4"]);
+        let t4 = s.get("t4").unwrap();
+        assert_eq!((t4.state, t4.started.clone(), t4.ended.clone()), (TodoState::Done, None, Some(stamp(at(10, 0)))));
+        assert_eq!(elapsed_ms(&t4, at(11, 0)), 0);
+        assert_eq!(s.get("t3").unwrap().state, TodoState::Waiting);
         assert!(s.finish_item("X", at(11, 0)).unwrap().is_empty(), "again: nothing left to end");
+    }
+
+    /// Contract §1: 대기 → 진행 (todo_start) ⇄ 보류 → 완료 (todo_done), refusals change nothing.
+    #[test]
+    fn start_hold_done_transitions_and_refusals() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, last) = store(d.path());
+        for t in ["a", "b", "c"] {
+            s.add(new(t, "billing", "X"), false, at(8, 0)).unwrap();
+        }
+        // a waiting todo cannot be held or resumed
+        let v = last.load(Ordering::SeqCst);
+        assert_eq!(s.hold("t1", at(9, 0)).unwrap_err(), "대기 중인 할일입니다 — 보류는 진행 중인 할일만: t1");
+        assert_eq!(s.resume("t1", at(9, 0)).unwrap_err(), "보류 중인 할일이 아닙니다: t1");
+        assert_eq!(last.load(Ordering::SeqCst), v, "a refusal publishes nothing");
+        // start: position among the open todos
+        let (t, pos, total) = s.start("t2", at(9, 0)).unwrap();
+        assert_eq!((t.state, t.started.clone(), t.added.clone(), pos, total), (TodoState::Active, Some(stamp(at(9, 0))), stamp(at(8, 0)), 2, 3));
+        assert_eq!(s.start("t2", at(9, 1)).unwrap_err(), "이미 진행 중인 할일입니다: t2");
+        s.hold("t2", at(9, 30)).unwrap();
+        assert_eq!(s.start("t2", at(9, 31)).unwrap_err(), "보류 중인 할일입니다 — todo_resume으로 재개하세요: t2");
+        assert!(s.start("nope", at(9, 31)).unwrap_err().contains("찾을 수 없습니다"));
+        // done from held: the hold settles, elapsed fixed; the state it had comes back
+        let (t, was) = s.done("t2", at(10, 0)).unwrap();
+        assert_eq!((was, t.state, t.held_ms, t.held_since.clone(), t.ended.clone()), (TodoState::Held, TodoState::Done, 1_800_000, None, Some(stamp(at(10, 0)))));
+        assert_eq!(elapsed_ms(&t, at(12, 0)), 1_800_000);
+        // done straight from waiting: no start, elapsed 0
+        let (t, was) = s.done("t1", at(10, 0)).unwrap();
+        assert_eq!((was, t.state, t.started.clone()), (TodoState::Waiting, TodoState::Done, None));
+        // done from active
+        s.start("t3", at(10, 0)).unwrap();
+        assert_eq!(s.done("t3", at(11, 0)).unwrap().1, TodoState::Active);
+        // a done todo refuses everything
+        for e in [s.start("t1", at(12, 0)).unwrap_err(), s.done("t1", at(12, 0)).unwrap_err(), s.hold("t1", at(12, 0)).unwrap_err()] {
+            assert_eq!(e, "끝난 할일입니다: t1");
+        }
+        assert!(s.done("nope", at(12, 0)).unwrap_err().contains("찾을 수 없습니다"));
+        // on disk after a reload
+        let (again, _) = store(d.path());
+        assert_eq!(again.list().todos, s.list().todos);
+    }
+
+    /// The installed v1 shape (contract §4 sample): no `format`, no `added`, every todo had
+    /// `started`; some lack `heldSince`/`ended`.
+    const V1: &str = r#"{"next":4,"todos":[{"id":"t1","title":"a","text":"","owner":"RTCmod","item":"20261130-154114-9992","state":"done","started":"2026-11-30T15:42:18+09:00","heldMs":0,"ended":"2026-11-30T16:00:00+09:00"},{"id":"t2","title":"6. Keep-alive","text":"x","owner":"RTCmod","item":"20261130-154114-9992","state":"active","started":"2026-11-30T15:42:19+09:00","heldMs":600000},{"id":"t3","title":"c","text":"","owner":"RTCmod","item":"i2","state":"held","started":"2026-11-30T15:43:00+09:00","heldMs":0,"heldSince":"2026-11-30T16:10:00+09:00","ended":null}]}"#;
+
+    fn write_v1(dir: &Path) -> PathBuf {
+        let path = dir.join(TODO_FILE);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, V1).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_v1_file_is_migrated_once_and_its_original_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let path = write_v1(d.path());
+        let (s, errs) = TodoStore::load(path.clone(), Arc::new(|_| {}));
+        assert!(errs.is_empty(), "a migration is no error: {errs:?}");
+        let get = |id: &str| s.get(id).unwrap();
+        let t1 = get("t1");
+        assert_eq!((t1.state, t1.added.as_str(), t1.started.as_deref()), (TodoState::Done, "2026-11-30T15:42:18+09:00", Some("2026-11-30T15:42:18+09:00")));
+        let t2 = get("t2");
+        assert_eq!(
+            (t2.state, t2.added.as_str(), t2.started.clone(), t2.held_ms, t2.held_since.clone()),
+            (TodoState::Waiting, "2026-11-30T15:42:19+09:00", None, 0, None),
+            "active → 대기, the add time kept"
+        );
+        let t3 = get("t3");
+        assert_eq!((t3.state, t3.added.as_str(), t3.started.as_deref(), t3.held_since.as_deref()), (TodoState::Held, "2026-11-30T15:43:00+09:00", Some("2026-11-30T15:43:00+09:00"), Some("2026-11-30T16:10:00+09:00")));
+        let bak = d.path().join(".agentboard/todo.json.v1.bak");
+        assert_eq!(std::fs::read_to_string(&bak).unwrap(), V1, "the original, byte for byte");
+        let disk: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!((disk["format"].as_u64(), disk["next"].as_u64()), (Some(2), Some(4)));
+        assert_eq!((disk["todos"][1]["state"].as_str(), disk["todos"][1]["started"].is_null()), (Some("waiting"), true));
+        assert!(!d.path().join(".agentboard/todo.json.bak").exists());
+        // the next load: format 2, nothing migrated again (the start stays), the backup untouched
+        s.start("t2", at(9, 0)).unwrap();
+        let (again, errs) = TodoStore::load(path.clone(), Arc::new(|_| {}));
+        assert!(errs.is_empty(), "{errs:?}");
+        assert_eq!(again.get("t2").unwrap().state, TodoState::Active);
+        assert_eq!(std::fs::read_to_string(&bak).unwrap(), V1);
+        assert_eq!(again.add(new("d", "RTCmod", "i2"), false, at(9, 0)).unwrap().0.id, "t4");
+        // an older file again (e.g. the old app wrote it back): migrated, the first backup kept
+        std::fs::write(&path, r#"{"next":1,"todos":[]}"#).unwrap();
+        let (_, errs) = TodoStore::load(path.clone(), Arc::new(|_| {}));
+        assert!(errs.is_empty(), "{errs:?}");
+        assert_eq!(std::fs::read_to_string(&bak).unwrap(), V1, "an existing v1.bak is never overwritten");
+    }
+
+    #[test]
+    fn a_migration_that_cannot_copy_the_original_changes_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let path = write_v1(d.path());
+        // the copy goes through todo.json.v1.bak.tmp: a directory there makes it fail
+        std::fs::create_dir_all(d.path().join(".agentboard/todo.json.v1.bak.tmp")).unwrap();
+        let (s, errs) = TodoStore::load(path.clone(), Arc::new(|_| {}));
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert!(errs[0].contains("todo.json.v1.bak") && errs[0].contains("바꾸지 않습니다"), "{errs:?}");
+        assert_eq!(s.get("t2").unwrap().state, TodoState::Waiting, "the list shows the migrated form");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), V1, "the original stays");
+        assert!(s.start("t2", at(9, 0)).unwrap_err().contains("todo.json.v1.bak"), "broken: every change refused");
+        assert!(s.add(new("x", "RTCmod", "i2"), false, at(9, 0)).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), V1);
+    }
+
+    #[test]
+    fn a_migration_that_cannot_write_is_written_by_the_next_change() {
+        let d = tempfile::tempdir().unwrap();
+        let path = write_v1(d.path());
+        let tmp = d.path().join(".agentboard/todo.json.tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let (s, errs) = TodoStore::load(path.clone(), Arc::new(|_| {}));
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert!(errs[0].contains("새 형식으로 쓰지 못했습니다"), "{errs:?}");
+        assert_eq!(std::fs::read_to_string(d.path().join(".agentboard/todo.json.v1.bak")).unwrap(), V1);
+        assert_eq!(s.get("t2").unwrap().state, TodoState::Waiting);
+        std::fs::remove_dir(&tmp).unwrap();
+        s.start("t2", at(9, 0)).unwrap();
+        let disk: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!((disk["format"].as_u64(), disk["todos"][1]["state"].as_str()), (Some(2), Some("active")));
+        assert_eq!(disk["todos"][1]["added"], "2026-11-30T15:42:19+09:00");
     }
 
     /// An inbox item was deleted (2026-11-30): every todo on it leaves the list (done ones
@@ -590,6 +858,7 @@ mod tests {
         std::fs::write(&path, r#"{"next":3,"todos":[{"id":"t1","title":"a","text":"","owner":"o","item":"i","state":"active","started":"2026-11-30T09:00:00+09:00","heldMs":0},{"id":"t1","title":"b","text":"","owner":"o","item":"i","state":"active","started":"2026-11-30T09:00:00+09:00","heldMs":0}]}"#).unwrap();
         let (_, errs) = TodoStore::load(path, Arc::new(|_| {}));
         assert!(errs[0].contains("손상"), "{errs:?}");
+        assert!(!d.path().join(".agentboard/todo.json.v1.bak").exists(), "corrupt is judged before any migration");
     }
 
     fn sample() -> Todo {
@@ -600,7 +869,8 @@ mod tests {
             owner: "billing".into(),
             item: "20261130-091205-a1b2".into(),
             state: TodoState::Active,
-            started: String::new(),
+            added: String::new(),
+            started: None,
             held_ms: 0,
             held_since: None,
             ended: None,
@@ -611,12 +881,13 @@ mod tests {
     fn messages_have_the_exact_format() {
         let t = sample();
         assert_eq!(
-            add_message(&t, 2, 5),
+            start_message(&t, 2, 5),
             "[AgentBoard] 할일 — 항목 20261130-091205-a1b2 (billing): 정산 재실행\n지시: 오늘 안에\n결과 보고\n우선순위: 2번째(전체 5건)\n진행 메모는 inbox_note, 끝나면 inbox_propose_close."
         );
         let mut empty = sample();
         empty.text.clear();
-        assert!(add_message(&empty, 1, 1).contains("\n지시: (없음 — 제목대로)\n"));
+        assert!(start_message(&empty, 1, 1).contains("\n지시: (없음 — 제목대로)\n"));
+        assert_eq!(notice_message(Notice::Done, &t), "[AgentBoard] 할일 완료 — 항목 20261130-091205-a1b2: 정산 재실행");
         assert_eq!(first_message(&t), "[AgentBoard] 할일 먼저 — 항목 20261130-091205-a1b2: 정산 재실행 — 다른 일보다 먼저 하라.");
         assert_eq!(notice_message(Notice::Hold, &t), "[AgentBoard] 할일 보류 — 항목 20261130-091205-a1b2: 정산 재실행");
         assert_eq!(notice_message(Notice::Resume, &t), "[AgentBoard] 할일 재개 — 항목 20261130-091205-a1b2: 정산 재실행");
@@ -642,10 +913,19 @@ mod tests {
         s.add(new("a", "billing", "X"), false, at(9, 0)).unwrap();
         let v = serde_json::to_value(s.list()).unwrap();
         let t = &v["todos"][0];
-        assert_eq!(t["state"], "active");
-        for k in ["id", "title", "text", "owner", "item", "started", "heldMs", "heldSince", "ended"] {
+        assert_eq!(t["state"], "waiting");
+        for k in ["id", "title", "text", "owner", "item", "added", "started", "heldMs", "heldSince", "ended"] {
             assert!(t.get(k).is_some(), "{k}: {t}");
         }
+        assert!(t["started"].is_null() && t["heldSince"].is_null() && t["ended"].is_null(), "{t}");
+        assert!(t["added"].is_string());
         assert!(v["version"].is_u64());
+        assert!(v.get("format").is_none(), "the wire stays {{version, todos}}");
+        s.start("t1", at(9, 5)).unwrap();
+        assert_eq!(serde_json::to_value(s.list()).unwrap()["todos"][0]["state"], "active");
+        s.hold("t1", at(9, 6)).unwrap();
+        assert_eq!(serde_json::to_value(s.list()).unwrap()["todos"][0]["state"], "held");
+        s.done("t1", at(9, 7)).unwrap();
+        assert_eq!(serde_json::to_value(s.list()).unwrap()["todos"][0]["state"], "done");
     }
 }

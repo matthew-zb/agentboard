@@ -212,8 +212,8 @@ fn tools_list_is_filtered_by_role() {
     );
     assert_eq!(tool_names(&fx, &d), [
             "close_manager_tab", "config_reload", "create_manager_tab", "env_set_source", "env_skip", "env_status", "focus_set",
-            "focus_status", "handoff_done", "inbox_delete", "inbox_list", "need_user", "todo_add", "todo_clear", "todo_hold", "todo_list",
-            "todo_move", "todo_remove", "todo_resume"
+            "focus_status", "handoff_done", "inbox_delete", "inbox_list", "need_user", "todo_add", "todo_clear", "todo_done", "todo_hold",
+            "todo_list", "todo_move", "todo_remove", "todo_resume", "todo_start"
         ]);
     assert_eq!(tool_names(&fx, &l), ["dismiss", "dismiss_team", "env_status", "hire_member", "inbox_list", "list_team", "need_user"]);
     assert_eq!(tool_names(&fx, &mb), ["env_status", "inbox_list", "need_user"]);
@@ -461,7 +461,7 @@ fn inbox_tools_over_mcp() {
     assert_eq!(list(&m, json!({"state":"close_proposed"})).len(), 1);
     // no tool reaches done; the user does (Tauri command path)
     assert_eq!(fx.state.inbox.get(&id).unwrap().state, app_lib::inbox::ItemState::CloseProposed);
-    fx.state.inbox.todo(&id, "하나 더", "").unwrap();
+    fx.state.inbox.todo_started(&id, "하나 더").unwrap();
     assert_eq!(list(&m, json!({"state":"in_progress"})).len(), 1);
 
     // issue_create: folder in the caller tab's workspace, linked; a retry returns the same issue
