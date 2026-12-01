@@ -4,7 +4,7 @@
 // textContent / DOM building — never innerHTML (items are written by agents).
 // No top-level DOM access: the builders take a `doc` and are unit-tested in Node with a fake one.
 import * as api from './api.js';
-import { inboxFocusView, FOCUS_HELD_LINE } from './focus-logic.js';
+import { inboxFocusView, FOCUS_HELD_LINE, FOCUS_RELEASE_HINT, FOCUS_HIDDEN_NOTE } from './focus-logic.js';
 import {
   stateLabel,
   keyAction,
@@ -38,22 +38,25 @@ function el(doc, tag, cls, text) {
 /**
  * The list column. `items` are already filtered and sorted (visibleItems). Rows carry
  * `data-id`; classes `unread` (bold), `close-proposed` (highlight), `done`, `sel`.
+ * The head says why items are missing, each reason with its own count (2026-12-01, expense
+ * 항목 — 「(숨김 N)」 next to 「h: 완료 보기」 used to count the 집중근무 items too, which `h`
+ * never shows): `focusHidden` open items hidden by 집중근무 → a note in the head, no row;
+ * `held` items of 전달 멈춤 → their one line; `doneHidden` done items hidden by `h`
+ * (all three from inboxFocusView).
  */
-export function buildList(doc, items, { selected = null, hideDone = true, total = 0, held = 0, released = [] } = {}) {
+export function buildList(doc, items, { selected = null, hideDone = true, held = 0, focusHidden = 0, doneHidden = 0, released = [] } = {}) {
   const root = el(doc, 'div', 'inbox-list');
   const head = el(doc, 'div', 'inbox-head');
   const shownCount = items.length + released.length;
-  const hidden = total - shownCount;
-  head.append(
-    el(doc, 'span', 'inbox-count', `인박스 ${shownCount}건`),
-    el(doc, 'span', 'inbox-hint', hideDone ? `h: 완료 보기${hidden > 0 && !held ? ` (숨김 ${hidden})` : ''}` : 'h: 완료 숨기기'),
-  );
+  head.appendChild(el(doc, 'span', 'inbox-count', `인박스 ${shownCount}건`));
+  if (focusHidden > 0) head.appendChild(el(doc, 'span', 'inbox-focus', FOCUS_HIDDEN_NOTE(focusHidden)));
+  head.appendChild(el(doc, 'span', 'inbox-hint', hideDone ? `h: 완료 보기${doneHidden > 0 ? ` (완료 ${doneHidden}건)` : ''}` : 'h: 완료 숨기기'));
   root.appendChild(head);
   const rows = el(doc, 'div', 'inbox-rows');
   // 전달 멈춤: the items of the mode are one line; after a release they come first as a group
-  if (held > 0) rows.appendChild(el(doc, 'div', 'inbox-held', FOCUS_HELD_LINE(held)));
+  if (held > 0) rows.appendChild(el(doc, 'div', 'inbox-held', `${FOCUS_HELD_LINE(held)} ${FOCUS_RELEASE_HINT}`));
   if (released.length) rows.appendChild(el(doc, 'div', 'inbox-group', `집중근무 중 들어온 항목 ${released.length}건`));
-  if (!shownCount && !held) rows.appendChild(el(doc, 'div', 'inbox-empty', '처리할 항목이 없습니다'));
+  if (!shownCount && !held) rows.appendChild(el(doc, 'div', 'inbox-empty', focusHidden ? '보이는 항목이 없습니다' : '처리할 항목이 없습니다'));
   for (const it of [...released, ...items]) {
     const row = el(doc, 'div', 'inbox-row');
     row.dataset.id = it.id;
@@ -349,7 +352,14 @@ export function mountInbox() {
       const oldRows = root.querySelector('.inbox-rows');
       const rowsScroll = oldRows ? oldRows.scrollTop : 0;
       const fv = focusView();
-      const l = buildList(document, fv.rest, { selected: st.sel, hideDone: st.hideDone, total: store.items.length, held: fv.held, released: fv.released });
+      const l = buildList(document, fv.rest, {
+        selected: st.sel,
+        hideDone: st.hideDone,
+        held: fv.held,
+        focusHidden: fv.hidden,
+        doneHidden: fv.doneHidden,
+        released: fv.released,
+      });
       const showFiles = st.view === 'detail' && item && item.issue && fl.id === item.id;
       if (!showFiles) fl.mode = false;
       const d = buildDetail(document, item, {

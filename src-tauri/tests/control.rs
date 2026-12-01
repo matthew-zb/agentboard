@@ -212,8 +212,8 @@ fn tools_list_is_filtered_by_role() {
     );
     assert_eq!(tool_names(&fx, &d), [
             "close_manager_tab", "config_reload", "create_manager_tab", "env_set_source", "env_skip", "env_status", "focus_set",
-            "focus_status", "handoff_done", "inbox_delete", "inbox_list", "need_user", "todo_add", "todo_clear", "todo_done", "todo_hold",
-            "todo_list", "todo_move", "todo_remove", "todo_resume", "todo_start"
+            "focus_status", "handoff_done", "inbox_confirm_done", "inbox_delete", "inbox_list", "need_user", "todo_add", "todo_clear",
+            "todo_done", "todo_hold", "todo_list", "todo_move", "todo_remove", "todo_resume", "todo_start"
         ]);
     assert_eq!(tool_names(&fx, &l), ["dismiss", "dismiss_team", "env_status", "hire_member", "inbox_list", "list_team", "need_user"]);
     assert_eq!(tool_names(&fx, &mb), ["env_status", "inbox_list", "need_user"]);

@@ -55,6 +55,7 @@ pub const PERMISSIONS: &[(&str, &[Role])] = &[
     ("todo_clear", &[D]),
     ("todo_list", &[D]),
     ("inbox_delete", &[D]),
+    ("inbox_confirm_done", &[D]),
 ];
 
 /// Whether `role` may call `tool` (per [`PERMISSIONS`]; unknown tools: no).
@@ -364,6 +365,16 @@ fn implemented() -> Vec<ToolDef> {
                 "additionalProperties": false
             }),
         },
+        ToolDef {
+            name: "inbox_confirm_done",
+            description: "사용자가 그 항목의 종료를 확인했다고 이 창에서 말할 때만 씁니다(앱 인박스의 「종료 확인 (c)」와 같은 일). 종료 제안된 항목만 완료로 바뀌고, 그 밖의 상태는 거부합니다. 집중근무 중 들어온 항목은 사용자 인박스에 보이지 않으니 이 도구로 받습니다. 바뀐 뒤 앱이 이 창에 「[AgentBoard] 인박스 종료 확인 …」 알림을 보내니 평소처럼 담당 Manager에게 전달합니다. 반환: {item, state, warning?}.",
+            input_schema: json!({
+                "type": "object",
+                "properties": { "item": { "type": "string", "description": "인박스 항목 id" } },
+                "required": ["item"],
+                "additionalProperties": false
+            }),
+        },
     ]
 }
 
@@ -491,6 +502,15 @@ pub fn call(state: &AppState, caller: &Caller, name: &str, args: Value) -> Resul
         "todo_clear" => crate::todo_ops::clear(state),
         "todo_list" => serde_json::to_value(state.todos.list()).map_err(|e| e.to_string()),
         "inbox_delete" => crate::todo_ops::delete_item(state, &req_str(&args, "item")?, &caller.session_name),
+        "inbox_confirm_done" => {
+            let id = req_str(&args, "item")?;
+            let warning = crate::bridge::confirm_done(state, &id)?;
+            let mut r = json!({"item": id, "state": "done"});
+            if let Some(w) = warning {
+                r["warning"] = json!(w);
+            }
+            Ok(r)
+        }
         _ => Err(format!("알 수 없는 도구입니다: {name}")),
     }
 }
@@ -1147,7 +1167,8 @@ mod tests {
             [
                 "inbox_list", "handoff_done", "create_manager_tab", "close_manager_tab", "need_user", "env_status", "env_skip",
                 "env_set_source", "config_reload", "focus_status", "focus_set", "todo_add", "todo_start", "todo_done",
-                "todo_move", "todo_hold", "todo_resume", "todo_remove", "todo_clear", "todo_list", "inbox_delete"
+                "todo_move", "todo_hold", "todo_resume", "todo_remove", "todo_clear", "todo_list", "inbox_delete",
+                "inbox_confirm_done"
             ]
         );
         assert_eq!(names(Role::Lead), ["inbox_list", "hire_member", "dismiss", "dismiss_team", "list_team", "need_user", "env_status"]);
@@ -2540,6 +2561,41 @@ mod tests {
         assert!(todo_ids(&f).is_empty(), "its todo left too");
         assert!(f.call("dispatcher", "inbox_delete", json!({"item": o})).unwrap_err().contains(&o));
         assert!(f.call("billing", "inbox_delete", json!({"item": b})).unwrap_err().contains("inbox_delete"));
+    }
+
+    /// 종료 확인을 사용자 말로 (2026-12-01, expense 항목): dispatcher-only `inbox_confirm_done`
+    /// does what the inbox's 「종료 확인 (c)」 does — `close_proposed` → `done` (recorded as the
+    /// user's), the usual 「인박스 종료 확인」 notice to the dispatcher for the owner — and
+    /// refuses every other state, like the app.
+    #[test]
+    fn inbox_confirm_done_is_the_users_close_confirmation_through_the_dispatcher() {
+        assert!(allowed("inbox_confirm_done", Role::Dispatcher));
+        for r in [Role::Manager, Role::Handover, Role::Lead, Role::Member] {
+            assert!(!allowed("inbox_confirm_done", r), "{}", r.as_str());
+        }
+        let f = fx(TWO_MANAGERS);
+        let b = post(&f, "billing", "B 항목");
+        // not proposed yet: refused, nothing recorded or sent
+        let e = f.call("dispatcher", "inbox_confirm_done", json!({"item": b})).unwrap_err();
+        assert!(e.contains("종료 제안"), "{e}");
+        assert_eq!(f.state.inbox.get(&b).unwrap().state, ItemState::New);
+        assert!(queued(&f, "dispatcher").is_empty());
+        f.call("billing", "inbox_propose_close", json!({"item": b, "final_opinion": "끝"})).unwrap();
+        let r = f.call("dispatcher", "inbox_confirm_done", json!({"item": b})).unwrap();
+        assert_eq!(r, json!({"item": b, "state": "done"}));
+        let it = f.state.inbox.get(&b).unwrap();
+        assert_eq!(it.state, ItemState::Done);
+        assert!(it.read);
+        let last = it.timeline.last().unwrap();
+        assert_eq!((last.who.as_str(), &last.kind), (crate::inbox::WHO_USER, &TimelineKind::Done));
+        let q = queued(&f, "dispatcher");
+        assert_eq!(q.len(), 1, "the app's own close notice, as after 「종료 확인 (c)」");
+        assert!(q[0].contains("인박스 종료 확인") && q[0].contains(&b) && q[0].contains("@billing"), "{}", q[0]);
+        // done already, unknown id, wrong role, missing argument
+        assert!(f.call("dispatcher", "inbox_confirm_done", json!({"item": b})).unwrap_err().contains("종료 제안"));
+        assert!(f.call("dispatcher", "inbox_confirm_done", json!({"item": "20990101-000000-0000"})).is_err());
+        assert!(f.call("billing", "inbox_confirm_done", json!({"item": b})).unwrap_err().contains("inbox_confirm_done"));
+        assert!(f.call("dispatcher", "inbox_confirm_done", json!({})).unwrap_err().contains("item"));
     }
 
     #[test]
