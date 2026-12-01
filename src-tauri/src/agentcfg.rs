@@ -500,7 +500,7 @@ mod tests {
         // = todo_done), the Manager follows the app's 할일 messages, tidies up on 「완료」 and
         // never ends a todo itself
         has(Role::Dispatcher, &["사용자가 말할 때만", "할일 추가 요청", "todo_add", "대기", "「N번 처리 시작」·「N번 진행」", "todo_start", "todo_done", "다시 보내지 않고"]);
-        has(Role::Dispatcher, &["진행은 하나만", "앱이 거부하니 그 안내를 사용자에게", "「완료」·「종료」"]);
+        has(Role::Dispatcher, &["진행은 하나만", "앱이 거부하니 그 안내를 사용자에게", "「N번 완료」·「N번 종료」면 todo_done"]);
         has(Role::Manager, &["[AgentBoard] 할일", "inbox_note", "inbox_propose_close", "먼저·보류·재개·취소 알림", "할일 완료는 사용자가 정한다", "「할일 등록」"]);
         has(Role::Manager, &["완료 알림이 오면 마무리 정리하고 항목 전체가 끝났으면 inbox_propose_close"]);
         assert!(!default_role_prompt(Role::Dispatcher).contains("인박스 지시"));
