@@ -868,3 +868,8 @@ Tailscale 확인(10~11 — **형님 승인 뒤** agentboard-tf가 진행):
 
 10. **Serve·WebSocket**: `tailscale serve --bg 47615` → 폰 크롬 `https://<PC>.<tailnet>.ts.net` → **WebSocket 연결·5분 유지·끊김 빈도를 먼저 확인**(스펙 §15 R1) → `allowedLogins`에 없는 계정은 거부되는지 → 메뉴 「홈 화면에 추가」로 앱처럼 열리는지.
 11. **폰 로그인 QR**: 「원격 접속 정보」 「보기」 → QR → 폰 카메라로 찍기 → 바로 로그인되고 주소창에 `#t=`가 남지 않는지. `remote.json`의 `tsHost`를 비우고 원격을 껐다 켜면 QR 대신 안내 문구가 나오는지.
+
+슬랙 알림 확인(12~13 — `remote.json` `slack`, 기본 꺼짐):
+
+12. **꺼짐·설정 오류** (holla를 실행하지 않음): `slack` 블록이 없거나 `"enabled": false`면 원격을 켜도 슬랙 토스트가 없는지(기존과 같음). `"enabled": true`에 `holla`를 `.cmd` 경로로 → 원격은 켜지고 `슬랙 알림 설정 오류: holla …` 토스트(오류 색)가 나오는지. `slack` 안 키 이름 오타(`"enable"`)는 켜기 오류(`remote.json:줄:칸`)인지.
+13. **실제 발송** — **형님 승인 뒤** agentboard-tf가 진행(내 DM 채널, 시험 뒤 메시지 삭제 + 「원격 접속 토큰 새로 만들기」): 바른 `slack` 설정 → 원격 켜기 → 켜짐 토스트가 바로 나오고, 잠시 뒤 `슬랙으로 로그인 QR 을 보냈습니다`(info) → 슬랙 DM에 QR 그림과 댓글 `AgentBoard 원격 접속 켜짐 — https://<tsHost> · HH:MM` → 댓글·파일 이름(`agentboard-remote-qr-….png`)에 토큰·`#t=`·폴더 경로(사용자 이름)가 없는지 → 폰으로 QR을 읽으면 바로 로그인되는지 → `%TEMP%`에 `agentboard-remote-qr-*.png`가 남지 않는지 → 이미 켜진 상태에서 다시 켜기를 해도 또 오지 않고, 껐다 켜면 다시 오는지. 실패 시험: `channel`을 없는 id로 → `슬랙 알림 실패: holla 종료 코드 1 — ✗ …`(토큰·경로 없음)이 나오고 원격은 켜진 채인지.

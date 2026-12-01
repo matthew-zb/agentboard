@@ -4,6 +4,7 @@
 
 ### Features
 - 원격 접속(Tailscale Serve): 다른 기기 브라우저에서 같은 화면으로 일한다(미러, 터미널 크기는 이 PC 기준). 팔레트 「원격 접속 켜기/끄기·정보·토큰 새로 만들기」, 기본·재시작 때 꺼짐, 127.0.0.1 전용 별도 서버, 허용 Tailscale 계정 + 앱 토큰 이중 인증, 상태 표시줄 표시, 업로드(25MB), PWA 「홈 화면에 추가」, 폰 로그인 QR(QR: qrcode-generator 2.0.4, MIT).
+- 원격 켜짐 슬랙 알림(선택, 기본 꺼짐 — `remote.json` `"slack": {"enabled", "holla", "workspace", "channel"}`): 이 PC에서 원격을 켤 때 `tsHost`가 있으면 로그인 QR 그림을 `holla slack files upload`로 내 DM에 올린다(댓글 = 켜짐·주소·시각, 토큰은 그림 안에만). 켜기를 기다리지 않고 뒤에서 30초 제한으로 실행하며, 결과는 이 PC 토스트로만 보이고 실패해도 원격은 켜진 채다. holla는 `.exe` 절대경로만 받는다. QR PNG: qrcode 0.15(MIT OR Apache-2.0), png 0.18(MIT OR Apache-2.0); 시험용 디코더 rqrr 0.11((MIT OR Apache-2.0) AND ISC, 개발 의존성).
 - 할일 목록(dispatcher 오른쪽 열 인박스 45 / 할일 30 / 메모 25): dispatcher MCP todo_add·todo_move·todo_hold·todo_resume·todo_remove·todo_clear·todo_list로만 바뀌고, 추가하면 담당 Manager에게 바로 전달된다. 카드에 시작·경과(매 분)·최근 진행 메모, 끝 = 담당 Manager의 종료 제안. 인박스 「지시 (i)」는 「할일로 (i)」(dispatcher에게 할일 추가 요청)로 바뀌었다.
 - 인박스 항목 삭제(인박스 창 `d`, dispatcher MCP `inbox_delete` — 사용자가 말할 때만): `.agentboard/inbox/archive/`로 보관(복구 가능), 연결된 할일도 빼고 끝나지 않은 항목이면 담당 Manager에게 알린다.
 - 설정 다시 읽기(팔레트, dispatcher MCP `config_reload`): 앱을 재시작하지 않고 config.json·템플릿·프로필·키 설정을 다시 읽고, config에만 있는 역할 탭(handover 포함)을 띄운다. 다른 창은 재시작하지 않고, 오류가 있으면 아무것도 바꾸지 않는다.
