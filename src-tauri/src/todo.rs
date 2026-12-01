@@ -633,8 +633,7 @@ pub fn notice_message(n: Notice, t: &Todo) -> String {
     };
     let head = format!("[AgentBoard] 할일 {w} — 항목 {}: {}", t.item, one_line(&t.title));
     match n {
-        Notice::Done => format!("{head}
-사용자가 이 할일을 완료로 처리했다. 마무리 정리하고, 항목 전체가 끝났으면 inbox_propose_close."),
+        Notice::Done => format!("{head}\n사용자가 이 할일을 완료로 처리했다. 마무리 정리하고, 항목 전체가 끝났으면 inbox_propose_close."),
         _ => head,
     }
 }
@@ -1008,8 +1007,7 @@ mod tests {
         assert!(start_message(&empty, 1, 1).contains("\n지시: (없음 — 제목대로)\n"));
         assert_eq!(
             notice_message(Notice::Done, &t),
-            "[AgentBoard] 할일 완료 — 항목 20261130-091205-a1b2: 정산 재실행
-사용자가 이 할일을 완료로 처리했다. 마무리 정리하고, 항목 전체가 끝났으면 inbox_propose_close.",
+            "[AgentBoard] 할일 완료 — 항목 20261130-091205-a1b2: 정산 재실행\n사용자가 이 할일을 완료로 처리했다. 마무리 정리하고, 항목 전체가 끝났으면 inbox_propose_close.",
             "완료 = 종료 (Q2): two lines, the owner tidies up"
         );
         assert_eq!(first_message(&t), "[AgentBoard] 할일 먼저 — 항목 20261130-091205-a1b2: 정산 재실행 — 다른 일보다 먼저 하라.");

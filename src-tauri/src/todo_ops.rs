@@ -28,8 +28,7 @@ use serde_json::{json, Value};
 fn with_warning(mut v: Value, w: impl IntoIterator<Item = String>) -> Value {
     let w: Vec<String> = w.into_iter().collect();
     if !w.is_empty() {
-        v["warning"] = json!(w.join("
-"));
+        v["warning"] = json!(w.join("\n"));
     }
     v
 }

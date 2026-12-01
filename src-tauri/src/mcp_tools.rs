@@ -2420,8 +2420,7 @@ mod tests {
         let n = queued(&f, "billing").len();
         let r = f.call("dispatcher", "todo_done", json!({"todo": "t1"})).unwrap();
         assert_eq!(r, json!({"todo": "t1", "state": "done"}));
-        let done = |title: &str| format!("[AgentBoard] 할일 완료 — 항목 {x}: {title}
-사용자가 이 할일을 완료로 처리했다. 마무리 정리하고, 항목 전체가 끝났으면 inbox_propose_close.");
+        let done = |title: &str| format!("[AgentBoard] 할일 완료 — 항목 {x}: {title}\n사용자가 이 할일을 완료로 처리했다. 마무리 정리하고, 항목 전체가 끝났으면 inbox_propose_close.");
         assert_eq!(queued(&f, "billing")[n..], [done("a")], "waiting: 1 notice");
         f.call("dispatcher", "todo_done", json!({"todo": "t2"})).unwrap();
         assert_eq!(queued(&f, "billing")[n + 1..], [done("b")], "active: 1 notice");
