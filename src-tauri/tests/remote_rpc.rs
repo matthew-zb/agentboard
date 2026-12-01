@@ -3,7 +3,7 @@
 use app_lib::config::{ensure_dotdir, load_all};
 use app_lib::pty::{PtyManager, PtySink};
 use app_lib::remote::rpc::dispatch;
-use app_lib::workspace::Workspace;
+use app_lib::workspace::{PaneKind, Workspace};
 use app_lib::{AppState, Snapshot, Ui};
 use serde_json::{json, Value};
 use std::sync::{mpsc, Arc};
@@ -20,12 +20,17 @@ impl Ui for NullUi {
 }
 
 fn state() -> (Arc<AppState>, (tempfile::TempDir, tempfile::TempDir)) {
+    state_with(r#"{"tabs":[{"name":"billing","role":"manager","dir":"billing"}]}"#)
+}
+
+/// `config` = `.agentboard/config.json`.
+fn state_with(config: &str) -> (Arc<AppState>, (tempfile::TempDir, tempfile::TempDir)) {
     let root = tempfile::tempdir().unwrap();
     let appdata = tempfile::tempdir().unwrap();
     let s = json!({ "workspaceRoot": root.path().to_string_lossy() });
     std::fs::write(appdata.path().join("settings.json"), s.to_string()).unwrap();
     ensure_dotdir(root.path()).unwrap();
-    std::fs::write(root.path().join(".agentboard/config.json"), r#"{"tabs":[{"name":"billing","role":"manager","dir":"billing"}]}"#).unwrap();
+    std::fs::write(root.path().join(".agentboard/config.json"), config).unwrap();
     let loaded = load_all(appdata.path());
     assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
     let ws = Workspace::from_config(&loaded);
@@ -81,4 +86,46 @@ fn denied_unknown_and_bad_args() {
     assert_eq!(dispatch(&st, "focus_set", &json!({})).unwrap_err(), json!("인자가 잘못되었습니다: mode"));
     // terminal commands travel as frames, not JSON dispatch
     assert!(dispatch(&st, "pty_write", &json!({"pane": "p1", "data": "x"})).is_err());
+}
+
+/// doc_watch (this rpc and the Tauri command share `doc_watch_blocking`): the memo applet is
+/// watched like a document pane, and an outside edit of MEMO.md is reported for the memo pane by
+/// the watcher's poll (the watcher thread turns that into `doc-changed {paneId}`, memo.js
+/// re-reads). Terminals and the other applets (inbox · todo · dashboard) are refused as before.
+#[test]
+fn doc_watch_takes_the_memo_applet_and_refuses_other_panes() {
+    // the dispatcher tab as installed: dispatcher | inbox · todo · memo applets
+    let (st, k) = state_with(r#"{"dispatcher": {"agent": "claude", "template": "dispatcher-inbox"}}"#);
+    let root = k.0.path();
+    std::fs::write(root.join("MEMO.md"), "# m\n## 메모\n- a\n").unwrap();
+    std::fs::write(root.join("a.md"), "# a\n").unwrap();
+    for cmd in [json!({"type": "openDoc", "path": "a.md"}), json!({"type": "openDashboard"})] {
+        dispatch(&st, "ws_command", &json!({ "cmd": cmd })).unwrap();
+    }
+    let panes: Vec<(String, PaneKind)> = st.ws.lock().unwrap().panes.values().map(|p| (p.id.clone(), p.kind.clone())).collect();
+    let applet = |kind: &str| panes.iter().find(|(_, k)| *k == PaneKind::Applet { kind: kind.into() }).map(|(id, _)| id.clone());
+    let (memo, doc) = (applet("memo").expect("dispatcher memo pane"), applet("doc").expect("doc pane"));
+    for kind in ["inbox", "todo", "dashboard"] {
+        assert!(applet(kind).is_some(), "{kind} pane present");
+    }
+    assert!(panes.iter().any(|(_, k)| *k == PaneKind::Terminal));
+
+    // the memo pane and a document pane are watched
+    assert_eq!(dispatch(&st, "doc_watch", &json!({"paneId": memo, "path": "MEMO.md"})).unwrap(), Value::Null);
+    assert_eq!(dispatch(&st, "doc_watch", &json!({"paneId": doc, "path": "a.md"})).unwrap(), Value::Null);
+    assert!(st.docs.contains(&memo) && st.docs.contains(&doc));
+    // an outside edit of MEMO.md: the next poll reports the memo pane, once
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
+    std::fs::File::options().write(true).open(root.join("MEMO.md")).unwrap().set_modified(later).unwrap();
+    assert_eq!(st.docs.poll(app_lib::docs::mtime_of), vec![memo.clone()]);
+    assert!(st.docs.poll(app_lib::docs::mtime_of).is_empty());
+
+    // every other pane is refused with the same message as before and stays unwatched
+    for (id, kind) in panes.iter().filter(|(id, _)| *id != memo && *id != doc) {
+        let e = dispatch(&st, "doc_watch", &json!({"paneId": id, "path": "MEMO.md"})).unwrap_err();
+        assert_eq!(e, json!(format!("문서 창이 아닙니다: {id}")), "{kind:?}");
+        assert!(!st.docs.contains(id), "{kind:?}");
+    }
+    let e = dispatch(&st, "doc_watch", &json!({"paneId": "p999", "path": "MEMO.md"})).unwrap_err();
+    assert_eq!(e, json!("문서 창이 아닙니다: p999"));
 }

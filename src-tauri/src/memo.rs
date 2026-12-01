@@ -9,6 +9,8 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Mutex;
 
+/// `PaneKind::Applet { kind }` of the memo pane (`doc_watch` accepts it like a document pane).
+pub const MEMO_APPLET: &str = "memo";
 /// The memo file, relative to workspaceRoot (the frontend passes it to `doc_watch`).
 pub const MEMO_FILE: &str = "MEMO.md";
 /// The one backup, relative to workspaceRoot.
