@@ -254,7 +254,7 @@ test('render is text only: item data never becomes markup', () => {
     timeline: [{ at: '2026-10-25T10:00:00+09:00', who: evil, kind: { type: 'close_proposed', opinion: evil }, text: evil }],
   });
   const doc = fakeDoc();
-  const list = buildList(doc, [it], { selected: it.id, hideDone: true, total: 1 });
+  const list = buildList(doc, [it], { selected: it.id, hideDone: true });
   const detail = buildDetail(doc, it, { focused: true });
   const tags = new Set(doc.created.map((e) => e.tagName));
   assert.ok(!tags.has('IMG') && !tags.has('SCRIPT'), [...tags].join(','));
@@ -352,7 +352,7 @@ test('unknown owners (R29): marked from inbox_list, labelled, and not instructab
   assert.equal(canDo('todo', out[1]), false);
   assert.equal(canDo('issue', out[1]), false);
   assert.equal(canDo('save', out[1]), true, 'files can still be saved into a linked issue');
-  const list = buildList(fakeDoc(), out, { selected: null, hideDone: true, total: 2 });
+  const list = buildList(fakeDoc(), out, { selected: null, hideDone: true });
   assert.ok(list.textContent.includes('담당 없음(gone)'));
 });
 

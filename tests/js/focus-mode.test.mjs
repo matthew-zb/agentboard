@@ -2,7 +2,7 @@
 // inbox view while a mode is on and after it is released.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { focusFlag, focusPaletteItems, inboxFocusView, FOCUS_HELD_LINE } from '../../src/focus-logic.js';
+import { focusFlag, focusPaletteItems, inboxFocusView, FOCUS_HELD_LINE, FOCUS_HIDDEN_NOTE } from '../../src/focus-logic.js';
 import { paletteItems } from '../../src/overlay-logic.js';
 import { buildList } from '../../src/inbox.js';
 
@@ -72,7 +72,7 @@ test('after release: the "집중근무 중 들어온 항목" group on top — de
   assert.deepEqual(after.released, []);
   assert.deepEqual(after.rest.map((i) => i.id), ['b', 'e', 'a', 'c'], 'back in the usual order (a read new item sorts after in progress)');
   const doc = fakeDoc();
-  assert.ok(!tree(buildList(doc, after.rest, { total: 6, released: after.released })).some((e) => e.classList.contains('inbox-group')), 'no group line');
+  assert.ok(!tree(buildList(doc, after.rest, { released: after.released })).some((e) => e.classList.contains('inbox-group')), 'no group line');
   // no mode, nothing released: the usual list
   const plain = inboxFocusView(ITEMS, { mode: 'normal' }, { hideDone: false });
   assert.deepEqual(plain.released, []);
@@ -119,18 +119,61 @@ const tree = (e) => [e, ...(e.children || []).flatMap(tree)];
 
 test('buildList: the held line and the released group, rows in view order', () => {
   const doc = fakeDoc();
-  const held = buildList(doc, [ITEMS[1]], { selected: 'b', total: 6, held: 3 });
+  const held = buildList(doc, [ITEMS[1]], { selected: 'b', held: 3 });
   const line = tree(held).find((e) => e.classList.contains('inbox-held'));
-  assert.equal(line.textContent, '(보류 — 3건)');
+  assert.equal(line.textContent, '(보류 — 3건) 해제하면 보입니다');
   const v = inboxFocusView(ITEMS, { mode: 'normal', released: { from: SINCE, to: UNTIL } }, { hideDone: true });
-  const rel = buildList(doc, v.rest, { selected: 'c', total: 6, released: v.released });
+  const rel = buildList(doc, v.rest, { selected: 'c', released: v.released });
   const group = tree(rel).find((e) => e.classList.contains('inbox-group'));
   assert.equal(group.textContent, '집중근무 중 들어온 항목 3건');
   assert.deepEqual(tree(rel).filter((e) => e.classList.contains('inbox-row')).map((r) => r.dataset.id), ['d', 'c', 'e', 'b', 'a']);
   assert.ok(tree(rel).find((r) => r.dataset.id === 'c').classList.contains('sel'));
   // without the options nothing changes
-  const plain = buildList(doc, ITEMS.slice(0, 2), { total: 2 });
+  const plain = buildList(doc, ITEMS.slice(0, 2));
   assert.ok(!tree(plain).some((e) => e.classList.contains('inbox-held') || e.classList.contains('inbox-group')));
+});
+
+// ---- the inbox head names every reason an item is missing (2026-12-01, expense 항목: under 집중근무
+// it said 「h: 완료 보기 (숨김 4)」 for four hidden new items — h never shows them)
+const headOf = (doc, v, hideDone = true) => {
+  const l = buildList(doc, v.rest, { hideDone, held: v.held, focusHidden: v.hidden, doneHidden: v.doneHidden, released: v.released });
+  const head = tree(l).find((e) => e.classList.contains('inbox-head'));
+  const part = (c) => head.children.find((e) => e.classList.contains(c))?.textContent ?? null;
+  const rows = tree(l).filter((e) => e.classList.contains('inbox-row')).map((r) => r.dataset.id);
+  const empty = tree(l).find((e) => e.classList.contains('inbox-empty'))?.textContent ?? null;
+  return { count: part('inbox-count'), focus: part('inbox-focus'), hint: part('inbox-hint'), rows, empty };
+};
+const DONE_BEFORE = item('z', '2026-10-29T08:00:00+09:00', 'done', true); // done before the mode
+
+test('inbox head under 집중근무: the hidden items by their own count and how they come back, no row', () => {
+  const doc = fakeDoc();
+  const all = [...ITEMS, DONE_BEFORE];
+  const v = inboxFocusView(all, { mode: 'focus', since: SINCE }, { hideDone: true });
+  assert.equal(v.doneHidden, 1, 'only the done item h hides (f, done during the mode, is not one of them)');
+  assert.deepEqual(headOf(doc, v), { count: '인박스 2건', focus: '집중근무 중 3건 — 해제하면 보입니다', hint: 'h: 완료 보기 (완료 1건)', rows: ['b', 'a'], empty: null });
+  assert.equal(FOCUS_HIDDEN_NOTE(1), '집중근무 중 1건 — 해제하면 보입니다');
+  // h shows the done item outside the window; the mode's items stay hidden and the note stays
+  const shown = inboxFocusView(all, { mode: 'focus', since: SINCE }, { hideDone: false });
+  assert.deepEqual(headOf(doc, shown, false), { count: '인박스 3건', focus: '집중근무 중 3건 — 해제하면 보입니다', hint: 'h: 완료 숨기기', rows: ['b', 'a', 'z'], empty: null });
+  // everything came in during the mode (the expense case): not 「처리할 항목이 없습니다」
+  const onlyNew = inboxFocusView([ITEMS[2], ITEMS[3]], { mode: 'focus', since: SINCE }, { hideDone: true });
+  assert.deepEqual(headOf(doc, onlyNew), { count: '인박스 0건', focus: '집중근무 중 2건 — 해제하면 보입니다', hint: 'h: 완료 보기', rows: [], empty: '보이는 항목이 없습니다' });
+  // an item made before the mode stays listed (created decides) — a note or a close proposal
+  // during the mode marks it unread, it is not hidden
+  const proposed = { ...ITEMS[1], state: 'close_proposed', read: false };
+  assert.ok(inboxFocusView([proposed], { mode: 'focus', since: SINCE }).rest.includes(proposed));
+});
+
+test('inbox head under 전달 멈춤 / after release / normal: no focus note, done counted alone', () => {
+  const doc = fakeDoc();
+  const all = [...ITEMS, DONE_BEFORE];
+  const hold = headOf(doc, inboxFocusView(all, { mode: 'hold', since: SINCE }, { hideDone: true }));
+  assert.deepEqual([hold.count, hold.focus, hold.hint], ['인박스 2건', null, 'h: 완료 보기 (완료 1건)'], 'the (보류) line says the rest');
+  const rel = inboxFocusView(all, { mode: 'normal', released: { from: SINCE, to: UNTIL } }, { hideDone: true });
+  assert.deepEqual([headOf(doc, rel).count, headOf(doc, rel).focus, headOf(doc, rel).hint], ['인박스 5건', null, 'h: 완료 보기 (완료 2건)']);
+  const plain = headOf(doc, inboxFocusView(all, null, { hideDone: true }));
+  assert.deepEqual([plain.count, plain.focus, plain.hint, plain.empty], ['인박스 5건', null, 'h: 완료 보기 (완료 2건)', null]);
+  assert.deepEqual(headOf(doc, inboxFocusView([], null)), { count: '인박스 0건', focus: null, hint: 'h: 완료 보기', rows: [], empty: '처리할 항목이 없습니다' });
 });
 
 // ---- the backend contract (ab-core C3): focus_get / focus-changed → {mode, since}
