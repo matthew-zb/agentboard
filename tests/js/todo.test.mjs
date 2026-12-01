@@ -397,6 +397,41 @@ test('view: 종료 제안 on the card when its inbox item is close_proposed', ()
   assert.deepEqual(markOf([{ ...base, id: 'b', title: '3. 다', item: 'ip', state: 'active' }]), []);
 });
 
+test('view: list rows of 진행·보류·대기 carry · 종료 제안 before the owner when the item is close_proposed; done rows do not', () => {
+  const now = Date.parse('2026-11-30T11:05:00+09:00');
+  const base = { text: '', owner: 'ops', heldMs: 0, heldSince: null, ended: null, added: '2026-11-30T08:00:00+09:00', started: '2026-11-30T09:00:00+09:00' };
+  const items = { cp: { state: 'close_proposed', timeline: [] }, ip: { state: 'in_progress', timeline: [] } };
+  const todos = [
+    { ...base, id: 'a', title: '1. 가', item: 'cp', state: 'active' },
+    { ...base, id: 'h', title: '2. 나', item: 'cp', state: 'held', heldSince: '2026-11-30T10:00:00+09:00' },
+    { ...base, id: 'w', title: '3. 다', item: 'cp', state: 'waiting', started: null },
+    { ...base, id: 'x', title: '4. 라', item: 'ip', state: 'waiting', started: null },
+    { ...base, id: 'y', title: '5. 마', item: 'gone', state: 'held', heldSince: '2026-11-30T10:00:00+09:00' },
+    { ...base, id: 'd', title: '6. 바', item: 'cp', state: 'done', ended: '2026-11-30T10:40:00+09:00' },
+  ];
+  const root = buildTodo(fakeDoc(), { todos, items, showDone: true, nowMs: now, today: '2026-11-30' });
+  const rows = Object.fromEntries(rowsOf(sideOf(root, 'todo-listside')).map((r) => [r.dataset.id, r]));
+  assert.deepEqual(Object.fromEntries(Object.entries(rows).map(([id, r]) => [id, r.textContent])), {
+    a: '▶ 1번 가 · 종료 제안 · ops',
+    h: '⏸ 2번 나 · 종료 제안 · ops · 보류',
+    w: '○ 3번 다 · 종료 제안 · ops · 등록 오늘',
+    x: '○ 4번 라 · ops · 등록 오늘',
+    y: '⏸ 5번 마 · ops · 보류',
+    d: '✅ 6번 바 · ops · 걸린 시간 1시간 40분 · 10:40 끝',
+  });
+  // the mark is its own span, coloured like the card's (todo-close)
+  assert.deepEqual(Object.fromEntries(Object.entries(rows).map(([id, r]) => [id, byClass(r, 'todo-close').map((e) => e.textContent)])), {
+    a: ['종료 제안'], h: ['종료 제안'], w: ['종료 제안'], x: [], y: [], d: [],
+  });
+  // hover too
+  assert.equal(rows.a.title, '▶ 1. 가 · 종료 제안 · ops');
+  assert.equal(rows.h.title, '⏸ 2. 나 · 종료 제안 · ops · 보류');
+  assert.equal(rows.w.title, '○ 3. 다 · 종료 제안 · ops · 등록 오늘');
+  assert.equal(rows.d.title, '✅ 6. 바 · ops · 걸린 시간 1시간 40분 · 10:40 끝');
+  // the card keeps its own mark
+  assert.deepEqual(byClass(byClass(root, 'todo-card')[0], 'todo-close').map((e) => e.textContent), ['종료 제안']);
+});
+
 test('view: the focused side is marked (card | list), none by default', () => {
   const now = Date.parse('2026-11-30T11:05:00+09:00');
   const todos = [{ id: 'a', title: '1. 가', text: '', owner: 'ops', item: 'i', state: 'active', added: '', started: '2026-11-30T09:00:00+09:00', heldMs: 0, heldSince: null, ended: null }];
@@ -409,18 +444,28 @@ test('view: the focused side is marked (card | list), none by default', () => {
   assert.deepEqual(focused(undefined), []);
 });
 
-test('view: nothing unfinished → no head line, the empty card and the empty list text', () => {
+test('view: no todo at all → only the TODO_EMPTY line (no halves, no empty card); an error line stays above it', () => {
   const now = Date.parse('2026-11-30T11:05:00+09:00');
-  const empty = buildTodo(fakeDoc(), { todos: [], items: {}, nowMs: now, today: '2026-11-30' });
-  assert.deepEqual(byClass(empty, 'todo-summary'), []);
-  assert.equal(byClass(sideOf(empty, 'todo-cardside'), 'todo-card-empty')[0].textContent, TODO_CARD_EMPTY);
-  assert.equal(byClass(sideOf(empty, 'todo-listside'), 'todo-empty')[0].textContent, '할일 없음 — dispatcher에게 말하면 추가합니다');
+  for (const todos of [[], undefined, null]) {
+    const empty = buildTodo(fakeDoc(), { todos, items: {}, nowMs: now, today: '2026-11-30', focus: 'card' });
+    assert.deepEqual(empty.children.map((c) => [c.className || [...c.classList.set].join(' '), c.textContent]), [['todo-empty', '할일 없음 — dispatcher에게 말하면 추가합니다']], String(todos));
+    assert.deepEqual([...byClass(empty, 'todo-split'), ...byClass(empty, 'todo-side'), ...byClass(empty, 'todo-card-empty')], []);
+  }
+  const failed = buildTodo(fakeDoc(), { todos: [], items: {}, nowMs: now, today: '2026-11-30', error: '디스크 오류' });
+  assert.deepEqual(failed.children.map((c) => c.textContent), ['할일 목록을 읽을 수 없습니다: 디스크 오류', '할일 없음 — dispatcher에게 말하면 추가합니다']);
+});
+
+test('view: todos but nothing unfinished → no head line; the empty card and the list (empty text + done fold) as before', () => {
+  const now = Date.parse('2026-11-30T11:05:00+09:00');
   const onlyDone = buildTodo(fakeDoc(), {
     todos: [{ id: 'd', title: '끝', owner: 'ops', item: 'i', state: 'done', added: '', started: null, heldMs: 0, heldSince: null, ended: '2026-11-30T10:00:00+09:00' }],
     items: {}, nowMs: now, today: '2026-11-30',
   });
   assert.deepEqual(byClass(onlyDone, 'todo-summary'), []);
-  assert.ok(onlyDone.textContent.includes('할일 없음') && onlyDone.textContent.includes('완료한 업무 (1) ▸'));
+  assert.equal(byClass(sideOf(onlyDone, 'todo-cardside'), 'todo-card-empty')[0].textContent, TODO_CARD_EMPTY);
+  const list = sideOf(onlyDone, 'todo-listside');
+  assert.equal(byClass(list, 'todo-empty')[0].textContent, '할일 없음 — dispatcher에게 말하면 추가합니다');
+  assert.equal(byClass(list, 'todo-done-toggle')[0].textContent, '완료한 업무 (1) ▸');
 });
 
 // ---------------------------------------------------------------- the mounted applet (fake DOM + Tauri)

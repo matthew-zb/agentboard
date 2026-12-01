@@ -116,27 +116,33 @@ function rowTail(todo, kind, { nowMs, today }) {
 
 /**
  * One list line: `▶ 6번 제목 · 담당` · `⏸ … · 담당 · 보류` · `○ … · 담당 · 등록 오늘|N일` (dimmed) ·
- * `✅ … · 담당 · 걸린 시간 … · 10:40 끝`. No note, no timer; hover = the line with the whole title.
+ * `✅ … · 담당 · 걸린 시간 … · 10:40 끝`; an unfinished one whose inbox item is close_proposed gets
+ * ` · 종료 제안` (warn, like the card) before the owner. No note, no timer; hover = the line with the
+ * whole title.
  */
-function listRow(doc, todo, { selected, nowMs, today }) {
+function listRow(doc, todo, { items, selected, nowMs, today }) {
   const kind = Object.hasOwn(ROW_ICON, todo.state) ? todo.state : 'waiting'; // as todoCards groups
   const row = el(doc, 'div', `todo-row ${kind}`);
   row.classList.toggle('sel', todo.id === selected);
   row.dataset.id = todo.id;
   const { no, rest } = titleNumber(todo.title);
   const tail = rowTail(todo, kind, { nowMs, today });
-  row.append(`${ROW_ICON[kind]} `, ...numberSpan(doc, no), `${no == null ? '' : ' '}${rest}${tail}`);
-  row.title = `${ROW_ICON[kind]} ${todo.title ?? ''}${tail}`;
+  const item = items && items[todo.item];
+  const proposed = kind !== 'done' && !!item && item.state === 'close_proposed';
+  const mark = proposed ? [' · ', el(doc, 'span', 'todo-close', '종료 제안')] : [];
+  row.append(`${ROW_ICON[kind]} `, ...numberSpan(doc, no), `${no == null ? '' : ' '}${rest}`, ...mark, tail);
+  row.title = `${ROW_ICON[kind]} ${todo.title ?? ''}${proposed ? ' · 종료 제안' : ''}${tail}`;
   return row;
 }
 
 /**
- * The todo view: the head line `할일 N · 진행 a · 대기 b · 보류 c` (only while something is
- * unfinished), then two sides (`.todo-split`, side by side or stacked by the container query):
- * the card side — the one 진행 todo as a card, else `TODO_CARD_EMPTY` — and the list side — every
- * todo one line each, 진행 → 보류 → 대기 (list order inside a group; `할일 없음 …` when none), then
- * `완료한 업무 (N) ▸|▾` and — when `showDone` — the done lines, newest end first. Rows carry
- * `data-id` and `active|held|waiting|done` + `sel`; the side named by `focus` gets `focus`.
+ * The todo view: `할일 없음 …` alone while there is no todo at all; else the head line
+ * `할일 N · 진행 a · 대기 b · 보류 c` (only while something is unfinished), then two sides
+ * (`.todo-split`, side by side or stacked by the container query): the card side — the one 진행
+ * todo as a card, else `TODO_CARD_EMPTY` — and the list side — every todo one line each,
+ * 진행 → 보류 → 대기 (list order inside a group; `할일 없음 …` when none), then `완료한 업무 (N) ▸|▾`
+ * and — when `showDone` — the done lines, newest end first. Rows carry `data-id` and
+ * `active|held|waiting|done` + `sel`; the side named by `focus` gets `focus`.
  */
 export function buildTodo(doc, { todos = [], items = {}, selected = null, showDone = false, nowMs = Date.now(), today = '', error = null, focus = null } = {}) {
   const root = el(doc, 'div', 'todo');
@@ -144,6 +150,11 @@ export function buildTodo(doc, { todos = [], items = {}, selected = null, showDo
   const head = todoHeadline(counts);
   if (head) root.appendChild(el(doc, 'div', 'todo-summary', head));
   if (error) root.appendChild(el(doc, 'div', 'todo-error', `할일 목록을 읽을 수 없습니다: ${error}`));
+  // no todo at all: just the one line (no halves, no empty card)
+  if (!open.length && !done.length) {
+    root.appendChild(el(doc, 'div', 'todo-empty', TODO_EMPTY));
+    return root;
+  }
   const ctx = { items, selected, nowMs, today };
   const cardSide = el(doc, 'div', 'todo-side todo-cardside');
   cardSide.appendChild(current ? runningCard(doc, current, ctx) : el(doc, 'div', 'todo-card-empty', TODO_CARD_EMPTY));
