@@ -309,15 +309,7 @@ fn implemented() -> Vec<ToolDef> {
         ToolDef {
             name: "todo_start",
             description: TODO_START_DESC.as_str(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "todo": { "type": "string", "description": "할일 id" },
-                    "notify": { "type": "boolean", "description": "담당 Manager에게 알리기(선택, 기본 true)" }
-                },
-                "required": ["todo"],
-                "additionalProperties": false
-            }),
+            input_schema: todo_id_schema(),
         },
         ToolDef {
             name: "todo_done",
@@ -387,12 +379,12 @@ fn one_active_rule() -> &'static str {
 /// `todo_start` / `todo_resume` descriptions: they follow the policies in `todo_ops`.
 static TODO_START_DESC: LazyLock<String> = LazyLock::new(|| {
     let tell = if crate::todo_ops::START_NOTIFIES_MANAGER {
-        "담당 Manager에게 [AgentBoard] 할일 메시지를 보냅니다 — 같은 지시를 따로 보내지 마세요(사용자가 덧붙인 조건만 전달). notify=false는 담당 Manager가 이미 그 일을 하고 있다고 사용자가 말할 때만(상태만 바꿈). 담당 Manager 세션이 꺼져 있으면 거부합니다."
+        "담당 Manager에게 [AgentBoard] 할일 메시지를 보냅니다 — 같은 지시를 따로 보내지 마세요(사용자가 덧붙인 조건만 전달). 담당 Manager 세션이 꺼져 있으면 거부합니다."
     } else {
         "앱은 담당 Manager에게 보내지 않습니다 — 사용자 지시로 직접 전달하세요."
     };
     format!(
-        "사용자가 그 할일을 처리 시작·진행하라고 할 때만 부릅니다(예: 「6번 처리 시작」·「6번 진행」 — 번호는 제목 머리 번호, todo_list로 찾음). 대기 → 진행, 경과가 시작되고 인박스 항목은 진행 중이 됩니다. {} {tell} 대기 중인 할일만 시작합니다(보류는 todo_resume). 반환: {{todo, state:\"active\", notified}}.",
+        "사용자가 그 할일을 처리 시작·진행하라고 할 때만 부릅니다(예: 「6번 처리 시작」·「6번 진행」 — 번호는 제목 머리 번호, todo_list로 찾음). 대기 → 진행, 경과가 시작되고 인박스 항목은 진행 중이 됩니다. {} {tell} 대기 중인 할일만 시작합니다(보류는 todo_resume). 반환: {{todo, state:\"active\"}}.",
         one_active_rule()
     )
 });
@@ -400,7 +392,7 @@ static TODO_RESUME_DESC: LazyLock<String> = LazyLock::new(|| {
     format!("사용자가 말할 때만 보류한 할일을 재개합니다(담당 Manager에게 「재개」 알림). {}", one_active_rule())
 });
 
-/// Arguments of `todo_done` / `todo_hold` / `todo_resume` / `todo_remove`: the todo id.
+/// Arguments of `todo_start` / `todo_done` / `todo_hold` / `todo_resume` / `todo_remove`: the todo id.
 fn todo_id_schema() -> Value {
     json!({
         "type": "object",
@@ -488,7 +480,8 @@ pub fn call(state: &AppState, caller: &Caller, name: &str, args: Value) -> Resul
             )
         }
         "todo_start" => {
-            crate::todo_ops::start(state, &req_str(&args, "todo")?, opt_bool(&args, "notify")?.unwrap_or(true))
+            only_args(&args, &["todo"])?;
+            crate::todo_ops::start(state, &req_str(&args, "todo")?)
         }
         "todo_done" => crate::todo_ops::done(state, &req_str(&args, "todo")?),
         "todo_move" => crate::todo_ops::move_to(state, &req_str(&args, "todo")?, req_position(&args, "position")?),
@@ -577,6 +570,15 @@ fn opt_bool(args: &Value, key: &str) -> Result<Option<bool>, String> {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Bool(b)) => Ok(Some(*b)),
         Some(_) => Err(format!("{key}은(는) true 또는 false여야 합니다")),
+    }
+}
+
+/// Refuse an argument the tool does not take (its schema says `additionalProperties: false`)
+/// where a removed one must not be silently ignored — `todo_start`'s old `notify` (2026-12-02).
+fn only_args(args: &Value, keys: &[&str]) -> Result<(), String> {
+    match args.as_object().and_then(|o| o.keys().find(|k| !keys.contains(&k.as_str()))) {
+        Some(k) => Err(format!("알 수 없는 인자입니다: {k} — 받는 인자: {}", keys.join(", "))),
+        None => Ok(()),
     }
 }
 
@@ -2202,7 +2204,7 @@ mod tests {
         f.call("dispatcher", "todo_add", json!({"owner": "billing", "title": "먼저 할 것", "text": "", "item": id})).unwrap();
         f.call("dispatcher", "todo_add", json!({"owner": "billing", "title": "재실행", "text": "오늘 안에\n끝내기", "item": id})).unwrap();
         let r = start(&f, "t2");
-        assert_eq!(r, json!({"todo": "t2", "state": "active", "notified": true}));
+        assert_eq!(r, json!({"todo": "t2", "state": "active"}));
         let it = f.state.inbox.get(&id).unwrap();
         assert_eq!(it.state, ItemState::InProgress);
         let last = it.timeline.last().unwrap();
@@ -2220,20 +2222,22 @@ mod tests {
         assert_eq!(l["todos"][1]["state"], "active");
     }
 
-    /// notify:false (the Manager is already on it): the state only, no message, a session
-    /// that is off is fine.
+    /// Contract §11.1 (Q3): `notify` is gone — the schema takes `todo` only and an old
+    /// `notify` is refused (not ignored): nothing recorded, nothing sent.
     #[test]
-    fn todo_start_with_notify_false_changes_the_state_only() {
+    fn todo_start_takes_no_notify_argument() {
+        let schema = list(Role::Dispatcher).into_iter().find(|t| t.name == "todo_start").unwrap().input_schema;
+        assert_eq!(schema, todo_id_schema());
         let f = fx(TWO_MANAGERS);
         let id = post(&f, "billing", "정산");
         add_todo(&f, "billing", "a", &id);
-        set_status(&f, "billing", PaneStatus::Exited { code: 0 });
-        let r = f.call("dispatcher", "todo_start", json!({"todo": "t1", "notify": false})).unwrap();
-        assert_eq!(r, json!({"todo": "t1", "state": "active", "notified": false}));
-        assert_eq!(todo_state(&f, "t1"), TodoState::Active);
-        assert_eq!(f.state.inbox.get(&id).unwrap().state, ItemState::InProgress);
-        assert!(queued(&f, "billing").is_empty(), "notify:false = 0 messages");
-        assert!(f.call("dispatcher", "todo_start", json!({"todo": "t1", "notify": "no"})).unwrap_err().contains("notify"));
+        let before = f.state.inbox.get(&id).unwrap();
+        for notify in [json!(false), json!(true)] {
+            let e = f.call("dispatcher", "todo_start", json!({"todo": "t1", "notify": notify})).unwrap_err();
+            assert_eq!(e, "알 수 없는 인자입니다: notify — 받는 인자: todo");
+        }
+        assert_eq!((todo_state(&f, "t1"), f.state.inbox.get(&id).unwrap()), (TodoState::Waiting, before));
+        assert!(queued(&f, "billing").is_empty());
     }
 
     /// Contract §1 refusals: Korean errors, nothing recorded or sent.
@@ -2320,8 +2324,8 @@ mod tests {
         add_todo(&f, "ops", "b", &o);
         start(&f, "t1");
         let (nb, no) = (queued(&f, "billing").len(), queued(&f, "ops").len());
-        let r = crate::todo_ops::start_with(&f.state, "t2", true, true).unwrap();
-        assert_eq!(r, json!({"todo": "t2", "state": "active", "notified": true, "held": ["t1"]}));
+        let r = crate::todo_ops::start_with(&f.state, "t2", true).unwrap();
+        assert_eq!(r, json!({"todo": "t2", "state": "active", "held": ["t1"]}));
         assert_eq!((todo_state(&f, "t1"), todo_state(&f, "t2")), (TodoState::Held, TodoState::Active));
         assert_eq!(queued(&f, "billing")[nb..], [format!("[AgentBoard] 할일 보류 — 항목 {x}: a")]);
         assert_eq!(queued(&f, "ops").len(), no + 1, "the start message");
@@ -2423,8 +2427,13 @@ mod tests {
         assert_eq!(f.call("dispatcher", "todo_done", json!({"todo": "t1"})).unwrap_err(), "끝난 할일입니다: t1");
         assert!(f.call("dispatcher", "todo_done", json!({"todo": "nope"})).unwrap_err().contains("찾을 수 없습니다"));
         // finished todos refuse move/hold/resume/start
-        for tool in ["todo_move", "todo_hold", "todo_resume", "todo_start"] {
-            let e = f.call("dispatcher", tool, json!({"todo": "t1", "position": 1})).unwrap_err();
+        for (tool, args) in [
+            ("todo_move", json!({"todo": "t1", "position": 1})),
+            ("todo_hold", json!({"todo": "t1"})),
+            ("todo_resume", json!({"todo": "t1"})),
+            ("todo_start", json!({"todo": "t1"})),
+        ] {
+            let e = f.call("dispatcher", tool, args).unwrap_err();
             assert!(e.contains("끝난 할일"), "{tool}: {e}");
         }
     }

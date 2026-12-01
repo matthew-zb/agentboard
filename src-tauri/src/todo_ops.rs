@@ -80,29 +80,28 @@ pub fn add(state: &AppState, owner: &str, title: &str, text: &str, item: Option<
 /// 대기 → 진행 on the user's word. Checked up front, nothing recorded on a refusal: the todo
 /// must be waiting ([`todo::check_start`]), its item not done, no other todo active (one 진행
 /// at a time, [`START_HOLDS_ACTIVE`]; the store checks again under its lock) and — when it tells
-/// the owner (`notify` and [`START_NOTIFIES_MANAGER`]) — the owner Manager's session running.
-pub fn start(state: &AppState, id: &str, notify: bool) -> Result<Value, String> {
-    start_with(state, id, notify, START_HOLDS_ACTIVE)
+/// the owner ([`START_NOTIFIES_MANAGER`]) — the owner Manager's session running.
+pub fn start(state: &AppState, id: &str) -> Result<Value, String> {
+    start_with(state, id, START_HOLDS_ACTIVE)
 }
 
 /// [`start`] under either one-active policy (`hold_active` = [`START_HOLDS_ACTIVE`]).
-pub(crate) fn start_with(state: &AppState, id: &str, notify: bool, hold_active: bool) -> Result<Value, String> {
+pub(crate) fn start_with(state: &AppState, id: &str, hold_active: bool) -> Result<Value, String> {
     let t = state.todos.get(id).ok_or_else(|| todo::not_found(id))?;
     todo::check_start(&t)?;
     bridge::open_item(state, &t.item)?;
     if let Some(a) = state.todos.active().filter(|_| !hold_active) {
         return Err(todo::busy(&a));
     }
-    let pane = if notify && START_NOTIFIES_MANAGER { Some(bridge::manager_pane(state, &t.owner)?) } else { None };
+    let pane = if START_NOTIFIES_MANAGER { Some(bridge::manager_pane(state, &t.owner)?) } else { None };
     state.inbox.todo_started(&t.item, &t.title)?;
     let s = state.todos.start(id, Local::now(), hold_active)?;
     let mut warnings = Vec::new();
-    let mut v = went_active(state, &s, &mut warnings);
+    let v = went_active(state, &s, &mut warnings);
     let sent = pane.map(|p| bridge::send(state, &p, &todo::start_message(&s.todo, s.position, s.total)));
-    if let Some(Err(e)) = &sent {
+    if let Some(Err(e)) = sent {
         warnings.push(format!("할일을 시작했지만 담당 Manager에게 알리지 못했습니다 — {e}"));
     }
-    v["notified"] = json!(matches!(sent, Some(Ok(()))));
     Ok(with_warning(v, warnings))
 }
 
