@@ -5,7 +5,8 @@
 //! Manager itself with an app message (`bridge::send`, sender `agentboard`), not through the
 //! dispatcher; `todo_done` ends it. Hold / resume / done / cancel of an underway (진행·보류) todo
 //! are told the same way — a waiting one was never sent, so it hears nothing — and a returned
-//! `warning` says when a notice could not be queued. Refusals record nothing.
+//! `warning` says when a notice could not be queued. Refusals record nothing. One 진행 at a time
+//! (contract §11.1): start / resume refuse while another todo is active ([`START_HOLDS_ACTIVE`]).
 //! Locks: `ws` (released) → inbox → todos → bridge, one at a time, never nested.
 
 /// 결정 ① (2026-12-01, 형님 답 대기 — 추천안): todo_start 때 앱이 담당 Manager에게 시작 메시지를 보낸다.
@@ -13,15 +14,35 @@
 pub const START_NOTIFIES_MANAGER: bool = true;
 /// 결정 ② (2026-12-01, 형님 답 대기 — 추천안): 인박스 완료 확인이 그 항목의 끝나지 않은 할일도 완료로 바꾼다.
 pub const CONFIRM_ENDS_TODOS: bool = true;
+/// 결정 Q1 (2026-12-02 형님 답 = 거부): 다른 할일이 진행 중이면 todo_start·todo_resume 을 거부한다.
+/// true = 진행 중인 것을 먼저 보류(담당 Manager 에 「보류」 알림)하고 새 것을 진행으로.
+pub const START_HOLDS_ACTIVE: bool = false;
 
-use crate::todo::{self, NewTodo, Notice, Todo, TodoState};
+use crate::todo::{self, NewTodo, Notice, Started, Todo, TodoState};
 use crate::{bridge, inbox, AppState};
 use chrono::Local;
 use serde_json::{json, Value};
 
-fn with_warning(mut v: Value, w: Option<String>) -> Value {
-    if let Some(w) = w {
-        v["warning"] = json!(w);
+/// `warning` = the reasons a notice could not be queued, one per line (none: no key).
+fn with_warning(mut v: Value, w: impl IntoIterator<Item = String>) -> Value {
+    let w: Vec<String> = w.into_iter().collect();
+    if !w.is_empty() {
+        v["warning"] = json!(w.join("
+"));
+    }
+    v
+}
+
+/// `{todo, state:"active"}` of a todo that went 진행, `held` = the ones held to make room
+/// ([`START_HOLDS_ACTIVE`]), whose owners hear 「보류」 (the reasons it could not be queued go to
+/// `warnings`).
+fn went_active(state: &AppState, s: &Started, warnings: &mut Vec<String>) -> Value {
+    let mut v = json!({"todo": s.todo.id, "state": "active"});
+    if !s.held.is_empty() {
+        for h in &s.held {
+            warnings.extend(tell(state, h, &todo::notice_message(Notice::Hold, h)).map(|w| format!("보류한 {}: {w}", h.id)));
+        }
+        v["held"] = json!(s.held.iter().map(|h| h.id.as_str()).collect::<Vec<_>>());
     }
     v
 }
@@ -57,22 +78,32 @@ pub fn add(state: &AppState, owner: &str, title: &str, text: &str, item: Option<
 }
 
 /// 대기 → 진행 on the user's word. Checked up front, nothing recorded on a refusal: the todo
-/// must be waiting ([`todo::check_start`]), its item not done, and — when it tells the owner
-/// (`notify` and [`START_NOTIFIES_MANAGER`]) — the owner Manager's session running.
+/// must be waiting ([`todo::check_start`]), its item not done, no other todo active (one 진행
+/// at a time, [`START_HOLDS_ACTIVE`]; the store checks again under its lock) and — when it tells
+/// the owner (`notify` and [`START_NOTIFIES_MANAGER`]) — the owner Manager's session running.
 pub fn start(state: &AppState, id: &str, notify: bool) -> Result<Value, String> {
+    start_with(state, id, notify, START_HOLDS_ACTIVE)
+}
+
+/// [`start`] under either one-active policy (`hold_active` = [`START_HOLDS_ACTIVE`]).
+pub(crate) fn start_with(state: &AppState, id: &str, notify: bool, hold_active: bool) -> Result<Value, String> {
     let t = state.todos.get(id).ok_or_else(|| todo::not_found(id))?;
     todo::check_start(&t)?;
     bridge::open_item(state, &t.item)?;
+    if let Some(a) = state.todos.active().filter(|_| !hold_active) {
+        return Err(todo::busy(&a));
+    }
     let pane = if notify && START_NOTIFIES_MANAGER { Some(bridge::manager_pane(state, &t.owner)?) } else { None };
     state.inbox.todo_started(&t.item, &t.title)?;
-    let (t, position, total) = state.todos.start(id, Local::now())?;
-    let sent = pane.map(|p| bridge::send(state, &p, &todo::start_message(&t, position, total)));
-    let warning = match &sent {
-        Some(Err(e)) => Some(format!("할일을 시작했지만 담당 Manager에게 알리지 못했습니다 — {e}")),
-        _ => None,
-    };
-    let notified = matches!(sent, Some(Ok(())));
-    Ok(with_warning(json!({"todo": t.id, "state": "active", "notified": notified}), warning))
+    let s = state.todos.start(id, Local::now(), hold_active)?;
+    let mut warnings = Vec::new();
+    let mut v = went_active(state, &s, &mut warnings);
+    let sent = pane.map(|p| bridge::send(state, &p, &todo::start_message(&s.todo, s.position, s.total)));
+    if let Some(Err(e)) = &sent {
+        warnings.push(format!("할일을 시작했지만 담당 Manager에게 알리지 못했습니다 — {e}"));
+    }
+    v["notified"] = json!(matches!(sent, Some(Ok(()))));
+    Ok(with_warning(v, warnings))
 }
 
 /// 대기·진행·보류 → 완료 on the user's word; the owner hears 「완료」 only for an underway one.
@@ -98,10 +129,19 @@ pub fn hold(state: &AppState, id: &str) -> Result<Value, String> {
     Ok(with_warning(json!({"todo": t.id, "state": "held"}), warning))
 }
 
+/// 보류 → 진행; refused while another todo is active ([`START_HOLDS_ACTIVE`], checked by the
+/// store under its lock — nothing is recorded before it).
 pub fn resume(state: &AppState, id: &str) -> Result<Value, String> {
-    let t = state.todos.resume(id, Local::now())?;
-    let warning = tell(state, &t, &todo::notice_message(Notice::Resume, &t));
-    Ok(with_warning(json!({"todo": t.id, "state": "active"}), warning))
+    resume_with(state, id, START_HOLDS_ACTIVE)
+}
+
+/// [`resume`] under either one-active policy (`hold_active` = [`START_HOLDS_ACTIVE`]).
+pub(crate) fn resume_with(state: &AppState, id: &str, hold_active: bool) -> Result<Value, String> {
+    let s = state.todos.resume(id, Local::now(), hold_active)?;
+    let mut warnings = Vec::new();
+    let v = went_active(state, &s, &mut warnings);
+    warnings.extend(tell(state, &s.todo, &todo::notice_message(Notice::Resume, &s.todo)));
+    Ok(with_warning(v, warnings))
 }
 
 pub fn remove(state: &AppState, id: &str) -> Result<Value, String> {

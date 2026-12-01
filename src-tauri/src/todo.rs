@@ -71,6 +71,16 @@ impl Todo {
     }
 }
 
+/// A todo that went 진행 (`start` / `resume`): its position among the open todos, their
+/// number, and the ones held to make room (only with `hold_active`).
+#[derive(Debug, Clone)]
+pub struct Started {
+    pub todo: Todo,
+    pub position: usize,
+    pub total: usize,
+    pub held: Vec<Todo>,
+}
+
 pub struct NewTodo {
     pub title: String,
     pub text: String,
@@ -157,6 +167,16 @@ pub fn check_start(t: &Todo) -> Result<(), String> {
         TodoState::Held => Err(format!("보류 중인 할일입니다 — todo_resume으로 재개하세요: {}", t.id)),
         TodoState::Done => Err(finished(&t.id)),
     }
+}
+
+/// Another todo is 진행 (contract §11.1, Q1 = 거부): `먼저 {N}번을 보류나 완료하세요` — N = its
+/// head number ([`title_number`]), its id when the title has none — and which one it is.
+pub fn busy(active: &Todo) -> String {
+    let which = match title_number(&active.title) {
+        Some(n) => format!("{n}번을"),
+        None => format!("{} 할일을", active.id),
+    };
+    format!("먼저 {which} 보류나 완료하세요 (진행 중: {} {})", active.id, one_line(&active.title))
 }
 
 /// A v1 file (contract §4: every todo `active` from `todo_add`, `started` = the add time), in
@@ -341,16 +361,24 @@ impl TodoStore {
         })
     }
 
-    /// 대기 → 진행 (`todo_start`): `started` = now; refused per [`check_start`]. (the todo, its
-    /// position, the number of open todos).
-    pub fn start(&self, id: &str, now: DateTime<Local>) -> Result<(Todo, usize, usize), String> {
+    /// The 진행 todo (the first in list order, should the file hold more).
+    pub fn active(&self) -> Option<Todo> {
+        self.inner.lock().unwrap().file.todos.iter().find(|t| t.state == TodoState::Active).cloned()
+    }
+
+    /// 대기 → 진행 (`todo_start`): `started` = now; refused per [`check_start`], and — one 진행
+    /// at a time, checked here under the lock — while another todo is active, unless
+    /// `hold_active` holds that one first ([`make_room`]).
+    pub fn start(&self, id: &str, now: DateTime<Local>, hold_active: bool) -> Result<Started, String> {
         self.mutate(|f| {
-            let t = f.todos.iter_mut().find(|t| t.id == id).ok_or_else(|| not_found(id))?;
-            check_start(t)?;
+            let idx = f.todos.iter().position(|t| t.id == id).ok_or_else(|| not_found(id))?;
+            check_start(&f.todos[idx])?;
+            let held = make_room(f, id, now, hold_active)?;
+            let t = &mut f.todos[idx];
             t.state = TodoState::Active;
             t.started = Some(stamp(now));
             let t = t.clone();
-            Ok((with_position(f, t), true))
+            Ok((started(f, t, held), true))
         })
     }
 
@@ -407,18 +435,21 @@ impl TodoStore {
         })
     }
 
-    pub fn resume(&self, id: &str, now: DateTime<Local>) -> Result<Todo, String> {
+    /// 보류 → 진행 (`todo_resume`): the hold settles; the one-active rule as [`Self::start`].
+    pub fn resume(&self, id: &str, now: DateTime<Local>, hold_active: bool) -> Result<Started, String> {
         self.mutate(|f| {
-            let t = f.todos.iter_mut().find(|t| t.id == id).ok_or_else(|| not_found(id))?;
-            match t.state {
-                TodoState::Done => Err(finished(id)),
-                TodoState::Waiting | TodoState::Active => Err(format!("보류 중인 할일이 아닙니다: {id}")),
-                TodoState::Held => {
-                    settle(t, now);
-                    t.state = TodoState::Active;
-                    Ok((t.clone(), true))
-                }
+            let idx = f.todos.iter().position(|t| t.id == id).ok_or_else(|| not_found(id))?;
+            match f.todos[idx].state {
+                TodoState::Done => return Err(finished(id)),
+                TodoState::Waiting | TodoState::Active => return Err(format!("보류 중인 할일이 아닙니다: {id}")),
+                TodoState::Held => {}
             }
+            let held = make_room(f, id, now, hold_active)?;
+            let t = &mut f.todos[idx];
+            settle(t, now);
+            t.state = TodoState::Active;
+            let t = t.clone();
+            Ok((started(f, t, held), true))
         })
     }
 
@@ -495,6 +526,26 @@ fn with_position(f: &TodoFile, t: Todo) -> (Todo, usize, usize) {
     let open = open_ids(f);
     let pos = open.iter().position(|x| *x == t.id).map_or(0, |i| i + 1);
     (t, pos, open.len())
+}
+
+fn started(f: &TodoFile, t: Todo, held: Vec<Todo>) -> Started {
+    let (todo, position, total) = with_position(f, t);
+    Started { todo, position, total, held }
+}
+
+/// The one-active rule (contract §11.1), under the lock: another active todo refuses the
+/// change ([`busy`]) or — with `hold_active` — is held now and returned.
+fn make_room(f: &mut TodoFile, id: &str, now: DateTime<Local>, hold_active: bool) -> Result<Vec<Todo>, String> {
+    let mut held = Vec::new();
+    for t in f.todos.iter_mut().filter(|t| t.state == TodoState::Active && t.id != id) {
+        if !hold_active {
+            return Err(busy(t));
+        }
+        t.state = TodoState::Held;
+        t.held_since = Some(stamp(now));
+        held.push(t.clone());
+    }
+    Ok(held)
 }
 
 // ───────────────────────── titles, instructions, messages (spec §5) ─────────────────────────
@@ -656,15 +707,15 @@ mod tests {
         let (s, _) = store(d.path());
         let t = s.add(new("a", "billing", "i1"), false, at(8, 0)).unwrap().0;
         assert_eq!(elapsed_ms(&t, at(10, 0)), 0, "경과 = 진행부터: a waiting todo has none");
-        let t = s.start("t1", at(9, 0)).unwrap().0;
+        let t = s.start("t1", at(9, 0), false).unwrap().todo;
         assert_eq!(elapsed_ms(&t, at(10, 0)), 3_600_000);
         let held = s.hold("t1", at(10, 0)).unwrap();
         assert_eq!((held.state, held.held_since.clone()), (TodoState::Held, Some(stamp(at(10, 0)))));
         assert_eq!(elapsed_ms(&held, at(10, 15)), 3_600_000, "stops while held");
         assert!(s.hold("t1", at(10, 5)).unwrap_err().contains("이미 보류"));
-        let back = s.resume("t1", at(10, 30)).unwrap();
+        let back = s.resume("t1", at(10, 30), false).unwrap().todo;
         assert_eq!((back.state, back.held_ms, back.held_since.clone()), (TodoState::Active, 1_800_000, None));
-        assert!(s.resume("t1", at(10, 31)).unwrap_err().contains("보류 중인 할일이 아닙니다"));
+        assert!(s.resume("t1", at(10, 31), false).unwrap_err().contains("보류 중인 할일이 아닙니다"));
         assert_eq!(elapsed_ms(&back, at(11, 0)), 5_400_000);
         // held at the end: the open hold is settled into heldMs
         s.hold("t1", at(11, 0)).unwrap();
@@ -673,7 +724,7 @@ mod tests {
         let t = s.get("t1").unwrap();
         assert_eq!((t.state, t.held_ms, t.held_since.clone(), t.ended.clone()), (TodoState::Done, 3_600_000, None, Some(stamp(at(11, 30)))));
         assert_eq!(elapsed_ms(&t, at(15, 0)), 5_400_000, "fixed once done");
-        for e in [s.hold("t1", at(12, 0)).unwrap_err(), s.resume("t1", at(12, 0)).unwrap_err()] {
+        for e in [s.hold("t1", at(12, 0)).unwrap_err(), s.resume("t1", at(12, 0), false).unwrap_err()] {
             assert!(e.contains("끝난 할일"), "{e}");
         }
     }
@@ -687,9 +738,9 @@ mod tests {
         s.add(new("b", "billing", "X"), false, at(9, 0)).unwrap();
         s.add(new("c", "billing", "Y"), false, at(9, 0)).unwrap();
         s.add(new("d", "billing", "X"), false, at(9, 0)).unwrap();
-        s.start("t1", at(9, 10)).unwrap();
-        s.start("t2", at(9, 10)).unwrap();
-        s.hold("t2", at(9, 30)).unwrap();
+        s.start("t2", at(9, 10), false).unwrap();
+        s.hold("t2", at(9, 20)).unwrap();
+        s.start("t1", at(9, 30), false).unwrap();
         let ended: Vec<String> = s.finish_item("X", at(10, 0)).unwrap().into_iter().map(|t| t.id).collect();
         assert_eq!(ended, ["t1", "t2", "t4"]);
         let t4 = s.get("t4").unwrap();
@@ -710,15 +761,15 @@ mod tests {
         // a waiting todo cannot be held or resumed
         let v = last.load(Ordering::SeqCst);
         assert_eq!(s.hold("t1", at(9, 0)).unwrap_err(), "대기 중인 할일입니다 — 보류는 진행 중인 할일만: t1");
-        assert_eq!(s.resume("t1", at(9, 0)).unwrap_err(), "보류 중인 할일이 아닙니다: t1");
+        assert_eq!(s.resume("t1", at(9, 0), false).unwrap_err(), "보류 중인 할일이 아닙니다: t1");
         assert_eq!(last.load(Ordering::SeqCst), v, "a refusal publishes nothing");
         // start: position among the open todos
-        let (t, pos, total) = s.start("t2", at(9, 0)).unwrap();
+        let Started { todo: t, position: pos, total, .. } = s.start("t2", at(9, 0), false).unwrap();
         assert_eq!((t.state, t.started.clone(), t.added.clone(), pos, total), (TodoState::Active, Some(stamp(at(9, 0))), stamp(at(8, 0)), 2, 3));
-        assert_eq!(s.start("t2", at(9, 1)).unwrap_err(), "이미 진행 중인 할일입니다: t2");
+        assert_eq!(s.start("t2", at(9, 1), false).unwrap_err(), "이미 진행 중인 할일입니다: t2");
         s.hold("t2", at(9, 30)).unwrap();
-        assert_eq!(s.start("t2", at(9, 31)).unwrap_err(), "보류 중인 할일입니다 — todo_resume으로 재개하세요: t2");
-        assert!(s.start("nope", at(9, 31)).unwrap_err().contains("찾을 수 없습니다"));
+        assert_eq!(s.start("t2", at(9, 31), false).unwrap_err(), "보류 중인 할일입니다 — todo_resume으로 재개하세요: t2");
+        assert!(s.start("nope", at(9, 31), false).unwrap_err().contains("찾을 수 없습니다"));
         // done from held: the hold settles, elapsed fixed; the state it had comes back
         let (t, was) = s.done("t2", at(10, 0)).unwrap();
         assert_eq!((was, t.state, t.held_ms, t.held_since.clone(), t.ended.clone()), (TodoState::Held, TodoState::Done, 1_800_000, None, Some(stamp(at(10, 0)))));
@@ -727,16 +778,69 @@ mod tests {
         let (t, was) = s.done("t1", at(10, 0)).unwrap();
         assert_eq!((was, t.state, t.started.clone()), (TodoState::Waiting, TodoState::Done, None));
         // done from active
-        s.start("t3", at(10, 0)).unwrap();
+        s.start("t3", at(10, 0), false).unwrap();
         assert_eq!(s.done("t3", at(11, 0)).unwrap().1, TodoState::Active);
         // a done todo refuses everything
-        for e in [s.start("t1", at(12, 0)).unwrap_err(), s.done("t1", at(12, 0)).unwrap_err(), s.hold("t1", at(12, 0)).unwrap_err()] {
+        for e in [s.start("t1", at(12, 0), false).unwrap_err(), s.done("t1", at(12, 0)).unwrap_err(), s.hold("t1", at(12, 0)).unwrap_err()] {
             assert_eq!(e, "끝난 할일입니다: t1");
         }
         assert!(s.done("nope", at(12, 0)).unwrap_err().contains("찾을 수 없습니다"));
         // on disk after a reload
         let (again, _) = store(d.path());
         assert_eq!(again.list().todos, s.list().todos);
+    }
+
+    /// Contract §11.1 (Q1 = 거부): one 진행 at a time — start and resume refuse while another
+    /// todo is active, naming it by its head number (else its id); nothing changes.
+    #[test]
+    fn only_one_todo_is_active_at_a_time() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, last) = store(d.path());
+        for t in ["6. Keep-alive", "OTA 정리", "c"] {
+            s.add(new(t, "billing", "X"), false, at(8, 0)).unwrap();
+        }
+        assert!(s.start("t1", at(9, 0), false).unwrap().held.is_empty());
+        let v = last.load(Ordering::SeqCst);
+        let before = s.list().todos;
+        assert_eq!(s.start("t2", at(9, 1), false).unwrap_err(), "먼저 6번을 보류나 완료하세요 (진행 중: t1 6. Keep-alive)");
+        assert_eq!((s.list().todos, last.load(Ordering::SeqCst)), (before, v), "a refusal changes and publishes nothing");
+        // held: another may start; the held one cannot resume while that one runs
+        s.hold("t1", at(9, 10)).unwrap();
+        s.start("t2", at(9, 11), false).unwrap();
+        let before = s.list().todos;
+        assert_eq!(s.resume("t1", at(9, 20), false).unwrap_err(), "먼저 t2 할일을 보류나 완료하세요 (진행 중: t2 OTA 정리)", "no head number: the id");
+        assert_eq!(s.start("t3", at(9, 20), false).unwrap_err(), "먼저 t2 할일을 보류나 완료하세요 (진행 중: t2 OTA 정리)");
+        assert_eq!(s.list().todos, before);
+        // its own state is refused first (이미 진행 중 / 보류 중 …)
+        assert_eq!(s.start("t2", at(9, 21), false).unwrap_err(), "이미 진행 중인 할일입니다: t2");
+        assert_eq!(s.start("t1", at(9, 21), false).unwrap_err(), "보류 중인 할일입니다 — todo_resume으로 재개하세요: t1");
+        // once it is done, the held one resumes
+        s.done("t2", at(9, 30)).unwrap();
+        let r = s.resume("t1", at(9, 40), false).unwrap();
+        assert_eq!((r.todo.state, r.todo.held_ms, r.held.len()), (TodoState::Active, 1_800_000, 0));
+        assert_eq!(s.active().map(|t| t.id), Some("t1".into()));
+    }
+
+    /// `hold_active` (the START_HOLDS_ACTIVE = true path): the active one is held first and
+    /// comes back in `held`; the new one starts.
+    #[test]
+    fn hold_active_holds_the_running_todo_first() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        for t in ["a", "b"] {
+            s.add(new(t, "billing", "X"), false, at(8, 0)).unwrap();
+        }
+        s.start("t1", at(9, 0), true).unwrap();
+        let r = s.start("t2", at(9, 30), true).unwrap();
+        assert_eq!((r.todo.id.as_str(), r.todo.state, r.position, r.total), ("t2", TodoState::Active, 2, 2));
+        let held: Vec<(String, TodoState, Option<String>)> = r.held.into_iter().map(|t| (t.id, t.state, t.held_since)).collect();
+        assert_eq!(held, [("t1".to_string(), TodoState::Held, Some(stamp(at(9, 30))))]);
+        assert_eq!(s.get("t1").unwrap().state, TodoState::Held, "kept on the list");
+        // resume the other way round
+        let r = s.resume("t1", at(10, 0), true).unwrap();
+        assert_eq!((r.todo.state, r.todo.held_ms), (TodoState::Active, 1_800_000));
+        assert_eq!(r.held.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["t2"]);
+        assert_eq!(s.get("t2").unwrap().state, TodoState::Held);
     }
 
     /// The installed v1 shape (contract §4 sample): no `format`, no `added`, every todo had
@@ -774,7 +878,7 @@ mod tests {
         assert_eq!((disk["todos"][1]["state"].as_str(), disk["todos"][1]["started"].is_null()), (Some("waiting"), true));
         assert!(!d.path().join(".agentboard/todo.json.bak").exists());
         // the next load: format 2, nothing migrated again (the start stays), the backup untouched
-        s.start("t2", at(9, 0)).unwrap();
+        s.start("t2", at(9, 0), false).unwrap();
         let (again, errs) = TodoStore::load(path.clone(), Arc::new(|_| {}));
         assert!(errs.is_empty(), "{errs:?}");
         assert_eq!(again.get("t2").unwrap().state, TodoState::Active);
@@ -798,7 +902,7 @@ mod tests {
         assert!(errs[0].contains("todo.json.v1.bak") && errs[0].contains("바꾸지 않습니다"), "{errs:?}");
         assert_eq!(s.get("t2").unwrap().state, TodoState::Waiting, "the list shows the migrated form");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), V1, "the original stays");
-        assert!(s.start("t2", at(9, 0)).unwrap_err().contains("todo.json.v1.bak"), "broken: every change refused");
+        assert!(s.start("t2", at(9, 0), false).unwrap_err().contains("todo.json.v1.bak"), "broken: every change refused");
         assert!(s.add(new("x", "RTCmod", "i2"), false, at(9, 0)).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), V1);
     }
@@ -815,7 +919,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(d.path().join(".agentboard/todo.json.v1.bak")).unwrap(), V1);
         assert_eq!(s.get("t2").unwrap().state, TodoState::Waiting);
         std::fs::remove_dir(&tmp).unwrap();
-        s.start("t2", at(9, 0)).unwrap();
+        s.start("t2", at(9, 0), false).unwrap();
         let disk: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!((disk["format"].as_u64(), disk["todos"][1]["state"].as_str()), (Some(2), Some("active")));
         assert_eq!(disk["todos"][1]["added"], "2026-11-30T15:42:19+09:00");
@@ -954,7 +1058,7 @@ mod tests {
         assert!(t["added"].is_string());
         assert!(v["version"].is_u64());
         assert!(v.get("format").is_none(), "the wire stays {{version, todos}}");
-        s.start("t1", at(9, 5)).unwrap();
+        s.start("t1", at(9, 5), false).unwrap();
         assert_eq!(serde_json::to_value(s.list()).unwrap()["todos"][0]["state"], "active");
         s.hold("t1", at(9, 6)).unwrap();
         assert_eq!(serde_json::to_value(s.list()).unwrap()["todos"][0]["state"], "held");
