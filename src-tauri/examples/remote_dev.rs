@@ -4,7 +4,12 @@
 //!
 //! ```text
 //! cargo run --manifest-path src-tauri/Cargo.toml --example remote_dev -- [--port 47699] [--src <dir>]
+//!     [--demo main|first|hold|error|env] [--root <missing or empty dir>]
 //! ```
+//!
+//! - `--demo <scene>`: example screens for the user guide (`docs/guide/images/`) — see `mod demo`.
+//!   `--root` puts the workspace there (so on-screen paths read like an example) and removes it
+//!   when the example ends with Enter.
 //!
 //! - Everything lives in a new temp folder (workspaceRoot, appdata, remote settings): the real
 //!   `%APPDATA%\agentboard` and any operational `.agentboard` are never touched.
@@ -91,18 +96,33 @@ impl PtySink for HubSink {
     }
 }
 
-fn args() -> (u16, PathBuf) {
-    let mut port = DEFAULT_PORT;
-    let mut src = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../src"));
+struct Args {
+    port: u16,
+    src: PathBuf,
+    /// `--demo <scene>`: example data for the user guide screenshots (see `demo`).
+    demo: Option<String>,
+    /// `--root <dir>`: workspace root (must be missing or empty; removed at the end) — so paths
+    /// on screen read like an example instead of a temp folder under the user profile.
+    root: Option<PathBuf>,
+}
+
+fn args() -> Args {
+    let mut a = Args { port: DEFAULT_PORT, src: PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../src")), demo: None, root: None };
     let mut it = std::env::args().skip(1);
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--port" => port = it.next().and_then(|p| p.parse().ok()).expect("--port <1..65535>"),
-            "--src" => src = PathBuf::from(it.next().expect("--src <dir>")),
-            other => panic!("unknown argument {other} (use --port N, --src DIR)"),
+    while let Some(x) = it.next() {
+        match x.as_str() {
+            "--port" => a.port = it.next().and_then(|p| p.parse().ok()).expect("--port <1..65535>"),
+            "--src" => a.src = PathBuf::from(it.next().expect("--src <dir>")),
+            "--demo" => {
+                let s = it.next().expect("--demo <scene>");
+                assert!(demo::SCENES.contains(&s.as_str()), "--demo: one of {:?}", demo::SCENES);
+                a.demo = Some(s);
+            }
+            "--root" => a.root = Some(PathBuf::from(it.next().expect("--root <dir>"))),
+            other => panic!("unknown argument {other} (use --port N, --src DIR, --demo SCENE, --root DIR)"),
         }
     }
-    (port, src)
+    a
 }
 
 fn write(path: PathBuf, text: &str) {
@@ -111,9 +131,14 @@ fn write(path: PathBuf, text: &str) {
 }
 
 fn main() {
-    let (port, src) = args();
+    let Args { port, src, demo: scene, root: given_root } = args();
     let tmp = tempfile::Builder::new().prefix("agentboard-remote-dev-").tempdir().expect("temp folder");
-    let (root, appdata, remote_dir) = (tmp.path().join("workspace"), tmp.path().join("appdata"), tmp.path().join("remote"));
+    if let Some(r) = &given_root {
+        let non_empty = r.exists() && std::fs::read_dir(r).map(|mut d| d.next().is_some()).unwrap_or(true);
+        assert!(!non_empty, "--root {} 가 비어 있지 않습니다 — 없는 폴더나 빈 폴더를 주세요", r.display());
+    }
+    let root = given_root.clone().unwrap_or_else(|| tmp.path().join("workspace"));
+    let (appdata, remote_dir) = (tmp.path().join("appdata"), tmp.path().join("remote"));
     for d in [&root, &appdata, &remote_dir, &root.join("dev"), &root.join("billing")] {
         std::fs::create_dir_all(d).unwrap();
     }
@@ -125,12 +150,14 @@ fn main() {
             {"pane": {"name": "left", "agent": "cmd", "focus": true}},
             {"pane": {"name": "right", "agent": "cmd"}}]}}"#,
     );
-    write(
-        root.join(".agentboard/config.json"),
-        r#"{"dispatcher": {"agent": "claude", "template": "dispatcher-inbox"},
+    let config = match &scene {
+        Some(s) => demo::prepare(s, &root, tmp.path()),
+        None => r#"{"dispatcher": {"agent": "claude", "template": "dispatcher-inbox"},
             "tabs": [{"name": "dev", "dir": "dev", "template": "dev-two"},
-                     {"name": "billing", "role": "manager", "dir": "billing"}]}"#,
-    );
+                     {"name": "billing", "role": "manager", "dir": "billing"}]}"#
+            .to_string(),
+    };
+    write(root.join(".agentboard/config.json"), &config);
     let _ = app_lib::memo::ensure(&root);
     let loaded = load_all(&appdata);
     if !loaded.errors.is_empty() {
@@ -154,10 +181,15 @@ fn main() {
     ));
     let _ = sink.state.set(Arc::downgrade(&state));
 
-    // role panes would run a real `claude`: shown as not started; all others via the launcher
+    // role panes would run a real `claude`: shown as not started (with --demo they run the
+    // stand-in that prints example output); all others via the launcher
     let initial = {
         let mut ws = state.ws.lock().unwrap();
-        let roles: Vec<String> = ws.panes.values().filter(|p| p.role.is_some()).map(|p| p.id.clone()).collect();
+        let roles: Vec<String> = if scene.is_some() {
+            Vec::new()
+        } else {
+            ws.panes.values().filter(|p| p.role.is_some()).map(|p| p.id.clone()).collect()
+        };
         for id in &roles {
             ws.set_status(id, PaneStatus::Failed { message: "개발용 예제(remote_dev)는 역할 창을 띄우지 않습니다".into() });
         }
@@ -187,8 +219,15 @@ fn main() {
         });
     }
 
+    if let Some(s) = &scene {
+        demo::seed(&state, &root, s);
+    }
+
     // an item of Manager "billing" with a linked issue: 「자료 저장」 → upload has a target
     let item = (|| -> Result<String, String> {
+        if scene.is_some() {
+            return Err("--demo 에서는 만들지 않음".into());
+        }
         let id = state.inbox.post_system("billing", "원격 업로드 시험 항목", vec!["원격 화면에서 자료 저장(업로드) 확인".into()], vec![])?;
         let (iid, idir) = app_lib::issues::create(&root.join("billing"), "원격 업로드", chrono::Local::now().date_naive())?;
         let caller = app_lib::control::Caller {
@@ -202,7 +241,7 @@ fn main() {
         state.inbox.link_issue(&caller, &id, &iid, &idir)?;
         Ok(id)
     })();
-    if let Err(e) = &item {
+    if let (Err(e), None) = (&item, &scene) {
         eprintln!("[remote_dev] 업로드 시험 항목을 만들지 못했습니다: {e}");
     }
 
@@ -221,6 +260,9 @@ fn main() {
     println!("[remote_dev] 토큰: {token}");
     println!("[remote_dev] 화면 파일: {}", src.display());
     println!("[remote_dev] 임시 폴더: {}", tmp.path().display());
+    if given_root.is_some() {
+        println!("[remote_dev] 작업 루트: {} (끝낼 때 지움 — Ctrl+C 로 끝내면 남음)", root.display());
+    }
     if let Ok(id) = &item {
         println!("[remote_dev] 업로드 시험 항목: {id} (담당 billing, 이슈 연결됨)");
     }
@@ -237,5 +279,299 @@ fn main() {
     server.stop();
     state.pty.kill_all();
     drop(rt);
+    if given_root.is_some() {
+        std::thread::sleep(std::time::Duration::from_millis(500)); // terminals let go of their cwd
+        if let Err(e) = std::fs::remove_dir_all(&root) {
+            eprintln!("[remote_dev] {} 를 지우지 못했습니다 — {e}", root.display());
+        }
+    }
     println!("[remote_dev] 끝 — 임시 폴더를 지웁니다.");
+}
+
+/// `--demo <scene>`: example screens for the user guide (`docs/guide/images/`). Example data
+/// only — made through the same MCP tool functions the role sessions call (`mcp_tools::call`).
+/// Role panes run a stand-in for `claude` (a `.cmd` in the temp folder) that prints example
+/// output and waits, so no real session starts and nothing reaches one.
+mod demo {
+    use super::write;
+    use app_lib::control::Caller;
+    use app_lib::mcp_tools;
+    use app_lib::roles::Role;
+    use app_lib::workspace::{Pane, PaneStatus};
+    use app_lib::AppState;
+    use serde_json::{json, Value};
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    /// main = the everyday screen · first = right after the first start · hold = 전달 멈춤 with
+    /// held items · error = a broken template ([설정 오류]) · env = a failing envRequire check.
+    pub const SCENES: &[&str] = &["main", "first", "hold", "error", "env"];
+
+    const FAKE_CMD: &str = "@echo off\r\nchcp 65001 >nul\r\nif exist \"%~dp0out\\%~2.txt\" (type \"%~dp0out\\%~2.txt\") else (echo example session %~2)\r\n:w\r\npause >nul\r\ngoto w\r\n";
+
+    /// Session name → example output (`{c}` cyan, `{y}` yellow, `{d}` dim, `{b}` bold, `{r}` reset).
+    const OUTPUTS: &[(&str, &str)] = &[
+        (
+            "dispatcher",
+            "{d}설명서용 예시 화면 — 실제 Claude 세션이 아니라 예시 출력입니다{r}\n\n\
+             {c}●{r} 시작 리뷰를 마쳤습니다.\n  - 인박스: 새 항목 1, 진행 중 3, 종료 제안됨 1\n  - 할일: 진행 2, 보류 1\n  - 환경 점검: 이상 없음\n\n\
+             {c}●{r} billing 이 '거래처 계약 갱신 검토' 종료를 제안했습니다.\n  인박스에서 내용을 보고 c 로 확인해 주세요.\n\n{b}>{r} ",
+        ),
+        (
+            "billing",
+            "{d}billing Manager — 설명서용 예시 출력{r}\n\n\
+             {c}●{r} 할일 '12월 정산 리포트 초안' 진행 중\n  - 팀 batch 를 만들었습니다 — 리드 1, 팀원 2\n  - 11월 데이터 추출 끝, 표 정리 중\n\n\
+             {c}●{r} '거래처 계약 갱신 검토' — 최종 의견과 함께 종료를 제안했습니다\n\n\
+             {y}●{r} 결정이 필요합니다: 환불 예외 3건 승인 여부\n  → 인박스 '환불 요청 3건 확인' 참고\n\n{b}>{r} ",
+        ),
+        (
+            "billing-batch-lead",
+            "{d}팀 batch 리드 — 설명서용 예시 출력{r}\n\n\
+             {c}●{r} brief.md 를 읽고 일을 나눴습니다.\n  - m1: 거래처별 정산 표\n  - m2: 요약 문단, 차트\n\n\
+             {c}●{r} m1 결과 검토 — 합계 1건 불일치, 다시 확인 요청\n\n{b}>{r} ",
+        ),
+        ("billing-batch-m1", "{d}팀 batch 팀원 m1 — 설명서용 예시 출력{r}\n\n{c}●{r} 거래처별 정산 표 작성 중 (12/18 거래처)\n\n{b}>{r} "),
+        ("billing-batch-m2", "{d}팀 batch 팀원 m2 — 설명서용 예시 출력{r}\n\n{c}●{r} 요약 문단 초안 끝, 차트 만드는 중\n\n{b}>{r} "),
+    ];
+
+    const FIRST_REVIEW: &str = "{d}설명서용 예시 화면 - 실제 Claude 세션이 아니라 예시 출력입니다{r}\n\n\
+         {c}●{r} 시작 리뷰를 마쳤습니다.\n  - 환경 점검: 이상 없음\n  - 인박스: 비어 있음\n  - 업무 탭: 아직 없음\n\n\
+         {c}●{r} 업무 탭을 만들려면 Alt+n 마법사를 쓰거나,\n  폴더 이름과 함께 말씀해 주세요.\n\n{b}>{r} ";
+    const ENV_REVIEW: &str = "{d}설명서용 예시 화면 - 실제 Claude 세션이 아니라 예시 출력입니다{r}\n\n\
+         {c}●{r} 시작 리뷰 - 환경 점검에서 1개가 실패했습니다.\n  - holla: 없음, 필수 (handover 의 슬랙 확인에 필요)\n\n\
+         {y}●{r} 설치할까요? 승인하시면 안내대로 설치합니다.\n  handover 를 쓰지 않으면 config.json 에\n  \"envRequire\": [] 를 넣으면 이 점검이 빠집니다.\n\n{b}>{r} ";
+
+    fn ansi(s: &str) -> String {
+        s.replace("{c}", "\x1b[36m")
+            .replace("{y}", "\x1b[33m")
+            .replace("{d}", "\x1b[2m")
+            .replace("{b}", "\x1b[1m")
+            .replace("{r}", "\x1b[0m")
+            .replace('\n', "\r\n")
+    }
+
+    /// Files of the scene; returns config.json.
+    pub fn prepare(scene: &str, root: &Path, tmp: &Path) -> String {
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        let fake = tmp.join("fake-claude");
+        write(fake.join("claude-demo.cmd"), FAKE_CMD);
+        for (name, text) in OUTPUTS {
+            write(fake.join("out").join(format!("{name}.txt")), &ansi(text));
+        }
+        // the dispatcher's review matches what the scene shows
+        let review = match scene {
+            "first" => Some(FIRST_REVIEW),
+            "env" => Some(ENV_REVIEW),
+            _ => None,
+        };
+        if let Some(text) = review {
+            write(fake.join("out").join("dispatcher.txt"), &ansi(text));
+        }
+        let mut profile: Value = serde_json::from_str(include_str!("../defaults/agents/claude.json")).unwrap();
+        profile["cmd"] = json!(fake.join("claude-demo.cmd").to_string_lossy());
+        write(root.join(".agentboard/agents/claude.json"), &serde_json::to_string_pretty(&profile).unwrap());
+        if scene == "error" {
+            // a missing comma: 「설정 오류」 with file:line:col
+            write(
+                root.join(".agentboard/templates/report.json"),
+                "{\n  \"name\": \"report\",\n  \"layout\": { \"pane\": { \"name\": \"main\" \"agent\": \"cmd\" } }\n}\n",
+            );
+        }
+        if scene == "first" {
+            return json!({ "dispatcher": { "agent": "claude", "template": "dispatcher-inbox" }, "envRequire": [] }).to_string();
+        }
+        let env = if scene == "env" {
+            // the default item (config.rs default_env_require), with a check that always fails
+            let mut d = serde_json::to_value(app_lib::config::default_env_require()).unwrap();
+            d[0]["check"] = json!("exit 1");
+            d
+        } else {
+            json!([])
+        };
+        json!({
+            "dispatcher": { "agent": "claude", "template": "dispatcher-inbox" },
+            "defaultGroup": "work",
+            "groups": { "split": "horizontal", "sizes": [50, 50], "children": [
+                { "group": { "name": "control", "tabs": ["dispatcher"] } },
+                { "group": { "name": "work", "tabs": ["dev", "billing"] } }
+            ] },
+            "tabs": [
+                { "name": "dev", "dir": "dev", "template": "dev-two" },
+                { "name": "billing", "role": "manager", "dir": "billing", "template": "manager" }
+            ],
+            "envRequire": env
+        })
+        .to_string()
+    }
+
+    fn wait_pane(state: &AppState, f: impl Fn(&Pane) -> bool) -> Pane {
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(p) = state.ws.lock().unwrap().panes.values().find(|p| f(p) && matches!(p.status, PaneStatus::Running)) {
+                return p.clone();
+            }
+            assert!(Instant::now() < until, "[demo] 창이 시작되지 않았습니다");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    fn caller(state: &AppState, p: &Pane) -> Caller {
+        let tab_name = state.ws.lock().unwrap().tabs.get(&p.tab).map(|t| t.name.clone()).unwrap_or_default();
+        Caller {
+            pane: p.id.clone(),
+            role: p.role.expect("role pane"),
+            tab: p.tab.clone(),
+            tab_name,
+            team: p.team.clone(),
+            session_name: p.session_name.clone().unwrap_or_default(),
+        }
+    }
+
+    fn call(state: &AppState, c: &Caller, tool: &str, args: Value) -> Value {
+        mcp_tools::call(state, c, tool, args).unwrap_or_else(|e| panic!("[demo] {tool}: {e}"))
+    }
+
+    /// `inbox_post` → the new item id (the tool returns it as text or in an object).
+    fn post(state: &AppState, m: &Caller, title: &str, check: &[&str], risk: &[&str], source: &str) -> String {
+        let before: Vec<String> = state.inbox.list(true).items.iter().map(|i| i.id.clone()).collect();
+        call(state, m, "inbox_post", json!({ "title": title, "check": check, "risk": risk, "source": source }));
+        state
+            .inbox
+            .list(true)
+            .items
+            .iter()
+            .find(|i| !before.contains(&i.id) && i.title == title)
+            .map(|i| i.id.clone())
+            .unwrap_or_else(|| panic!("[demo] posted item not found: {title}"))
+    }
+
+    pub fn seed(state: &AppState, root: &Path, scene: &str) {
+        if scene == "first" {
+            return;
+        }
+        let pause = || std::thread::sleep(Duration::from_millis(1100)); // distinct timeline seconds
+        let mgr = wait_pane(state, |p| p.role == Some(Role::Manager));
+        let disp = wait_pane(state, |p| p.role == Some(Role::Dispatcher));
+        let (m, d) = (caller(state, &mgr), caller(state, &disp));
+
+        let memo = format!(
+            "{}\n- 12월 정산 리포트 초안 — billing\n- 환불 예외 3건 결정\n- 월말 마감 체크리스트 확인 — billing\n",
+            app_lib::memo::DEFAULT_MEMO.trim_end()
+        );
+        app_lib::memo::save(root, &state.memo, &memo).unwrap();
+
+        // done: posted, proposed, confirmed
+        let done = post(state, &m, "세금계산서 발행 오류 문의", &["오류가 난 발행 건 확인"], &["없음"], "메일 「발행 오류」, 11-27 10:02");
+        call(state, &m, "inbox_propose_close", json!({ "item": done, "final_opinion": "대행사 쪽 일시 장애였고 재발행으로 끝났습니다." }));
+        state.inbox.confirm_done(&done).unwrap();
+        pause();
+
+        // close proposed (its todo ends with the proposal → 완료한 업무)
+        let renew = post(
+            state,
+            &m,
+            "거래처 계약 갱신 검토",
+            &["갱신 조건 중 바뀐 3가지", "자동 갱신 조항 유지 여부"],
+            &["단가 5% 인상"],
+            "메일 「계약 갱신 안내」, 11-28 14:20",
+        );
+        call(state, &d, "todo_add", json!({ "owner": "billing", "title": "계약 갱신 조건 비교", "text": "작년 계약서와 비교", "item": renew }));
+        pause();
+        call(state, &m, "inbox_note", json!({ "item": renew, "text": "작년 계약서와 비교 끝 — 바뀐 것은 단가 조항 하나" }));
+        call(
+            state,
+            &m,
+            "inbox_propose_close",
+            json!({ "item": renew, "final_opinion": "바뀐 것은 단가 조항뿐이고 내부 기준(7%) 안입니다. 이대로 갱신해도 됩니다." }),
+        );
+        pause();
+
+        // in progress with an issue folder, files, a todo and a progress note with a PR link
+        let report = post(
+            state,
+            &m,
+            "12월 정산 리포트 초안",
+            &["거래처별 합계가 원장과 맞는지", "전월 대비 증감 설명"],
+            &["거래처 1곳 데이터가 늦게 옴"],
+            "슬랙 #billing, 11-30 17:05",
+        );
+        let issue = call(state, &m, "issue_create", json!({ "item": report, "title": "12월 정산 리포트" }));
+        call(state, &d, "todo_add", json!({ "owner": "billing", "title": "12월 정산 리포트 초안", "text": "지난달 양식 그대로, 금요일까지", "item": report, "top": true }));
+        pause();
+        state
+            .inbox
+            .add_bytes(&report, "11월-원장-발췌.csv", "거래처,금액\nA사,1200000\nB사,830000\n".as_bytes(), app_lib::inbox::Target::Input, &root.join("billing"))
+            .unwrap();
+        let idir = state
+            .inbox
+            .get(&report)
+            .and_then(|i| i.issue_path.clone())
+            .unwrap_or_else(|| panic!("[demo] issue path: {issue}"));
+        write(std::path::PathBuf::from(idir).join("output").join("리포트-초안.md"), REPORT_MD);
+        call(
+            state,
+            &m,
+            "inbox_note",
+            json!({ "item": report, "text": "표 정리 끝, 검토 요청 https://github.com/example/billing/pull/42" }),
+        );
+        pause();
+
+        // a todo without an item (the app makes one) and a held one
+        call(state, &d, "todo_add", json!({ "owner": "billing", "title": "환불 정책 문서 정리", "text": "" }));
+        let held = call(state, &d, "todo_add", json!({ "owner": "billing", "title": "월말 마감 체크리스트 갱신", "text": "새 항목 2개 추가" }));
+        let held_id = held["todo"].as_str().unwrap_or_else(|| panic!("[demo] todo id: {held}")).to_string();
+        call(state, &d, "todo_hold", json!({ "todo": held_id }));
+        pause();
+
+        // a new item and a decision request (⚠ on the billing tab)
+        post(
+            state,
+            &m,
+            "환불 요청 3건 확인",
+            &["환불 사유가 정책 예외인지", "결제 수단별 처리 기한"],
+            &["처리 기한 12-03"],
+            "슬랙 #cs-refund, 12-01 09:12",
+        );
+        call(state, &m, "need_user", json!({ "reason": "환불 예외 3건 승인 여부를 정해 주세요" }));
+        // everything read but the newest item
+        for it in state.inbox.list(false).items.iter().filter(|i| i.title != "환불 요청 3건 확인") {
+            let _ = state.inbox.mark_read(&it.id);
+        }
+
+        // team batch: brief/roster, a lead and two members
+        let teams = root.join("billing").join("teams").join("batch");
+        write(teams.join("brief.md"), BRIEF_MD);
+        write(teams.join("roster.md"), ROSTER_MD);
+        let lead = call(state, &m, "hire_lead", json!({ "team": "batch", "brief_path": "teams/batch/brief.md" }));
+        let lead_pane = lead["pane"].as_str().unwrap().to_string();
+        let lp = wait_pane(state, |p| p.id == lead_pane);
+        let l = caller(state, &lp);
+        for _ in 0..2 {
+            call(state, &l, "hire_member", json!({}));
+        }
+
+        if scene == "env" {
+            // the app probes at start; the example only for this scene (holla's check fails)
+            app_lib::envcheck::refresh(state);
+        }
+        if scene == "hold" {
+            // only the two items below arrive during the mode (the rest were already read)
+            for it in state.inbox.list(false).items {
+                let _ = state.inbox.mark_read(&it.id);
+            }
+            // mode and item times are minute stamps: start the mode in the next minute
+            let minute = chrono::Local::now().format("%H:%M").to_string();
+            while chrono::Local::now().format("%H:%M").to_string() == minute {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            app_lib::focus::set(state, app_lib::focus::FocusMode::Hold).unwrap();
+            pause();
+            post(state, &m, "거래처 B 세금계산서 재발행 요청", &["재발행 사유"], &["없음"], "메일 「재발행 요청」, 12-01 10:40");
+            post(state, &m, "결제 대행사 점검 공지 (12-05)", &["점검 시간대 결제 실패 안내 필요 여부"], &["없음"], "메일 「정기 점검 안내」, 12-01 10:45");
+        }
+    }
+
+    const REPORT_MD: &str = "# 12월 정산 리포트 (초안)\n\n설명서용 예시 문서입니다.\n\n## 요약\n\n- 거래처 18곳, 합계 2,030,000원\n- 전월 대비 4% 증가 — B사 신규 계약\n\n## 흐름\n\n```mermaid\nflowchart LR\n    A[원장 추출] --> B[거래처별 표]\n    B --> C{합계 일치?}\n    C -- 예 --> D[요약·차트]\n    C -- 아니오 --> B\n    D --> E[리포트 초안]\n```\n\n## 남은 일\n\n1. 늦게 온 거래처 1곳 반영\n2. 차트 색 맞추기\n";
+    const BRIEF_MD: &str = "상태: 진행 중\n\n# 팀 batch — 12월 정산 리포트 초안\n\n- 맡긴 이: billing (Manager)\n- 목표: 거래처별 정산 표와 요약 문단·차트로 리포트 초안을 만든다.\n- 산출물: issues/ 의 12월 정산 리포트 output/\n- 완료 기준: 합계가 원장과 맞고, 전월 대비 증감 설명이 있다.\n";
+    const ROSTER_MD: &str = "# roster — 팀 batch\n\n- 리드: billing-batch-lead\n- m1: 거래처별 정산 표\n- m2: 요약 문단·차트\n";
 }
