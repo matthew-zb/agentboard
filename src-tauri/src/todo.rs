@@ -64,8 +64,8 @@ impl Todo {
         self.state != TodoState::Done
     }
 
-    /// 진행·보류: the owner Manager was told to do it, so it hears hold/resume/done/cancel
-    /// (a waiting todo was never sent).
+    /// 진행·보류: the owner Manager was told to do it, so it hears 「취소」 when it leaves the
+    /// list (a waiting todo was never sent). 「완료」 goes from any state (`todo_ops::done`).
     pub fn is_underway(&self) -> bool {
         matches!(self.state, TodoState::Active | TodoState::Held)
     }
@@ -382,17 +382,15 @@ impl TodoStore {
         })
     }
 
-    /// 대기·진행·보류 → 완료 (`todo_done`): an open hold is settled, `ended` = now. Also the
-    /// state it had (only 진행·보류 is told to the owner).
-    pub fn done(&self, id: &str, now: DateTime<Local>) -> Result<(Todo, TodoState), String> {
+    /// 대기·진행·보류 → 완료 (`todo_done`): an open hold is settled, `ended` = now.
+    pub fn done(&self, id: &str, now: DateTime<Local>) -> Result<Todo, String> {
         self.mutate(|f| {
             let t = f.todos.iter_mut().find(|t| t.id == id).ok_or_else(|| not_found(id))?;
-            let was = t.state;
-            if was == TodoState::Done {
+            if t.state == TodoState::Done {
                 return Err(finished(id));
             }
             end(t, now);
-            Ok(((t.clone(), was), true))
+            Ok((t.clone(), true))
         })
     }
 
@@ -623,8 +621,9 @@ pub enum Notice {
     Done,
 }
 
-/// `todo_hold` / `todo_resume` / `todo_done` / `todo_remove`·`todo_clear` of an underway
-/// (진행·보류) todo → the owner Manager.
+/// → the owner Manager: `todo_hold` / `todo_resume` / `todo_remove`·`todo_clear` of an underway
+/// (진행·보류) todo, one line; `todo_done` from any state (완료 = 종료, Q2), with a second line
+/// that tells it to tidy up.
 pub fn notice_message(n: Notice, t: &Todo) -> String {
     let w = match n {
         Notice::Hold => "보류",
@@ -632,7 +631,12 @@ pub fn notice_message(n: Notice, t: &Todo) -> String {
         Notice::Cancel => "취소",
         Notice::Done => "완료",
     };
-    format!("[AgentBoard] 할일 {w} — 항목 {}: {}", t.item, one_line(&t.title))
+    let head = format!("[AgentBoard] 할일 {w} — 항목 {}: {}", t.item, one_line(&t.title));
+    match n {
+        Notice::Done => format!("{head}
+사용자가 이 할일을 완료로 처리했다. 마무리 정리하고, 항목 전체가 끝났으면 inbox_propose_close."),
+        _ => head,
+    }
 }
 
 #[cfg(test)]
@@ -770,16 +774,16 @@ mod tests {
         s.hold("t2", at(9, 30)).unwrap();
         assert_eq!(s.start("t2", at(9, 31), false).unwrap_err(), "보류 중인 할일입니다 — todo_resume으로 재개하세요: t2");
         assert!(s.start("nope", at(9, 31), false).unwrap_err().contains("찾을 수 없습니다"));
-        // done from held: the hold settles, elapsed fixed; the state it had comes back
-        let (t, was) = s.done("t2", at(10, 0)).unwrap();
-        assert_eq!((was, t.state, t.held_ms, t.held_since.clone(), t.ended.clone()), (TodoState::Held, TodoState::Done, 1_800_000, None, Some(stamp(at(10, 0)))));
+        // done from held: the hold settles, elapsed fixed
+        let t = s.done("t2", at(10, 0)).unwrap();
+        assert_eq!((t.state, t.held_ms, t.held_since.clone(), t.ended.clone()), (TodoState::Done, 1_800_000, None, Some(stamp(at(10, 0)))));
         assert_eq!(elapsed_ms(&t, at(12, 0)), 1_800_000);
         // done straight from waiting: no start, elapsed 0
-        let (t, was) = s.done("t1", at(10, 0)).unwrap();
-        assert_eq!((was, t.state, t.started.clone()), (TodoState::Waiting, TodoState::Done, None));
+        let t = s.done("t1", at(10, 0)).unwrap();
+        assert_eq!((t.state, t.started.clone()), (TodoState::Done, None));
         // done from active
         s.start("t3", at(10, 0), false).unwrap();
-        assert_eq!(s.done("t3", at(11, 0)).unwrap().1, TodoState::Active);
+        assert_eq!(s.done("t3", at(11, 0)).unwrap().ended, Some(stamp(at(11, 0))));
         // a done todo refuses everything
         for e in [s.start("t1", at(12, 0), false).unwrap_err(), s.done("t1", at(12, 0)).unwrap_err(), s.hold("t1", at(12, 0)).unwrap_err()] {
             assert_eq!(e, "끝난 할일입니다: t1");
@@ -1002,7 +1006,12 @@ mod tests {
         let mut empty = sample();
         empty.text.clear();
         assert!(start_message(&empty, 1, 1).contains("\n지시: (없음 — 제목대로)\n"));
-        assert_eq!(notice_message(Notice::Done, &t), "[AgentBoard] 할일 완료 — 항목 20261130-091205-a1b2: 정산 재실행");
+        assert_eq!(
+            notice_message(Notice::Done, &t),
+            "[AgentBoard] 할일 완료 — 항목 20261130-091205-a1b2: 정산 재실행
+사용자가 이 할일을 완료로 처리했다. 마무리 정리하고, 항목 전체가 끝났으면 inbox_propose_close.",
+            "완료 = 종료 (Q2): two lines, the owner tidies up"
+        );
         assert_eq!(first_message(&t), "[AgentBoard] 할일 먼저 — 항목 20261130-091205-a1b2: 정산 재실행 — 다른 일보다 먼저 하라.");
         assert_eq!(notice_message(Notice::Hold, &t), "[AgentBoard] 할일 보류 — 항목 20261130-091205-a1b2: 정산 재실행");
         assert_eq!(notice_message(Notice::Resume, &t), "[AgentBoard] 할일 재개 — 항목 20261130-091205-a1b2: 정산 재실행");

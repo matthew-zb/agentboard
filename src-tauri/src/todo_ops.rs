@@ -3,9 +3,10 @@
 //! `todo_add` records it as 대기 (the inbox item gets a 「등록」 line, its state stays, nobody is
 //! told); `todo_start` (「N번 진행」) makes it 진행, the item in progress, and tells the owner
 //! Manager itself with an app message (`bridge::send`, sender `agentboard`), not through the
-//! dispatcher; `todo_done` ends it. Hold / resume / done / cancel of an underway (진행·보류) todo
-//! are told the same way — a waiting one was never sent, so it hears nothing — and a returned
-//! `warning` says when a notice could not be queued. Refusals record nothing. One 진행 at a time
+//! dispatcher; `todo_done` ends it (완료 = 종료) and the owner hears 「완료」 from any state, a
+//! waiting one too. Hold / resume / cancel of an underway (진행·보류) todo are told the same way —
+//! a waiting one was never sent, so a cancel is silent — and a returned `warning` says when a
+//! notice could not be queued. Refusals record nothing. One 진행 at a time
 //! (contract §11.1): start / resume refuse while another todo is active ([`START_HOLDS_ACTIVE`]).
 //! Locks: `ws` (released) → inbox → todos → bridge, one at a time, never nested.
 
@@ -105,13 +106,11 @@ pub(crate) fn start_with(state: &AppState, id: &str, hold_active: bool) -> Resul
     Ok(with_warning(v, warnings))
 }
 
-/// 대기·진행·보류 → 완료 on the user's word; the owner hears 「완료」 only for an underway one.
+/// 대기·진행·보류 → 완료 on the user's word (「완료」·「종료」, Q2 2026-12-02): the owner hears
+/// 「완료」 from any state — a waiting one too — and tidies up.
 pub fn done(state: &AppState, id: &str) -> Result<Value, String> {
-    let (t, was) = state.todos.done(id, Local::now())?;
-    let warning = match was {
-        TodoState::Active | TodoState::Held => tell(state, &t, &todo::notice_message(Notice::Done, &t)),
-        _ => None,
-    };
+    let t = state.todos.done(id, Local::now())?;
+    let warning = tell(state, &t, &todo::notice_message(Notice::Done, &t));
     Ok(with_warning(json!({"todo": t.id, "state": "done"}), warning))
 }
 

@@ -313,7 +313,7 @@ fn implemented() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "todo_done",
-            description: "사용자가 끝났다고 확인했을 때만 할일을 완료로 바꿉니다(경과 고정, 대기 중인 할일도 됨). 진행·보류 중이던 것이면 담당 Manager에게 「완료」 알림. 인박스 항목 상태는 바꾸지 않습니다. 반환: {todo, state:\"done\"}.",
+            description: "사용자가 그 할일을 완료·종료라고 할 때만 할일을 완료로 바꿉니다(경과 고정). 대기·진행·보류 어디서든 완료하고 담당 Manager에게 「완료」 알림(마무리 정리, 항목 전체가 끝났으면 inbox_propose_close). 인박스 항목 상태는 바꾸지 않습니다. 반환: {todo, state:\"done\"}.",
             input_schema: todo_id_schema(),
         },
         ToolDef {
@@ -2403,9 +2403,12 @@ mod tests {
         assert_eq!((f.state.inbox.get(&y).unwrap().state, todo_state(&f, "t4")), (ItemState::Done, TodoState::Active));
     }
 
-    /// Contract §1: todo_done from any open state; 「완료」 only for 진행·보류; the item untouched.
+    /// Contract §11.1 (Q2 완료 = 종료): todo_done from any open state, and the owner hears the
+    /// two-line 「완료」 every time — a waiting todo too; the item untouched.
     #[test]
-    fn todo_done_tells_the_owner_only_for_an_underway_todo() {
+    fn todo_done_tells_the_owner_from_any_state() {
+        let desc = list(Role::Dispatcher).into_iter().find(|t| t.name == "todo_done").unwrap().description;
+        assert!(desc.contains("완료·종료") && desc.contains("대기·진행·보류 어디서든"), "{desc}");
         let f = fx(TWO_MANAGERS);
         let x = post(&f, "billing", "X");
         for t in ["a", "b", "c"] {
@@ -2417,12 +2420,14 @@ mod tests {
         let n = queued(&f, "billing").len();
         let r = f.call("dispatcher", "todo_done", json!({"todo": "t1"})).unwrap();
         assert_eq!(r, json!({"todo": "t1", "state": "done"}));
-        assert_eq!(queued(&f, "billing").len(), n, "a waiting todo was never sent: no notice");
+        let done = |title: &str| format!("[AgentBoard] 할일 완료 — 항목 {x}: {title}
+사용자가 이 할일을 완료로 처리했다. 마무리 정리하고, 항목 전체가 끝났으면 inbox_propose_close.");
+        assert_eq!(queued(&f, "billing")[n..], [done("a")], "waiting: 1 notice");
         f.call("dispatcher", "todo_done", json!({"todo": "t2"})).unwrap();
-        assert_eq!(queued(&f, "billing").last().unwrap(), &format!("[AgentBoard] 할일 완료 — 항목 {x}: b"));
+        assert_eq!(queued(&f, "billing")[n + 1..], [done("b")], "active: 1 notice");
         f.call("dispatcher", "todo_done", json!({"todo": "t3"})).unwrap();
-        assert_eq!(queued(&f, "billing").last().unwrap(), &format!("[AgentBoard] 할일 완료 — 항목 {x}: c"));
-        assert_eq!(queued(&f, "billing").len(), n + 2);
+        assert_eq!(queued(&f, "billing")[n + 2..], [done("c")], "held: 1 notice");
+        assert!(queued(&f, "dispatcher").is_empty(), "straight to the owner");
         assert_eq!(f.state.inbox.get(&x).unwrap().state, ItemState::InProgress, "the item is the user's 완료 확인");
         assert_eq!(f.call("dispatcher", "todo_done", json!({"todo": "t1"})).unwrap_err(), "끝난 할일입니다: t1");
         assert!(f.call("dispatcher", "todo_done", json!({"todo": "nope"})).unwrap_err().contains("찾을 수 없습니다"));
