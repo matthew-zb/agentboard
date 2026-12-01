@@ -12,10 +12,11 @@
 
 use crate::inbox::{self, one_line};
 use chrono::{DateTime, FixedOffset, Local, SecondsFormat};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 pub const TODO_CHANGED: &str = "todo-changed";
 pub const TODO_FILE: &str = ".agentboard/todo.json";
@@ -498,6 +499,16 @@ fn with_position(f: &TodoFile, t: Todo) -> (Todo, usize, usize) {
 
 // ───────────────────────── titles, instructions, messages (spec §5) ─────────────────────────
 
+/// The head number of a title — the user's 「N번」 (contract §8: `6. Keep` → `6`, `23) LCD` →
+/// `23`, `c54e-1. keep` → `c54e-1`; `1.5V 측정`, `OTA 정리` → none): digits, or letters/digits
+/// joined by hyphens, then `.`/`)`, whitespace and more title. The same rule as `titleNumber` in
+/// src/todo-logic.js (change both together).
+pub fn title_number(title: &str) -> Option<&str> {
+    static RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\s*([0-9]+|[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+)[.)]\s+\S").expect("title number regex"));
+    RE.captures(title).and_then(|c| c.get(1)).map(|m| m.as_str())
+}
+
 /// One line, 1..=[`crate::mcp_tools::TITLE_MAX`] characters.
 pub fn clean_title(s: &str) -> Result<String, String> {
     let t = one_line(s);
@@ -892,6 +903,28 @@ mod tests {
         assert_eq!(notice_message(Notice::Hold, &t), "[AgentBoard] 할일 보류 — 항목 20261130-091205-a1b2: 정산 재실행");
         assert_eq!(notice_message(Notice::Resume, &t), "[AgentBoard] 할일 재개 — 항목 20261130-091205-a1b2: 정산 재실행");
         assert_eq!(notice_message(Notice::Cancel, &t), "[AgentBoard] 할일 취소 — 항목 20261130-091205-a1b2: 정산 재실행");
+    }
+
+    /// The same table as `titleNumber` in tests/js/todo.test.mjs (contract §8, §11.1).
+    #[test]
+    fn title_number_is_the_head_number_of_a_title() {
+        let rows = [
+            ("6. Keep-alive 점검", Some("6")),
+            ("c54e-1. keep", Some("c54e-1")),
+            ("23) LCD", Some("23")),
+            ("G1-DS-3) 회로", Some("G1-DS-3")),
+            ("  7.   앞 공백", Some("7")),
+            ("1.5V 측정", None),
+            ("OTA 정리", None),
+            ("Fix. 글자만", None),
+            ("12.붙음", None),
+            ("6.", None),
+            ("6. ", None),
+            ("", None),
+        ];
+        for (title, no) in rows {
+            assert_eq!(title_number(title), no, "{title:?}");
+        }
     }
 
     #[test]
