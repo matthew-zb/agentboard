@@ -71,12 +71,15 @@ AgentBoard는 Claude Code를 [창](README.md#용어)마다 띄우는 앱입니�
 
 ## 3. 설치하기
 
-1. `…-setup.exe`를 실행합니다. 설치 마법사는 영어로 나옵니다.
-2. 마지막 화면에 「Create desktop shortcut」(바탕화면 바로 가기)과 「Run AgentBoard」 체크가 있습니다. **처음 설치라면 「Run AgentBoard」를 끄고** 「Finish」를 누릅니다.
+1. `…-setup.exe`를 실행합니다(파일 아이콘이 AgentBoard 아이콘입니다). 설치 마법사는 영어로 나옵니다.
+2. 화면을 차례로 넘깁니다. 처음 설치할 때 나오는 화면은 넷입니다.
+   1. 환영 화면: 「Next」.
+   2. 「Choose Install Location」(설치 폴더): 바꿀 일이 없으면 그대로 「Next」.
+   3. 「Choose Start Menu Folder」(시작 메뉴 폴더): 그대로 「Install」. 설치 진행 막대가 지나갑니다.
+   4. 마지막 화면: 체크 상자 둘 — 「Run AgentBoard」(지금 실행)와 「Create desktop shortcut」(바탕화면 바로 가기). **처음 설치라면 「Run AgentBoard」를 끄고** 「Finish」를 누릅니다. 바로 가기는 원하는 대로 둡니다.
    - 이유: 처음 실행할 때 [작업 루트](README.md#용어)가 정해지고 그 안에 파일이 생깁니다. 먼저 [02 §2](02-first-setup.md#2-작업-루트-정하기)로 작업 루트를 정해 두는 편이 깔끔합니다.
    - 확인: 시작 메뉴에 AgentBoard가 보입니다.
-
-   > 그림 자리: 01-installer.png — 설치 마법사 마지막 화면(바로 가기·실행 체크) (촬영 예정)
+   - 이미 설치된 판이 있으면 「Already Installed」 화면이 하나 더 나옵니다(§4의 4).
 
 3. [02 §2](02-first-setup.md#2-작업-루트-정하기)대로 작업 루트를 정한 뒤 시작 메뉴에서 AgentBoard를 실행합니다.
    - 확인: AgentBoard 창이 뜨고 `dispatcher` [탭](README.md#용어)이 보입니다. 나머지 확인은 [02 §3](02-first-setup.md#3-첫-실행)에서 합니다.

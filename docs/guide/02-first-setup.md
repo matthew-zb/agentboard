@@ -4,7 +4,7 @@
 
 설치한 뒤 처음 한 번 하는 일입니다. 작업 루트를 정하고, 첫 실행에서 생기는 파일과 화면을 확인하고, 환경 점검과 폴더 신뢰를 마친 뒤 첫 업무 탭을 만듭니다.
 
-- 이 문서의 `<작업 루트>`, 예시 작업 루트 `C:/work/guide`, 업무 탭 `billing`, 일반 탭 `dev`는 자리표시입니다. 자기 값으로 바꿔 읽으세요.
+- 이 문서의 `<작업 루트>`, 예시 작업 루트 `C:/agentboard-demo`, 업무 탭 `billing`, 일반 탭 `dev`는 자리표시입니다. 자기 값으로 바꿔 읽으세요.
 - 기술 참조(설정 키 전체)는 저장소 [README 「설정 파일」](../../README.md#설정-파일)과 [「2단계 — 상시업무 운영」](../../README.md#2단계--상시업무-운영-역할-에이전트)에 있습니다.
 
 ## 1. 무엇이 어디에 생기나
@@ -36,7 +36,7 @@ flowchart LR
         W["workspace.json<br/>배치 (앱이 저장)"]
         O["nightly.json · remote.json · run"]
     end
-    subgraph WR["작업 루트 (예: C:/work/guide)"]
+    subgraph WR["작업 루트 (예: C:/agentboard-demo)"]
         subgraph DOT[".agentboard (업무 설정)"]
             C["config.json"]
             T["templates · agents · roles"]
@@ -59,7 +59,7 @@ flowchart LR
 - 작업 루트는 `settings.json`의 `workspaceRoot`로 정합니다. 첫 실행 화면에서 묻지 않습니다.
 - `settings.json`이 없으면 앱이 `C:/workspace`로 만들고 그대로 시작합니다. 그래서 **첫 실행 전에** 직접 씁니다.
 
-1. 작업 루트로 쓸 폴더를 정합니다(예: `C:/work/guide`). 폴더가 없으면 첫 실행 때 앱이 만듭니다.
+1. 작업 루트로 쓸 폴더를 정합니다(예: `C:/agentboard-demo`). 폴더가 없으면 첫 실행 때 앱이 만듭니다.
 2. 설정 폴더를 만들고 메모장으로 `settings.json`을 엽니다. 없으면 메모장이 새로 만들지 묻습니다.
 
    ```powershell
@@ -70,10 +70,10 @@ flowchart LR
 3. 이렇게 적고 저장합니다.
 
    ```json
-   { "workspaceRoot": "C:/work/guide" }
+   { "workspaceRoot": "C:/agentboard-demo" }
    ```
 
-   - 경로 구분자는 `/`로 씁니다. `\`를 쓰려면 `C:\\work\\guide`처럼 두 번 씁니다(JSON 규칙).
+   - 경로 구분자는 `/`로 씁니다. `\`를 쓰려면 `C:\\agentboard-demo`처럼 두 번 씁니다(JSON 규칙).
 4. 확인:
 
    ```powershell
@@ -106,7 +106,7 @@ flowchart LR
 4. 확인: 파일이 생겼는지 봅니다.
 
    ```powershell
-   Get-ChildItem "C:/work/guide/.agentboard"
+   Get-ChildItem "C:/agentboard-demo/.agentboard"
    ```
 
    `agents`, `roles`, `templates`, `config.json`, `keybindings.json`이 보이면 됩니다.
@@ -139,8 +139,9 @@ sequenceDiagram
 1. **폴더 신뢰에 답합니다.** dispatcher 창에 Claude Code의 「이 폴더를 신뢰하시겠습니까?」 질문이 뜨면, 그 창으로 가서 직접 답합니다. 앱은 대신 답하지 않고 Claude의 신뢰 설정도 고치지 않습니다.
    - 30초 안에 답하지 않으면 탭에 [주의(⚠)](README.md#용어) 「폴더 신뢰 확인 필요」가 뜨고, 상태 표시줄에 `[환경: dispatcher 폴더 신뢰]`가 보입니다. 답하면 됩니다.
    - 확인: 답한 뒤 dispatcher 창에 시작 프롬프트 「시작 리뷰: …」가 들어가고 dispatcher가 일을 시작합니다.
-
-   > 그림 자리: 02-folder-trust.png — 역할 창의 Claude 폴더 신뢰 질문과 탭의 ⚠ (촬영 예정, 선택)
+   - 화면 모양: 창 안에 작업 폴더 경로와 「이 폴더의 파일을 믿는가」를 묻는 글, 그 아래 「Yes …」(믿음)와 「No, exit」(끝내기) 선택지가 나옵니다. 문구는 Claude Code 판마다 조금 다릅니다. 방향키나 숫자로 Yes 쪽을 고르고 `Enter`를 누릅니다.
+   - No를 고르면 Claude Code가 끝나 창 헤더가 `○`로 바뀝니다. 그 창에서 `Enter`를 누르면 다시 시작하고 같은 질문이 다시 나옵니다.
+   - 그동안 탭 이름 옆에 `⚠`가 보이고, 마우스를 올리면 「폴더 신뢰 확인 필요」가 보입니다. `Alt+a`로 그 창에 바로 갈 수 있습니다.
 
 2. **[상태 표시줄](README.md#용어)을 봅니다.** 점검에서 실패한 항목만 `[환경: Git 없음, holla 없음]`처럼 보입니다. 필수 항목과 Claude 버전은 강조됩니다. 마우스를 올리면 항목마다 원인과 조치가 보입니다.
 
@@ -194,7 +195,7 @@ sequenceDiagram
 5. 확인: `billing` 탭에 왼쪽 `manager` 창(Claude Code), 오른쪽 `shell` 창(PowerShell, 작업 폴더 `<작업 루트>\billing`)이 있습니다. Manager에 「시작 리뷰: …」가 들어가 일을 시작합니다.
 
    ![업무 탭 billing — 왼쪽 manager 창, 오른쪽 shell 창](images/02-manager-tab.png)
-   *그림: 업무 탭 `billing`. 오른쪽 셸은 업무 폴더(`C:\work\guide\billing`)에서 뜹니다. manager 창의 글은 설명용 예시 출력입니다.*
+   *그림: 업무 탭 `billing`. 오른쪽 셸은 업무 폴더(`C:\agentboard-demo\billing`)에서 뜹니다. manager 창의 글은 설명용 예시 출력입니다.*
 
 6. 확인: `config.json`의 `tabs`에 항목이 생겼습니다(키 순서는 다를 수 있습니다).
 
