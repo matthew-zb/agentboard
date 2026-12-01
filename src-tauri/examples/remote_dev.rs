@@ -212,7 +212,7 @@ fn main() {
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
             .await
             .unwrap_or_else(|e| panic!("127.0.0.1:{port} 를 열 수 없습니다 — {e}"));
-        let settings = RemoteSettings { port, ts_host: String::new(), allowed_logins: Vec::new() };
+        let settings = RemoteSettings { port, ts_host: String::new(), allowed_logins: Vec::new(), slack: None };
         server.start_on(state.clone(), Arc::new(DirAssets(src.clone())), listener, settings).await.expect("start");
         server.token().expect("token")
     });

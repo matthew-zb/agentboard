@@ -300,7 +300,7 @@ impl RemoteServer {
             on,
             port,
             local_url: format!("http://127.0.0.1:{port}"),
-            ts_url: s.ts_host_norm().map(|h| format!("https://{h}")),
+            ts_url: s.ts_url(),
             allowed_logins: s.allowed_logins,
             clients: if on { self.hub.clients() } else { Vec::new() },
             input_at: if on { self.hub.input_at() } else { None },
