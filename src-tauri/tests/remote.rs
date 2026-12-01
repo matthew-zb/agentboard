@@ -6,6 +6,7 @@ use app_lib::remote::frames;
 use app_lib::remote::hub::RemoteHub;
 use app_lib::remote::server::{DirAssets, RemoteServer};
 use app_lib::remote::settings::RemoteSettings;
+use app_lib::remote::slack::{self, Plan, RunOutcome, Runner, SlackSettings};
 use app_lib::workspace::Workspace;
 use app_lib::{AppState, Snapshot, Ui};
 use futures_util::{SinkExt, StreamExt};
@@ -70,6 +71,11 @@ fn stub_assets() -> tempfile::TempDir {
 }
 
 fn fixture() -> Fx {
+    fixture_with(None)
+}
+
+/// `fixture` with a `slack` block in the running settings (holla is never run here).
+fn fixture_with(slack: Option<SlackSettings>) -> Fx {
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().worker_threads(2).build().unwrap();
     let (root, appdata, remote_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let assets_dir = stub_assets();
@@ -90,7 +96,7 @@ fn fixture() -> Fx {
     let (addr, token) = rt.block_on(async {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
-        let settings = RemoteSettings { port: addr.port(), ts_host: TS.into(), allowed_logins: vec![ME.into()], slack: None };
+        let settings = RemoteSettings { port: addr.port(), ts_host: TS.into(), allowed_logins: vec![ME.into()], slack };
         server.start_on(state.clone(), Arc::new(DirAssets(assets.clone())), l, settings).await.unwrap();
         (addr, server.token().unwrap())
     });
@@ -641,4 +647,53 @@ fn client_close_gets_a_close_reply() {
         .expect("timeout");
         assert!(replied, "no Close frame back from the server");
     });
+}
+
+// ───────── Slack login-QR notice: which token, when, and that a failure changes nothing ─────────
+
+fn slack_on() -> SlackSettings {
+    SlackSettings { enabled: true, holla: r"C:\tools\holla\holla.exe".into(), workspace: "zigbang".into(), channel: "D012".into() }
+}
+
+#[test]
+fn login_notice_plan_carries_the_token_auth_checks_and_skips_once_off() {
+    let fx = fixture_with(Some(slack_on()));
+    let Plan::Send(job) = fx.server.login_notice_plan() else { panic!("{:?}", fx.server.login_notice_plan()) };
+    assert_eq!(job.ts_url, "https://pc.tn.ts.net");
+    // the plan's token logs in: it is the one /auth compares
+    let a = fx.addr;
+    let fx = Fx { token: job.token.clone(), ..fx };
+    login(&fx, &local(a), &format!("http://127.0.0.1:{}", a.port()));
+    // a token reset while on: the next plan carries the new one
+    let new = fx.server.reset_token().unwrap();
+    let Plan::Send(job2) = fx.server.login_notice_plan() else { panic!() };
+    assert_eq!(job2.token, new);
+    // turned off right after turning on (before the notice thread asked): nothing to send
+    fx.server.stop();
+    assert_eq!(fx.server.login_notice_plan(), Plan::Skip);
+}
+
+#[test]
+fn without_a_slack_block_the_plan_is_skip() {
+    let fx = fixture();
+    assert_eq!(fx.server.login_notice_plan(), Plan::Skip);
+}
+
+#[test]
+fn a_failed_slack_notice_leaves_remote_access_on() {
+    struct Failing;
+    impl Runner for Failing {
+        fn run(&self, _: &std::path::Path, _: &[std::ffi::OsString], _: Duration) -> RunOutcome {
+            RunOutcome::Exit { code: Some(1), out: "invalid_auth".into() }
+        }
+    }
+    let fx = fixture_with(Some(slack_on()));
+    let d = tempfile::tempdir().unwrap();
+    let n = slack::send(&fx.server.login_notice_plan(), &Failing, d.path(), slack::TIMEOUT).unwrap();
+    assert!(!n.ok, "{n:?}");
+    let st = fx.server.status();
+    assert!(st.on && st.error.is_none(), "{:?}", st.error);
+    let json = serde_json::to_string(&st).unwrap();
+    assert!(!json.contains(&fx.token) && !json.contains("#t="), "{json}");
+    assert_eq!(get(fx.addr, "/remote-login.js", &local(fx.addr)).0, 200, "still serving");
 }
