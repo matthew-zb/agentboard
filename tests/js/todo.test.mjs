@@ -2,10 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  elapsedMs, formatElapsed, localYmd, clockText, circled, todoCards, latestNote, prSegments,
-  todoKeyAction, msToNextMinute, inboxJumpCommand,
+  elapsedMs, formatElapsed, localYmd, clockText, todoCards, todoHeadline, titleNumber, addedText,
+  latestNote, prSegments, todoKeyAction, msToNextMinute, inboxJumpCommand, todosEndedByConfirm,
+  CONFIRM_ENDS_TODOS,
 } from '../../src/todo-logic.js';
 import { buildTodo, mountTodo, configureTodo } from '../../src/todo.js';
+import { mountInbox, configureInbox } from '../../src/inbox.js';
 
 const T = (iso) => Date.parse(iso);
 const todo = (id, state, extra = {}) => ({
@@ -24,6 +26,9 @@ test('elapsed: running, held (stopped), settled hold, done (fixed) — same form
   assert.equal(elapsedMs(done, T('2026-12-02T00:00:00+09:00')), 100 * 60000);
   assert.equal(elapsedMs(todo('e', 'active', { started: 'x' }), Date.now()), 0);
   assert.equal(elapsedMs(todo('f', 'active'), T('2026-11-30T08:00:00+09:00')), 0, 'never negative');
+  assert.equal(elapsedMs(todo('g', 'waiting', { started: null }), Date.now()), 0, 'waiting: elapsed starts at todo_start');
+  const skipped = todo('h', 'done', { started: null, ended: '2026-11-30T11:00:00+09:00' });
+  assert.equal(elapsedMs(skipped, Date.now()), 0, 'done straight from waiting');
 });
 
 test('elapsed text: minutes, hours with two-digit minutes, days past 24h', () => {
@@ -41,18 +46,70 @@ test('start/end clock: time only today, month-day before', () => {
   assert.match(localYmd(T('2026-11-30T12:00:00+09:00')), /^\d{4}-\d\d-\d\d$/);
 });
 
-test('cards: open ones numbered in list order, done ones newest end first', () => {
+test('cards: 진행 → 보류 → 대기 groups, list order inside each; done ones newest end first', () => {
   const list = [
-    todo('t3', 'held'), todo('t1', 'done', { ended: '2026-11-30T10:00:00+09:00' }), todo('t2', 'active'),
-    todo('t4', 'done', { ended: '2026-11-30T11:00:00+09:00' }),
+    todo('w1', 'waiting'), todo('h1', 'held'), todo('d1', 'done', { ended: '2026-11-30T10:00:00+09:00' }),
+    todo('a1', 'active'), todo('w2', 'waiting'), todo('a2', 'active'), todo('h2', 'held'),
+    todo('d2', 'done', { ended: '2026-11-30T11:00:00+09:00' }),
   ];
   const c = todoCards(list);
-  assert.deepEqual(c.open.map((x) => [x.todo.id, x.n]), [['t3', 1], ['t2', 2]]);
-  assert.deepEqual(c.done.map((t) => t.id), ['t4', 't1']);
-  assert.deepEqual(todoCards([]), { open: [], done: [] });
-  assert.equal(circled(1), '①');
-  assert.equal(circled(20), '⑳');
-  assert.equal(circled(21), '(21)');
+  assert.deepEqual(c.open.map((t) => t.id), ['a1', 'a2', 'h1', 'h2', 'w1', 'w2']);
+  assert.deepEqual(c.done.map((t) => t.id), ['d2', 'd1']);
+  assert.deepEqual(c.counts, { open: 6, active: 2, held: 2, waiting: 2 });
+  assert.deepEqual(todoCards([]), { open: [], done: [], counts: { open: 0, active: 0, held: 0, waiting: 0 } });
+  assert.equal(todoCards(null).counts.open, 0);
+});
+
+test('head line: 할일 N · 진행 a · 대기 b · 보류 c over the unfinished ones; none when nothing is open', () => {
+  const list = [todo('w1', 'waiting'), todo('a1', 'active'), todo('w2', 'waiting'), todo('w3', 'waiting'), todo('h1', 'held'), todo('d1', 'done')];
+  assert.equal(todoHeadline(todoCards(list).counts), '할일 5 · 진행 1 · 대기 3 · 보류 1');
+  assert.equal(todoHeadline(todoCards([todo('w1', 'waiting')]).counts), '할일 1 · 진행 0 · 대기 1 · 보류 0');
+  assert.equal(todoHeadline(todoCards([todo('d1', 'done')]).counts), '', 'N = 0: no head line (TODO_EMPTY instead)');
+  assert.equal(todoHeadline(todoCards([]).counts), '');
+});
+
+test('titleNumber: the head number of a title (G1DS list number) and the rest', () => {
+  const rows = [
+    ['6. Keep-alive 점검', '6', 'Keep-alive 점검'],
+    ['c54e-1. keep', 'c54e-1', 'keep'],
+    ['23) LCD', '23', 'LCD'],
+    ['G1-DS-3) 회로', 'G1-DS-3', '회로'],
+    ['  7.   앞 공백', '7', '앞 공백'],
+    ['1.5V 측정', null, '1.5V 측정'],
+    ['OTA 정리', null, 'OTA 정리'],
+    ['Fix. 글자만', null, 'Fix. 글자만'],
+    ['12.붙음', null, '12.붙음'],
+    ['6.', null, '6.'],
+    ['6. ', null, '6. '],
+    ['', null, ''],
+  ];
+  for (const [title, no, rest] of rows) assert.deepEqual(titleNumber(title), { no, rest }, title);
+  assert.deepEqual(titleNumber(null), { no: null, rest: '' });
+});
+
+test('등록 N일: calendar days on this PC between added and now — midnight is the boundary', () => {
+  const at = (...a) => new Date(...a).getTime(); // this PC's local time
+  const iso = (...a) => new Date(...a).toISOString();
+  assert.equal(addedText(iso(2026, 11, 1, 0, 0), at(2026, 11, 1, 23, 59)), '오늘');
+  assert.equal(addedText(iso(2026, 10, 30, 23, 59), at(2026, 11, 1, 0, 1)), '1일', 'two minutes, but yesterday');
+  assert.equal(addedText(iso(2026, 10, 30, 0, 1), at(2026, 11, 1, 23, 59)), '1일');
+  assert.equal(addedText(iso(2026, 10, 27, 12, 0), at(2026, 11, 1, 9, 0)), '4일', 'across a month end');
+  assert.equal(addedText(iso(2026, 11, 2, 9, 0), at(2026, 11, 1, 9, 0)), '오늘', 'a clock behind the stamp is not negative');
+  assert.equal(addedText('', at(2026, 11, 1)), '—');
+  assert.equal(addedText(null, at(2026, 11, 1)), '—');
+  assert.equal(addedText('어제', at(2026, 11, 1)), '—');
+});
+
+test('confirm-done count: the unfinished todos of that item (waiting too) while CONFIRM_ENDS_TODOS', () => {
+  assert.equal(CONFIRM_ENDS_TODOS, true, 'same as Rust todo_ops::CONFIRM_ENDS_TODOS');
+  const list = [
+    todo('a', 'active', { item: 'i1' }), todo('w', 'waiting', { item: 'i1' }), todo('h', 'held', { item: 'i1' }),
+    todo('d', 'done', { item: 'i1' }), todo('x', 'active', { item: 'i2' }),
+  ];
+  assert.equal(todosEndedByConfirm(list, 'i1'), 3);
+  assert.equal(todosEndedByConfirm(list, 'i3'), 0);
+  assert.equal(todosEndedByConfirm(list, 'i1', false), 0, 'policy off: the confirm ends no todo');
+  assert.equal(todosEndedByConfirm(null, 'i1'), 0);
 });
 
 test('latest note: the owner Manager note after the todo started, one line; app notes skipped', () => {
@@ -194,31 +251,93 @@ function fakeDoc() {
 
 const all = (el) => [el, ...(el.children || []).flatMap(all)];
 
-test('cards: active/held/done classes, four lines, PR link, empty text', () => {
+const byClass = (root, c) => all(root).filter((e) => e.classList && e.classList.contains(c));
+
+test('view: head line, 진행 → 보류 → 대기 cards with title numbers, one-line waiting cards without a note', () => {
   const now = Date.parse('2026-11-30T11:05:00+09:00');
+  const twoDaysAgo = new Date(now - 2 * 86400000).toISOString();
+  const base = { text: '', heldMs: 0, heldSince: null, ended: null, added: twoDaysAgo };
   const todos = [
-    { id: 't1', title: '정산 재실행', text: '', owner: 'billing', item: 'i1', state: 'active', started: '2026-11-30T09:00:00+09:00', heldMs: 0, heldSince: null, ended: null },
-    { id: 't2', title: '배포 확인', text: '', owner: 'ops', item: 'i2', state: 'held', started: '2026-11-30T09:00:00+09:00', heldMs: 0, heldSince: '2026-11-30T10:10:00+09:00', ended: null },
-    { id: 't3', title: '끝난 일', text: '', owner: 'ops', item: 'i3', state: 'done', started: '2026-11-30T09:00:00+09:00', heldMs: 0, heldSince: null, ended: '2026-11-30T10:40:00+09:00' },
+    { ...base, id: 'w1', title: '6. Keep-alive 점검', owner: 'RTCmod', item: 'i4', state: 'waiting', started: null },
+    { ...base, id: 't1', title: '23) 정산 재실행', owner: 'billing', item: 'i1', state: 'active', started: '2026-11-30T09:00:00+09:00' },
+    { ...base, id: 'w2', title: 'OTA 정리', owner: 'ops', item: 'i5', state: 'waiting', started: null, added: '' },
+    { ...base, id: 't2', title: '배포 확인', owner: 'ops', item: 'i2', state: 'held', started: '2026-11-30T09:00:00+09:00', heldSince: '2026-11-30T10:10:00+09:00' },
+    { ...base, id: 't3', title: 'c54e-1. 끝난 일', owner: 'ops', item: 'i3', state: 'done', started: '2026-11-30T09:00:00+09:00', ended: '2026-11-30T10:40:00+09:00' },
+    { ...base, id: 't5', title: '바로 끝', owner: 'ops', item: 'i3', state: 'done', started: null, ended: '2026-11-30T10:50:00+09:00' },
   ];
-  const items = { i1: { timeline: [{ at: '2026-11-30T10:30:00+09:00', who: 'billing', kind: { type: 'note' }, text: 'PR https://github.com/a/b/pull/12 올림' }] } };
-  const doc = fakeDoc();
-  const root = buildTodo(doc, { todos, items, selected: 't1', showDone: false, nowMs: now, today: '2026-11-30' });
-  const cards = all(root).filter((e) => e.classList && e.classList.contains('todo-card'));
-  assert.equal(cards.length, 2, 'done cards stay folded');
-  assert.ok(cards[0].classList.contains('active') && cards[0].classList.contains('sel'));
-  assert.ok(cards[1].classList.contains('held'));
-  const text = root.textContent;
-  for (const s of ['①', '⏳ 진행', 'billing', '정산 재실행', '시작 09:00 · 경과 2시간 05분', '↳ 10:30', 'PR #12', '②', '⏸ 보류', '경과 1시간 10분 (멈춤)', '완료한 업무 (1) ▸']) {
-    assert.ok(text.includes(s), s);
-  }
-  const pr = all(root).find((e) => e.dataset && e.dataset.url);
-  assert.equal(pr.dataset.url, 'https://github.com/a/b/pull/12');
+  const note = (who, text) => ({ at: '2026-11-30T10:30:00+09:00', who, kind: { type: 'note' }, text });
+  const items = {
+    i1: { state: 'in_progress', timeline: [note('billing', 'PR https://github.com/a/b/pull/12 올림')] },
+    i4: { state: 'new', timeline: [note('RTCmod', '대기 중에 쓴 노트')] },
+  };
+  const root = buildTodo(fakeDoc(), { todos, items, selected: 't1', showDone: false, nowMs: now, today: '2026-11-30' });
+  // head line first: N = unfinished ones
+  assert.equal(root.children[0].classList.contains('todo-summary'), true);
+  assert.equal(root.children[0].textContent, '할일 4 · 진행 1 · 대기 2 · 보류 1');
+  // order and classes (done folded)
+  const cards = byClass(root, 'todo-card');
+  assert.deepEqual(cards.map((c) => c.dataset.id), ['t1', 't2', 'w1', 'w2']);
+  assert.deepEqual(cards.map((c) => ['active', 'held', 'waiting', 'done'].filter((k) => c.classList.contains(k))), [['active'], ['held'], ['waiting'], ['waiting']]);
+  assert.ok(cards[0].classList.contains('sel'));
+  const [active, held, w1, w2] = cards;
+  // 진행: ▶ 진행 · 23번 · 담당 / rest of the title (whole title on hover) / 시작 · 경과 / ↳ note
+  assert.deepEqual(byClass(active, 'todo-no').map((e) => e.textContent), ['23번']);
+  for (const s of ['▶ 진행', 'billing', '시작 09:00 · 경과 2시간 05분', '↳ 10:30', 'PR #12']) assert.ok(active.textContent.includes(s), s);
+  const title = byClass(active, 'todo-title')[0];
+  assert.equal(title.textContent, '정산 재실행');
+  assert.equal(title.title, '23) 정산 재실행');
+  assert.equal(all(root).find((e) => e.dataset && e.dataset.url).dataset.url, 'https://github.com/a/b/pull/12');
+  // 보류: no number, elapsed stopped
+  assert.deepEqual(byClass(held, 'todo-no'), []);
+  for (const s of ['⏸ 보류', '배포 확인', '경과 1시간 10분 (멈춤)']) assert.ok(held.textContent.includes(s), s);
+  // 대기: one line, no note even when the item has one, no elapsed
+  assert.equal(w1.textContent, '○ 6번 Keep-alive 점검 · 등록 2일');
+  assert.equal(w1.title, '6. Keep-alive 점검');
+  assert.deepEqual(byClass(w1, 'todo-no').map((e) => e.textContent), ['6번']);
+  assert.deepEqual([...byClass(w1, 'todo-note'), ...byClass(w1, 'todo-elapsed')], []);
+  assert.ok(!root.textContent.includes('대기 중에 쓴 노트'));
+  assert.equal(w2.textContent, '○ OTA 정리 · 등록 —');
+  // the circled priority numbers are gone
+  assert.ok(!/[①-⑳]/.test(root.textContent), root.textContent);
+  assert.ok(root.textContent.includes('완료한 업무 (2) ▸'));
+  // 완료: ✅ number + rest · 담당 · 걸린 시간 (— without a start) · 끝
   const open = buildTodo(fakeDoc(), { todos, items, showDone: true, nowMs: now, today: '2026-11-30' });
-  assert.ok(open.textContent.includes('✅ 끝난 일 · ops · 걸린 시간 1시간 40분 · 10:40 끝'));
-  assert.ok(open.textContent.includes('완료한 업무 (1) ▾'));
+  const done = byClass(open, 'done');
+  assert.deepEqual(done.map((c) => c.textContent), [
+    '✅ 바로 끝 · ops · 걸린 시간 — · 10:50 끝',
+    '✅ c54e-1번 끝난 일 · ops · 걸린 시간 1시간 40분 · 10:40 끝',
+  ]);
+  assert.equal(done[1].title, '✅ c54e-1. 끝난 일 · ops · 걸린 시간 1시간 40분 · 10:40 끝', 'hover: the whole title');
+  assert.ok(open.textContent.includes('완료한 업무 (2) ▾'));
+});
+
+test('view: 종료 제안 on 진행·보류 cards whose inbox item is close_proposed', () => {
+  const now = Date.parse('2026-11-30T11:05:00+09:00');
+  const base = { text: '', owner: 'ops', heldMs: 0, heldSince: null, ended: null, added: '2026-11-30T08:00:00+09:00', started: '2026-11-30T09:00:00+09:00' };
+  const todos = [
+    { ...base, id: 'a', title: '1. 가', item: 'cp', state: 'active' },
+    { ...base, id: 'h', title: '2. 나', item: 'cp', state: 'held', heldSince: '2026-11-30T10:00:00+09:00' },
+    { ...base, id: 'b', title: '3. 다', item: 'ip', state: 'active' },
+  ];
+  const items = { cp: { state: 'close_proposed', timeline: [] }, ip: { state: 'in_progress', timeline: [] } };
+  const root = buildTodo(fakeDoc(), { todos, items, nowMs: now, today: '2026-11-30' });
+  const marks = Object.fromEntries(byClass(root, 'todo-card').map((c) => [c.dataset.id, byClass(c, 'todo-close').map((e) => e.textContent)]));
+  assert.deepEqual(marks, { a: ['종료 제안'], h: ['종료 제안'], b: [] });
+  const head = byClass(byClass(root, 'todo-card')[0], 'todo-head')[0];
+  assert.ok(head.textContent.includes('종료 제안'), 'in the head line of the card');
+});
+
+test('view: nothing unfinished → the empty text and no head line', () => {
+  const now = Date.parse('2026-11-30T11:05:00+09:00');
   const empty = buildTodo(fakeDoc(), { todos: [], items: {}, nowMs: now, today: '2026-11-30' });
   assert.ok(empty.textContent.includes('할일 없음 — dispatcher에게 말하면 추가합니다'));
+  assert.deepEqual(byClass(empty, 'todo-summary'), []);
+  const onlyDone = buildTodo(fakeDoc(), {
+    todos: [{ id: 'd', title: '끝', owner: 'ops', item: 'i', state: 'done', added: '', started: null, heldMs: 0, heldSince: null, ended: '2026-11-30T10:00:00+09:00' }],
+    items: {}, nowMs: now, today: '2026-11-30',
+  });
+  assert.deepEqual(byClass(onlyDone, 'todo-summary'), []);
+  assert.ok(onlyDone.textContent.includes('할일 없음') && onlyDone.textContent.includes('완료한 업무 (1) ▸'));
 });
 
 // ---------------------------------------------------------------- the mounted applet (fake DOM + Tauri)
@@ -325,6 +444,7 @@ const settle = async () => {
 const TODOS = {
   version: 1,
   todos: [
+    { id: 't0', title: '6. 대기 일', text: '', owner: 'ops', item: 'i0', state: 'waiting', added: '2026-11-30T08:00:00+09:00', started: null, heldMs: 0, heldSince: null, ended: null },
     { id: 't1', title: '정산 재실행', text: '', owner: 'billing', item: 'i1', state: 'active', started: '2026-11-30T09:00:00+09:00', heldMs: 0, heldSince: null, ended: null },
     { id: 't2', title: '배포 확인', text: '', owner: 'ops', item: 'i2', state: 'held', started: '2026-11-30T09:00:00+09:00', heldMs: 0, heldSince: '2026-11-30T10:10:00+09:00', ended: null },
     { id: 't3', title: '끝난 일', text: '', owner: 'ops', item: 'i3', state: 'done', started: '2026-11-30T09:00:00+09:00', heldMs: 0, heldSince: null, ended: '2026-11-30T10:40:00+09:00' },
@@ -341,7 +461,7 @@ const ITEMS = {
  * todo_list call (default: TODOS). Timers of 1 s or more (the minute timer) are recorded in
  * `t.timers` and never run by themselves; `t.cleared` holds what clearTimeout got.
  */
-function setupTodo({ todoList = async () => TODOS } = {}) {
+function setupTodo({ todoList = async () => TODOS, inboxList = async () => ITEMS } = {}) {
   const t = { calls: [], listeners: {}, opened: [], urls: [], toasts: [], timers: [], cleared: [], storage: new Map() };
   globalThis.document = fakeDom();
   globalThis.__TAURI__ = {
@@ -349,7 +469,7 @@ function setupTodo({ todoList = async () => TODOS } = {}) {
       invoke: async (cmd, args) => {
         t.calls.push([cmd, args]);
         if (cmd === 'todo_list') return todoList();
-        if (cmd === 'inbox_list') return ITEMS;
+        if (cmd === 'inbox_list') return inboxList();
         return null;
       },
     },
@@ -428,7 +548,7 @@ test('mounted: reads todo_list and inbox_list once, draws the cards and the ↳ 
     await settle();
     assert.deepEqual([t.count('todo_list'), t.count('inbox_list')], [1, 1]);
     assert.deepEqual(t.calls.find((c) => c[0] === 'inbox_list')[1], { showDone: true }, 'notes of done items too');
-    assert.deepEqual(idsOf(v.el), ['t1', 't2'], 'done card folded');
+    assert.deepEqual(idsOf(v.el), ['t1', 't2', 't0'], '진행 → 보류 → 대기, done card folded');
     assert.ok(v.el.textContent.includes('↳ ') && v.el.textContent.includes('PR #12'), v.el.textContent);
     assert.deepEqual(selOf(v.el), ['t1'], 'first card selected');
     t.emit('todo-changed');
@@ -454,24 +574,30 @@ test('mounted keys: j selects the next card, Enter opens its inbox item, z unfol
     assert.deepEqual(t.opened, [['i2', 'todo-pane']]);
     // z: done cards shown (and remembered), again: folded
     press(root, 'KeyZ');
-    assert.deepEqual(idsOf(root), ['t1', 't2', 't3']);
-    assert.ok(cardsOf(root)[2].classList.contains('done'));
+    assert.deepEqual(idsOf(root), ['t1', 't2', 't0', 't3']);
+    assert.ok(cardsOf(root)[3].classList.contains('done'));
     assert.ok(root.textContent.includes('완료한 업무 (1) ▾'));
     assert.equal(t.storage.get('agentboard.todo.showDone'), '1');
     press(root, 'KeyJ');
+    assert.deepEqual(selOf(root), ['t0'], 'j walks 보류 → 대기');
+    press(root, 'KeyJ');
     assert.deepEqual(selOf(root), ['t3'], 'j walks into the unfolded done cards');
     press(root, 'KeyZ');
-    assert.deepEqual(idsOf(root), ['t1', 't2']);
+    assert.deepEqual(idsOf(root), ['t1', 't2', 't0']);
     assert.equal(t.storage.get('agentboard.todo.showDone'), '0');
-    assert.deepEqual(selOf(root), ['t2'], 'a folded selection falls back to its neighbour');
+    assert.deepEqual(selOf(root), ['t0'], 'a folded selection falls back to its neighbour');
+    assert.ok(press(root, 'Enter').defaultPrevented);
+    assert.deepEqual(t.opened, [['i2', 'todo-pane'], ['i0', 'todo-pane']], 'a waiting card opens its item too');
     // app chords belong to the key router: nothing moves, nothing opens
-    assert.equal(press(root, 'KeyJ', { altKey: true }).defaultPrevented, false);
+    assert.equal(press(root, 'KeyK', { altKey: true }).defaultPrevented, false);
     assert.equal(press(root, 'Enter', { ctrlKey: true }).defaultPrevented, false);
-    assert.deepEqual(selOf(root), ['t2']);
-    assert.deepEqual(t.opened, [['i2', 'todo-pane']]);
+    assert.deepEqual(selOf(root), ['t0']);
+    assert.equal(t.opened.length, 2);
     // a key the router already took is not handled again
     press(root, 'KeyK', { defaultPrevented: true });
-    assert.deepEqual(selOf(root), ['t2']);
+    assert.deepEqual(selOf(root), ['t0']);
+    // no start / status keys: the pane is view-only (status changes only through the dispatcher)
+    for (const code of ['KeyS', 'KeyP', 'KeyC', 'KeyD', 'Space']) assert.equal(press(root, code).defaultPrevented, false, code);
     // Tab never moves focus out of the applet
     assert.ok(press(root, 'Tab').defaultPrevented);
   } finally {
@@ -491,7 +617,7 @@ test('mounted mouse: PR link opens the browser, the fold line toggles, a card cl
     mouse(root, pr(), { button: 2 });
     assert.equal(t.urls.length, 1, 'right button does not open');
     mouse(root, all(root).find(hasClass('todo-done-toggle')));
-    assert.deepEqual(idsOf(root), ['t1', 't2', 't3']);
+    assert.deepEqual(idsOf(root), ['t1', 't2', 't0', 't3']);
     mouse(root, all(cardsOf(root)[1]).find(hasClass('todo-title')));
     assert.deepEqual(selOf(root), ['t2']);
     assert.deepEqual(t.opened, [], 'a click only selects');
@@ -506,26 +632,26 @@ test('mounted: a late older todo_list answer is dropped; a failed read shows the
   const v = mountTodo('todo-pane');
   try {
     await settle();
-    pending[0].resolve({ version: 5, todos: [TODOS.todos[0]] });
+    pending[0].resolve({ version: 5, todos: [TODOS.todos[1]] });
     await settle();
     assert.deepEqual(idsOf(v.el), ['t1']);
     t.emit('todo-changed');
     t.emit('todo-changed');
     await settle();
     assert.equal(pending.length, 3);
-    pending[2].resolve({ version: 7, todos: TODOS.todos.slice(0, 2) });
+    pending[2].resolve({ version: 7, todos: TODOS.todos.slice(0, 3) });
     await settle();
-    assert.deepEqual(idsOf(v.el), ['t1', 't2']);
+    assert.deepEqual(idsOf(v.el), ['t1', 't2', 't0']);
     pending[1].resolve({ version: 6, todos: [] }); // older request, older version: dropped
     await settle();
-    assert.deepEqual(idsOf(v.el), ['t1', 't2']);
+    assert.deepEqual(idsOf(v.el), ['t1', 't2', 't0']);
     assert.ok(!v.el.textContent.includes('할일 없음'));
     t.emit('todo-changed');
     await settle();
     pending[3].reject('디스크 오류');
     await settle();
     assert.ok(v.el.textContent.includes('할일 목록을 읽을 수 없습니다: 디스크 오류'), v.el.textContent);
-    assert.deepEqual(idsOf(v.el), ['t1', 't2'], 'the last list stays');
+    assert.deepEqual(idsOf(v.el), ['t1', 't2', 't0'], 'the last list stays');
   } finally {
     teardownTodo(t, v);
   }
@@ -574,4 +700,52 @@ test('app.js mounts kind "todo" and wires card Enter to the inbox applet', () =>
   assert.match(cfg, /revealInboxItem\(itemId\)/);
   assert.match(cfg, /enqueue\(/, 'a user action, queued like keys');
   assert.match(cfg, /docOpenUrl\(url\)/);
+});
+
+test('inbox 종료 확인 (c): the dialog counts the unfinished todos of the item (todo_list), none when unreadable', async () => {
+  const inboxItem = {
+    id: 'i1', ownerTab: 'tb', ownerName: 'billing', title: '정산', state: 'close_proposed', read: true,
+    created: '2026-11-30T09:00:00+09:00', source: 'app', check: [], risk: [], refs: [], timeline: [],
+  };
+  const base = { text: '', owner: 'billing', heldMs: 0, heldSince: null, ended: null, added: '2026-11-30T08:00:00+09:00', started: null };
+  let todoList = async () => ({
+    version: 3,
+    todos: [
+      { ...base, id: 'a', title: '1. 가', item: 'i1', state: 'active', started: '2026-11-30T09:00:00+09:00' },
+      { ...base, id: 'w', title: '2. 나', item: 'i1', state: 'waiting' },
+      { ...base, id: 'd', title: '3. 다', item: 'i1', state: 'done', ended: '2026-11-30T10:00:00+09:00' },
+      { ...base, id: 'x', title: '4. 라', item: 'other', state: 'active' },
+    ],
+  });
+  const t = setupTodo({ todoList: () => todoList(), inboxList: async () => ({ version: 1, items: [inboxItem], unknownOwners: [] }) });
+  const asked = [];
+  let answer = false;
+  configureInbox({
+    confirm: async (msg) => {
+      asked.push(msg);
+      return answer;
+    },
+    toast: (m) => t.toasts.push(String(m)),
+  });
+  const v = mountInbox();
+  try {
+    await settle();
+    press(v.el, 'KeyC');
+    await settle();
+    assert.deepEqual(asked, ["'정산' 항목을 완료로 바꿀까요?\n끝나지 않은 할일 2건도 완료됩니다.\n담당 Manager에게 알립니다."]);
+    assert.equal(t.count('inbox_confirm_done'), 0, 'declined: nothing changes');
+    // todo_list fails: the dialog as before, the confirm still works
+    todoList = async () => {
+      throw new Error('읽기 실패');
+    };
+    answer = true;
+    press(v.el, 'KeyC');
+    await settle();
+    assert.equal(asked[1], "'정산' 항목을 완료로 바꿀까요?\n담당 Manager에게 알립니다.");
+    assert.deepEqual(t.calls.filter((c) => c[0] === 'inbox_confirm_done').map((c) => c[1]), [{ id: 'i1' }]);
+    assert.ok(t.toasts.includes('완료로 바꿨습니다'), t.toasts.join('|'));
+  } finally {
+    v.dispose();
+    teardownTodo(t, { dispose() {} });
+  }
 });

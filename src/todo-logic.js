@@ -1,6 +1,8 @@
 // 할일 창 순수 로직 (spec docs/superpowers/specs/2026-11-30-agentboard-todo-design.md §6):
-// 경과(Rust todo::elapsed_ms와 같은 식)·글자 형식·카드 묶기·진행 메모·PR 줄이기·키·분 타이머·
-// Enter 대상. No DOM, no Tauri: unit-tested in Node. todo.js draws.
+// 경과(Rust todo::elapsed_ms와 같은 식, 시작부터)·글자 형식·제목 머리 번호·등록 N일·카드 묶기
+// (진행 → 보류 → 대기)·머리줄·진행 메모·PR 줄이기·키·분 타이머·Enter 대상·완료 확인 정책.
+// 상태(2026-12-01 개편): 등록 = 대기, 진행·보류·완료는 사용자 말(dispatcher)로만.
+// No DOM, no Tauri: unit-tested in Node. todo.js draws.
 
 const MIN = 60000;
 const ms = (iso) => {
@@ -43,19 +45,63 @@ export function clockText(iso, todayYmd) {
   return m[1] === todayYmd ? m[3] : `${m[2]} ${m[3]}`;
 }
 
-const CIRCLED = [...'①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳'];
-/** Priority number as a circled digit (①…⑳), `(21)` past twenty. */
-export function circled(n) {
-  return n >= 1 && n <= CIRCLED.length ? CIRCLED[n - 1] : `(${n})`;
+/** Calendar days between two instants on this machine's dates (DST-safe), never below 0. */
+function dayDiff(fromMs, toMs) {
+  const day = (v) => {
+    const d = new Date(v);
+    return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+  };
+  return Math.max(0, Math.round((day(toMs) - day(fromMs)) / 86400000));
 }
 
-/** Open (active/held) todos in list order, numbered from 1; done ones, newest end first. */
+/** 등록 `오늘` · `N일` (calendar days on this PC since `added`), `—` without a readable stamp. */
+export function addedText(added, nowMs) {
+  const at = ms(added);
+  if (at == null) return '—';
+  const n = dayDiff(at, nowMs);
+  return n === 0 ? '오늘' : `${n}일`;
+}
+
+// `6. Keep` · `23) LCD` · `c54e-1. keep`: digits, or letters/digits joined by hyphens; then `.`/`)`,
+// whitespace and the rest of the title (`1.5V 측정`, `OTA 정리` carry no number)
+const TITLE_NO = /^\s*([0-9]+|[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+)[.)]\s+(?=\S)/;
+
+/** The head number of a title (`6번` = the user's 「6번 진행」) and the rest; `no` null without one. */
+export function titleNumber(title) {
+  const s = String(title ?? '');
+  const m = TITLE_NO.exec(s);
+  return m ? { no: m[1], rest: s.slice(m[0].length) } : { no: null, rest: s };
+}
+
+/**
+ * Unfinished todos grouped 진행 → 보류 → 대기 (list order = priority inside a group; any other
+ * state counts as 대기), done ones newest end first, and the counts of the head line.
+ */
 export function todoCards(todos) {
-  const open = [];
+  const g = { active: [], held: [], waiting: [] };
   const done = [];
-  for (const t of todos || []) (t.state === 'done' ? done : open).push(t);
+  for (const t of todos || []) {
+    if (t.state === 'done') done.push(t);
+    else (g[t.state] || g.waiting).push(t);
+  }
   done.sort((a, b) => (ms(b.ended) ?? 0) - (ms(a.ended) ?? 0));
-  return { open: open.map((todo, i) => ({ todo, n: i + 1 })), done };
+  const open = [...g.active, ...g.held, ...g.waiting];
+  return { open, done, counts: { open: open.length, active: g.active.length, held: g.held.length, waiting: g.waiting.length } };
+}
+
+/** `할일 5 · 진행 1 · 대기 3 · 보류 1`; '' when nothing is unfinished (the empty text shows instead). */
+export function todoHeadline(counts) {
+  if (!counts || !counts.open) return '';
+  return `할일 ${counts.open} · 진행 ${counts.active} · 대기 ${counts.waiting} · 보류 ${counts.held}`;
+}
+
+/** Rust todo_ops::CONFIRM_ENDS_TODOS 와 같이 바꾼다 (인박스 완료 확인창의 「할일 N건도 완료」). */
+export const CONFIRM_ENDS_TODOS = true;
+
+/** How many todos the inbox 완료 확인 of `itemId` also ends: its unfinished ones (대기 포함). */
+export function todosEndedByConfirm(todos, itemId, endsTodos = CONFIRM_ENDS_TODOS) {
+  if (!endsTodos || !Array.isArray(todos)) return 0;
+  return todos.filter((t) => t && t.item === itemId && t.state !== 'done').length;
 }
 
 /**

@@ -184,6 +184,15 @@ export function splitTodoInput(raw, itemTitle) {
   return { title: first || String(itemTitle ?? '').trim(), text: lines.join('\n').trim() };
 }
 
+/**
+ * 「종료 확인 (c)」 dialog. `endedTodos` = the item's unfinished todos the confirm also ends
+ * (todo-logic todosEndedByConfirm — 0 when the policy is off, null when todo_list was unreadable).
+ */
+export function closeConfirmText(title, endedTodos) {
+  const n = Number(endedTodos) || 0;
+  return `'${title}' 항목을 완료로 바꿀까요?\n${n > 0 ? `끝나지 않은 할일 ${n}건도 완료됩니다.\n` : ''}담당 Manager에게 알립니다.`;
+}
+
 /** 경로: how the item reached its owner. */
 export function routeText(item) {
   if (item.source === 'app') return `앱 → ${ownerLabel(item)}`;
