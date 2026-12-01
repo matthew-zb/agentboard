@@ -4,12 +4,13 @@
 //!
 //! ```text
 //! cargo run --manifest-path src-tauri/Cargo.toml --example remote_dev -- [--port 47699] [--src <dir>]
-//!     [--demo main|first|hold|error|env] [--root <missing or empty dir>]
+//!     [--demo main|first|hold|focus|error|env] [--root <missing or empty dir>]
 //! ```
 //!
 //! - `--demo <scene>`: example screens for the user guide (`docs/guide/images/`) — see `mod demo`.
 //!   `--root` puts the workspace there (so on-screen paths read like an example) and removes it
-//!   when the example ends with Enter.
+//!   when the example ends with Enter — or when its input closes (the driving script went away),
+//!   so the folder never outlives the run unless the process is killed.
 //!
 //! - Everything lives in a new temp folder (workspaceRoot, appdata, remote settings): the real
 //!   `%APPDATA%\agentboard` and any operational `.agentboard` are never touched.
@@ -272,6 +273,8 @@ fn main() {
     loop {
         match std::io::stdin().read_line(&mut line) {
             Ok(n) if n > 0 => break,
+            // input closed with --root: the driving script is gone — end and remove the root
+            _ if given_root.is_some() => break,
             // no console input (started in the background): keep serving until killed
             _ => std::thread::park(),
         }
@@ -304,8 +307,9 @@ mod demo {
     use std::time::{Duration, Instant};
 
     /// main = the everyday screen · first = right after the first start · hold = 전달 멈춤 with
-    /// held items · error = a broken template ([설정 오류]) · env = a failing envRequire check.
-    pub const SCENES: &[&str] = &["main", "first", "hold", "error", "env"];
+    /// held items · focus = 집중근무 with hidden items · error = a broken template ([설정 오류]) ·
+    /// env = a failing envRequire check.
+    pub const SCENES: &[&str] = &["main", "first", "hold", "focus", "error", "env"];
 
     const FAKE_CMD: &str = "@echo off\r\nchcp 65001 >nul\r\nif exist \"%~dp0out\\%~2.txt\" (type \"%~dp0out\\%~2.txt\") else (echo example session %~2)\r\n:w\r\npause >nul\r\ngoto w\r\n";
 
@@ -314,7 +318,7 @@ mod demo {
         (
             "dispatcher",
             "{d}설명서용 예시 화면 — 실제 Claude 세션이 아니라 예시 출력입니다{r}\n\n\
-             {c}●{r} 시작 리뷰를 마쳤습니다.\n  - 인박스: 새 항목 1, 진행 중 3, 종료 제안됨 1\n  - 할일: 진행 2, 보류 1\n  - 환경 점검: 이상 없음\n\n\
+             {c}●{r} 시작 리뷰를 마쳤습니다.\n  - 인박스: 새 항목 4, 진행 중 2, 종료 제안됨 1\n  - 할일: 진행 1, 대기 4, 보류 1\n  - 환경 점검: 이상 없음\n\n\
              {c}●{r} billing 이 '거래처 계약 갱신 검토' 종료를 제안했습니다.\n  인박스에서 내용을 보고 c 로 확인해 주세요.\n\n{b}>{r} ",
         ),
         (
@@ -431,6 +435,21 @@ mod demo {
         mcp_tools::call(state, c, tool, args).unwrap_or_else(|e| panic!("[demo] {tool}: {e}"))
     }
 
+    /// `todo_add` → the new todo id.
+    fn add_todo(state: &AppState, d: &Caller, args: Value) -> String {
+        let r = call(state, d, "todo_add", args);
+        r["todo"].as_str().unwrap_or_else(|| panic!("[demo] todo id: {r}")).to_string()
+    }
+
+    /// 「N번 처리 시작」 as the store sees it: the inbox 「시작」 line, then 진행 (one at a time —
+    /// the store refuses a second). Not `todo_start`: that tells the owner Manager's session, and
+    /// the example has a stand-in, not a session — so nothing is sent.
+    fn start_todo(state: &AppState, id: &str) {
+        let t = state.todos.get(id).unwrap_or_else(|| panic!("[demo] no todo {id}"));
+        state.inbox.todo_started(&t.item, &t.title).unwrap_or_else(|e| panic!("[demo] todo_started: {e}"));
+        state.todos.start(id, chrono::Local::now(), false).unwrap_or_else(|e| panic!("[demo] start {id}: {e}"));
+    }
+
     /// `inbox_post` → the new item id (the tool returns it as text or in an object).
     fn post(state: &AppState, m: &Caller, title: &str, check: &[&str], risk: &[&str], source: &str) -> String {
         let before: Vec<String> = state.inbox.list(true).items.iter().map(|i| i.id.clone()).collect();
@@ -466,7 +485,7 @@ mod demo {
         state.inbox.confirm_done(&done).unwrap();
         pause();
 
-        // close proposed (its todo ends with the proposal → 완료한 업무)
+        // close proposed: its todo stays 대기 and shows 「종료 제안」 (only the user ends a todo)
         let renew = post(
             state,
             &m,
@@ -475,7 +494,7 @@ mod demo {
             &["단가 5% 인상"],
             "메일 「계약 갱신 안내」, 11-28 14:20",
         );
-        call(state, &d, "todo_add", json!({ "owner": "billing", "title": "계약 갱신 조건 비교", "text": "작년 계약서와 비교", "item": renew }));
+        add_todo(state, &d, json!({ "owner": "billing", "title": "2. 계약 갱신 조건 비교", "text": "작년 계약서와 비교", "item": renew }));
         pause();
         call(state, &m, "inbox_note", json!({ "item": renew, "text": "작년 계약서와 비교 끝 — 바뀐 것은 단가 조항 하나" }));
         call(
@@ -496,7 +515,11 @@ mod demo {
             "슬랙 #billing, 11-30 17:05",
         );
         let issue = call(state, &m, "issue_create", json!({ "item": report, "title": "12월 정산 리포트" }));
-        call(state, &d, "todo_add", json!({ "owner": "billing", "title": "12월 정산 리포트 초안", "text": "지난달 양식 그대로, 금요일까지", "item": report, "top": true }));
+        let report_todo = add_todo(
+            state,
+            &d,
+            json!({ "owner": "billing", "title": "1. 12월 정산 리포트 초안", "text": "지난달 양식 그대로, 금요일까지", "item": report, "top": true }),
+        );
         pause();
         state
             .inbox
@@ -508,19 +531,34 @@ mod demo {
             .and_then(|i| i.issue_path.clone())
             .unwrap_or_else(|| panic!("[demo] issue path: {issue}"));
         write(std::path::PathBuf::from(idir).join("output").join("리포트-초안.md"), REPORT_MD);
+
+        // todos without an item (the app makes one): three waiting (title numbers 「3.」·「c12-1.」
+        // and none), one done and one held — one 진행 at a time, so each is started in turn
+        for title in ["3. 환불 정책 문서 정리", "c12-1. 세금계산서 재발행 확인", "거래처 연락처 정리"] {
+            add_todo(state, &d, json!({ "owner": "billing", "title": title, "text": "" }));
+        }
+        let fin = add_todo(state, &d, json!({ "owner": "billing", "title": "5. 11월 정산 마감", "text": "" }));
+        start_todo(state, &fin);
+        pause();
+        call(state, &d, "todo_done", json!({ "todo": fin })); // 「5번 완료」
+        let fin_item = state.todos.get(&fin).map(|t| t.item).unwrap_or_else(|| panic!("[demo] no todo {fin}"));
+        call(state, &m, "inbox_propose_close", json!({ "item": fin_item, "final_opinion": "11월 정산을 마감했습니다." }));
+        state.inbox.confirm_done(&fin_item).unwrap();
+        let held = add_todo(state, &d, json!({ "owner": "billing", "title": "4. 월말 마감 체크리스트 갱신", "text": "새 항목 2개 추가" }));
+        start_todo(state, &held);
+        pause();
+        call(state, &d, "todo_hold", json!({ "todo": held })); // 「4번 보류」
+        pause();
+
+        // 「1번 처리 시작」, then the Manager's note (the card shows the notes since the start)
+        start_todo(state, &report_todo);
+        pause();
         call(
             state,
             &m,
             "inbox_note",
             json!({ "item": report, "text": "표 정리 끝, 검토 요청 https://github.com/example/billing/pull/42" }),
         );
-        pause();
-
-        // a todo without an item (the app makes one) and a held one
-        call(state, &d, "todo_add", json!({ "owner": "billing", "title": "환불 정책 문서 정리", "text": "" }));
-        let held = call(state, &d, "todo_add", json!({ "owner": "billing", "title": "월말 마감 체크리스트 갱신", "text": "새 항목 2개 추가" }));
-        let held_id = held["todo"].as_str().unwrap_or_else(|| panic!("[demo] todo id: {held}")).to_string();
-        call(state, &d, "todo_hold", json!({ "todo": held_id }));
         pause();
 
         // a new item and a decision request (⚠ on the billing tab)
@@ -554,8 +592,9 @@ mod demo {
             // the app probes at start; the example only for this scene (holla's check fails)
             app_lib::envcheck::refresh(state);
         }
-        if scene == "hold" {
-            // only the two items below arrive during the mode (the rest were already read)
+        if scene == "hold" || scene == "focus" {
+            // only the two items below arrive during the mode (the rest were already read):
+            // 전달 멈춤 shows them as one 「(보류 — 2건)」 line, 집중근무 hides them (inbox head)
             for it in state.inbox.list(false).items {
                 let _ = state.inbox.mark_read(&it.id);
             }
@@ -564,7 +603,8 @@ mod demo {
             while chrono::Local::now().format("%H:%M").to_string() == minute {
                 std::thread::sleep(Duration::from_millis(500));
             }
-            app_lib::focus::set(state, app_lib::focus::FocusMode::Hold).unwrap();
+            let mode = if scene == "hold" { app_lib::focus::FocusMode::Hold } else { app_lib::focus::FocusMode::Focus };
+            app_lib::focus::set(state, mode).unwrap();
             pause();
             post(state, &m, "거래처 B 세금계산서 재발행 요청", &["재발행 사유"], &["없음"], "메일 「재발행 요청」, 12-01 10:40");
             post(state, &m, "결제 대행사 점검 공지 (12-05)", &["점검 시간대 결제 실패 안내 필요 여부"], &["없음"], "메일 「정기 점검 안내」, 12-01 10:45");
