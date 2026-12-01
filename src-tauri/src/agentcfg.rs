@@ -468,9 +468,13 @@ mod tests {
                 panic!("{}: contains {c:?}, which cmd flattening changes", r.as_str());
             }
             // cmd.exe caps a command line at 8191 chars; the flattened prompt plus the other
-            // role args must stay well inside it (R18/R19)
+            // role args must stay well inside it (R18/R19). 4500 since 2026-12-01 (할일 상태:
+            // the default dispatcher plus the import kit's coexistence notice no longer fit
+            // 4000; a working operational dispatcher copy is already 4360 flattened) — still
+            // ~3000 chars under the cap with the other args and the claude.cmd shim line.
+            // Same number in tests/js/import-registry.test.mjs.
             let n = single_line(p).chars().count();
-            assert!(n <= 4000, "{}: {n} chars after flattening", r.as_str());
+            assert!(n <= 4500, "{}: {n} chars after flattening", r.as_str());
         }
         let has = |r: Role, words: &[&str]| {
             for w in words {
