@@ -1,4 +1,6 @@
-// 할일 창 (spec 2026-11-30 todo design §6): 보기 전용 카드. 조작은 dispatcher의 MCP 도구로만.
+// 할일 창 (spec 2026-11-30 todo design §6): 보기 전용 카드. 조작은 dispatcher의 MCP 도구로만 —
+// 상태(대기 → 진행 ⇄ 보류 → 완료)는 사용자 말을 들은 dispatcher만 바꾸므로 여기엔 시작 키·버튼이
+// 없다. 머리줄 `할일 N · 진행 · 대기 · 보류`, 카드는 진행 → 보류 → 대기 묶음(제목 머리 번호 `6번`).
 // Mounted by pane.js into an applet pane `{type:'applet', kind:'todo'}` (dispatcher 오른쪽 열,
 // 인박스와 메모 사이). todo_list를 todo-changed 때, 진행 메모용 인박스 항목을 inbox-changed 때
 // 다시 읽고, 경과 글자는 매 분 정각 타이머로만 고친다(파일·IPC 없음). 키는 애플릿 요소에서
@@ -12,7 +14,9 @@ import {
   formatElapsed,
   clockText,
   localYmd,
-  circled,
+  titleNumber,
+  addedText,
+  todoHeadline,
   latestNote,
   prSegments,
   todoKeyAction,
@@ -47,19 +51,31 @@ function elapsedText(todo, nowMs) {
   return formatElapsed(elapsedMs(todo, nowMs)) + (todo.state === 'held' ? ' (멈춤)' : '');
 }
 
-function openCard(doc, { todo, n }, { items, selected, nowMs, today }) {
-  const card = el(doc, 'div', `todo-card ${todo.state === 'held' ? 'held' : 'active'}`);
+/** `6번` in its own (larger) span, or nothing for a title without a head number. */
+function numberSpan(doc, no) {
+  return no == null ? [] : [el(doc, 'span', 'todo-no', `${no}번`)];
+}
+
+function cardEl(doc, todo, cls, selected) {
+  const card = el(doc, 'div', `todo-card ${cls}`);
   card.classList.toggle('sel', todo.id === selected);
   card.dataset.id = todo.id;
-  // ① ⏳ 진행 … 담당
+  return card;
+}
+
+/** 진행 / 보류: head (state · 번호 · 종료 제안 · 담당), title, 시작 · 경과, ↳ the latest note. */
+function runningCard(doc, todo, { items, selected, nowMs, today }) {
+  const held = todo.state === 'held';
+  const card = cardEl(doc, todo, held ? 'held' : 'active', selected);
+  const { no, rest } = titleNumber(todo.title);
+  const item = items && items[todo.item];
+  // ▶ 진행 · 6번 · 종료 제안 … 담당
   const head = el(doc, 'div', 'todo-head');
-  head.append(
-    el(doc, 'span', 'todo-no', circled(n)),
-    el(doc, 'span', 'todo-state', todo.state === 'held' ? '⏸ 보류' : '⏳ 진행'),
-    el(doc, 'span', 'todo-owner', todo.owner),
-  );
-  // 제목 (one line, the whole title on hover)
-  const title = el(doc, 'div', 'todo-title', todo.title);
+  head.append(el(doc, 'span', 'todo-state', held ? '⏸ 보류' : '▶ 진행'), ...numberSpan(doc, no));
+  if (item && item.state === 'close_proposed') head.appendChild(el(doc, 'span', 'todo-close', '종료 제안'));
+  head.appendChild(el(doc, 'span', 'todo-owner', todo.owner));
+  // 제목 without its number (one line, the whole title on hover)
+  const title = el(doc, 'div', 'todo-title', rest);
   title.title = String(todo.title ?? '');
   // 시작 09:12 · 경과 2시간 05분
   const time = el(doc, 'div', 'todo-time');
@@ -68,7 +84,7 @@ function openCard(doc, { todo, n }, { items, selected, nowMs, today }) {
   time.append(doc.createTextNode(`시작 ${clockText(todo.started, today)} · 경과 `), elapsed);
   card.append(head, title, time);
   // ↳ 10:30 the owner Manager's latest progress note since the todo started (PR links shortened)
-  const note = latestNote(items && items[todo.item], todo.started);
+  const note = latestNote(item, todo.started);
   if (note) {
     const line = el(doc, 'div', 'todo-note');
     line.appendChild(doc.createTextNode(`↳ ${clockText(note.at, today)} `));
@@ -87,27 +103,41 @@ function openCard(doc, { todo, n }, { items, selected, nowMs, today }) {
   return card;
 }
 
+/** 대기: one dimmed line `○ 6번 제목 · 등록 오늘|N일` — no note (nothing has started). */
+function waitingCard(doc, todo, { selected, nowMs }) {
+  const card = cardEl(doc, todo, 'waiting', selected);
+  const { no, rest } = titleNumber(todo.title);
+  card.append('○ ', ...numberSpan(doc, no), `${no == null ? '' : ' '}${rest} · 등록 ${addedText(todo.added, nowMs)}`);
+  card.title = String(todo.title ?? '');
+  return card;
+}
+
+/** 완료: one line `✅ 6번 제목 · 담당 · 걸린 시간 2시간 05분|— · 10:40 끝` (— = never started). */
 function doneCard(doc, todo, { selected, nowMs, today }) {
+  const card = cardEl(doc, todo, 'done', selected);
+  const { no, rest } = titleNumber(todo.title);
   const end = clockText(todo.ended, today);
-  const text = `✅ ${todo.title} · ${todo.owner} · 걸린 시간 ${formatElapsed(elapsedMs(todo, nowMs))}${end ? ` · ${end} 끝` : ''}`;
-  const card = el(doc, 'div', 'todo-card done', text);
-  card.classList.toggle('sel', todo.id === selected);
-  card.dataset.id = todo.id;
-  card.title = text;
+  const took = Number.isFinite(Date.parse(todo.started || '')) ? formatElapsed(elapsedMs(todo, nowMs)) : '—';
+  const tail = ` · ${todo.owner} · 걸린 시간 ${took}${end ? ` · ${end} 끝` : ''}`;
+  card.append('✅ ', ...numberSpan(doc, no), `${no == null ? '' : ' '}${rest}${tail}`);
+  card.title = `✅ ${todo.title ?? ''}${tail}`;
   return card;
 }
 
 /**
- * The todo view: open cards (list order = priority, numbered ①…), `할일 없음 …` without any,
- * then `완료한 업무 (N) ▸|▾` and — when `showDone` — one-line done cards, newest end first.
- * Cards carry `data-id`; classes `active|held|done` and `sel`.
+ * The todo view: the head line `할일 N · 진행 a · 대기 b · 보류 c` (only while something is
+ * unfinished, else `할일 없음 …`), the unfinished cards grouped 진행 → 보류 → 대기 (list order
+ * inside a group), then `완료한 업무 (N) ▸|▾` and — when `showDone` — one-line done cards, newest
+ * end first. Cards carry `data-id`; classes `active|held|waiting|done` and `sel`.
  */
 export function buildTodo(doc, { todos = [], items = {}, selected = null, showDone = false, nowMs = Date.now(), today = '', error = null } = {}) {
   const root = el(doc, 'div', 'todo');
+  const { open, done, counts } = todoCards(todos);
+  const head = todoHeadline(counts);
+  if (head) root.appendChild(el(doc, 'div', 'todo-summary', head));
   if (error) root.appendChild(el(doc, 'div', 'todo-error', `할일 목록을 읽을 수 없습니다: ${error}`));
-  const { open, done } = todoCards(todos);
   const ctx = { items, selected, nowMs, today };
-  for (const c of open) root.appendChild(openCard(doc, c, ctx));
+  for (const t of open) root.appendChild(t.state === 'active' || t.state === 'held' ? runningCard(doc, t, ctx) : waitingCard(doc, t, ctx));
   if (!open.length) root.appendChild(el(doc, 'div', 'todo-empty', TODO_EMPTY));
   if (done.length) {
     root.appendChild(el(doc, 'div', 'todo-done-toggle', `완료한 업무 (${done.length}) ${showDone ? '▾' : '▸'}`));
@@ -159,10 +189,10 @@ export function mountTodo(paneId) {
     itemsSeq: 0,
   };
 
-  // what j/k walk over: open cards, then (unfolded) done cards — the drawn order
+  // what j/k walk over: 진행 → 보류 → 대기, then (unfolded) done cards — the drawn order
   const selectable = () => {
     const c = todoCards(st.todos);
-    return [...c.open.map((x) => x.todo), ...(st.showDone ? c.done : [])];
+    return [...c.open, ...(st.showDone ? c.done : [])];
   };
   const selected = () => st.todos.find((t) => t.id === st.sel) || null;
 

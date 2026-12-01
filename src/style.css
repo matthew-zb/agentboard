@@ -287,16 +287,23 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .memo-edit[readonly] { caret-color: transparent; }
 .memo-edit[readonly]::selection { background: var(--accent); color: #000; }
 
-/* ---- 할일 cards (todo.js, spec 2026-11-30 todo §6): view-only, scrolls past ~3 cards ---- */
+/* ---- 할일 cards (todo.js, spec 2026-11-30 todo §6): view-only, scrolls past ~3 cards ----
+   head line, then 진행 → 보류 → 대기 (one dimmed line each) → 완료 (folded) */
 .applet-host > .todo-applet { align-self: stretch; flex: 1; }
 .todo-applet { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow-y: auto; outline: none; font-size: 12px; padding: 4px; }
 .todo { display: flex; flex-direction: column; gap: 4px; flex: none; min-width: 0; }
+.todo-summary { color: var(--muted); padding: 0 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .todo-card { border: 1px solid var(--line); border-radius: 4px; padding: 3px 6px; display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .todo-card.active { border-color: var(--accent); }
 .todo-card.held { color: var(--muted); border-color: var(--line); opacity: .75; }
 .todo-card.sel { border-width: 2px; padding: 2px 5px; }
-.todo-card.done { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.todo-card.waiting, .todo-card.done { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.todo-card.waiting { opacity: .7; }
+.todo-card.waiting.sel { opacity: 1; }
 .todo-head { display: flex; gap: 6px; align-items: center; min-width: 0; }
+.todo-no { font-size: 14px; font-weight: 700; color: var(--text); white-space: nowrap; }
+.todo-card.waiting .todo-no, .todo-card.done .todo-no { font-size: 13px; color: inherit; }
+.todo-close { color: var(--warn); font-weight: 600; white-space: nowrap; }
 .todo-owner { margin-left: auto; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .todo-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-weight: 600; }
 .todo-time, .todo-note { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
