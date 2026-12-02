@@ -20,8 +20,14 @@ pub const PLACEHOLDER_CTRL_URL: &str = "http://127.0.0.1:0";
 
 /// Hook events the app registers in every role session's settings file. `UserPromptSubmit`
 /// is there for Task 7 (session busy signal); the brief's minimum is SessionStart /
-/// Notification / Stop.
-pub const HOOK_EVENTS: [&str; 4] = ["SessionStart", "UserPromptSubmit", "Stop", "Notification"];
+/// Notification / Stop. `StopFailure` (API error ends the turn) and `PreToolUse` /
+/// `PostToolUse` (only [`QUESTION_TOOL`], see [`settings_json`]) feed the tab status icons.
+pub const HOOK_EVENTS: [&str; 7] =
+    ["SessionStart", "UserPromptSubmit", "Stop", "Notification", "StopFailure", "PreToolUse", "PostToolUse"];
+
+/// The multiple-choice question window's tool: the matcher of the `PreToolUse` /
+/// `PostToolUse` hooks, so no other tool call starts the hook process.
+pub const QUESTION_TOOL: &str = "AskUserQuestion";
 
 /// MCP server key in the `--mcp-config` file: tools appear as `mcp__agentboard__<tool>`.
 pub const MCP_SERVER_KEY: &str = "agentboard";
@@ -117,11 +123,16 @@ pub fn hook_command(exe: &Path, event: &str) -> String {
     format!("\"{}\" --hook {}", exe.to_string_lossy().replace('\\', "/"), event)
 }
 
-/// `{"crossSessionInbound":"accept","hooks":{"<Event>":[{"hooks":[{"type":"command","command":…}]}],…}}`
+/// `{"crossSessionInbound":"accept","hooks":{"<Event>":[{"hooks":[{"type":"command","command":…}]}],…}}`;
+/// the tool events carry `"matcher":"AskUserQuestion"` ([`QUESTION_TOOL`]).
 pub fn settings_json(exe: &Path) -> serde_json::Value {
     let mut hooks = serde_json::Map::new();
     for ev in HOOK_EVENTS {
-        hooks.insert(ev.to_string(), json!([{ "hooks": [{ "type": "command", "command": hook_command(exe, ev) }] }]));
+        let mut group = json!({ "hooks": [{ "type": "command", "command": hook_command(exe, ev) }] });
+        if matches!(ev, "PreToolUse" | "PostToolUse") {
+            group["matcher"] = json!(QUESTION_TOOL);
+        }
+        hooks.insert(ev.to_string(), json!([group]));
     }
     json!({ "crossSessionInbound": "accept", "hooks": hooks })
 }
