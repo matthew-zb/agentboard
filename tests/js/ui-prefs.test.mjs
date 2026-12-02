@@ -94,3 +94,40 @@ test('app.js registers every ui.* command of the default key table', () => {
   assert.equal(ids.length, 6);
   for (const id of ids) assert.ok(app.includes(`registerCommand('${id}'`), id);
 });
+
+// ---- Task 5: applyTheme + theme-boot in <head>
+import { applyTheme } from '../../src/theme.js';
+
+const fakeDoc = () => {
+  const meta = { attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } };
+  return { documentElement: { dataset: {} }, querySelector: (s) => (s === 'meta[name="theme-color"]' ? meta : null), meta };
+};
+
+test('applyTheme: data-theme, terminal kept dark (decision ①), theme-color, xterm colors', () => {
+  const d = fakeDoc();
+  const colors = [];
+  applyTheme('light', d, (c) => colors.push(c));
+  assert.equal(d.documentElement.dataset.theme, 'light');
+  assert.equal(d.documentElement.dataset.termTheme, 'dark');
+  assert.equal(d.meta.attrs.content, '#f3f3f3');
+  assert.equal(colors.at(-1).background, '#1e1e1e');
+  applyTheme('dark', d, (c) => colors.push(c));
+  assert.equal(d.documentElement.dataset.theme, 'dark');
+  assert.equal(d.documentElement.dataset.termTheme, 'dark');
+  assert.equal(d.meta.attrs.content, '#1e1e1e');
+  applyTheme('blue', d, (c) => colors.push(c)); // junk → dark
+  assert.equal(d.documentElement.dataset.theme, 'dark');
+  // no theme-color meta (e.g. another page): no error
+  applyTheme('light', { documentElement: { dataset: {} }, querySelector: () => null }, () => {});
+});
+
+test('index.html: theme-boot.js runs before any stylesheet; app.js applies the theme through theme.js', () => {
+  const html = srcText('src/index.html');
+  const boot = html.indexOf('<script src="theme-boot.js"></script>');
+  assert.ok(boot > 0, 'theme-boot.js script tag');
+  assert.ok(boot < html.indexOf('<link rel="stylesheet"'), 'before the first stylesheet');
+  assert.ok(boot < html.indexOf('href="style.css"'));
+  const app = srcText('src/app.js');
+  assert.match(app, /import \{ applyTheme \} from '\.\/theme\.js';/);
+  assert.match(app, /applyTheme\(prefs\.theme\)/);
+});

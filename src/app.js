@@ -69,6 +69,7 @@ import { hiddenAttentionTabs, statusEntryText } from './attention-logic.js';
 import { focusFlag, makeFocusSync } from './focus-logic.js';
 import { connectionFlag, reconnectEvents, remoteFlags, remoteInfoLines, qrPayload, INPUT_SHOW_MS } from './remote-logic.js';
 import { THEME_KEY, FONT_KEY, readPrefs, writePref, nextTheme, stepFont, focusMenuOptions, statusButtons } from './ui-prefs-logic.js';
+import { applyTheme } from './theme.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -467,11 +468,7 @@ function safeStorage() {
 
 const prefs = readPrefs(safeStorage());
 let fullscreen = false;
-// Task 5 replaces this with theme.js applyTheme (terminal colors, theme-color)
-const applyUiTheme = (t) => {
-  document.documentElement.dataset.theme = t;
-};
-applyUiTheme(prefs.theme);
+applyTheme(prefs.theme); // theme-boot.js already set data-theme before the first paint
 setTermFontSize(prefs.termFont); // before the first snapshot: new terminals start at this size
 
 function setFont(px) {
@@ -485,7 +482,7 @@ function setFont(px) {
 function setTheme(t) {
   prefs.theme = t;
   writePref(safeStorage(), THEME_KEY, t);
-  applyUiTheme(t);
+  applyTheme(t);
   if (current) renderStatus(current);
 }
 
