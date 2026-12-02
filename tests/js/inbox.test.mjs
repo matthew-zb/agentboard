@@ -51,10 +51,10 @@ test('stateLabel: Korean labels for every state', () => {
   assert.equal(stateLabel('weird'), 'weird');
 });
 
-test('sortItems: close_proposed → new unread → in_progress → others, newest first inside a group', () => {
+test('sortItems: newest first by created time only — reading, state and notes never move an item (3f1f)', () => {
   const items = [
     item('09:00', 'in_progress', true),
-    item('10:00', 'new', true), // read new → "others"
+    item('10:00', 'new', true),
     item('11:00', 'close_proposed', true),
     item('12:00', 'new', false),
     item('08:00', 'new', false),
@@ -63,9 +63,17 @@ test('sortItems: close_proposed → new unread → in_progress → others, newes
     item('14:00', 'in_progress', false),
   ];
   const ids = sortItems(items).map((i) => i.id);
-  assert.deepEqual(ids, ['11:00', '07:00', '12:00', '08:00', '14:00', '09:00', '13:00', '10:00']);
+  assert.deepEqual(ids, ['14:00', '13:00', '12:00', '11:00', '10:00', '09:00', '08:00', '07:00']);
   // input untouched
   assert.equal(items[0].id, '09:00');
+  // read / unread, a close proposal or a note on an old item: the same order
+  const changed = items.map((it) =>
+    it.id === '12:00' ? { ...it, read: true } : it.id === '08:00' ? { ...it, state: 'close_proposed', read: false } : it.id === '09:00' ? { ...it, read: false, timeline: [{ at: '2026-10-25T15:00:00+09:00', who: 'billing', kind: { type: 'note' }, text: 'n' }] } : it,
+  );
+  assert.deepEqual(sortItems(changed).map((i) => i.id), ids);
+  // same created time: the id (newer first) decides
+  const same = [item('10:00', 'new', true, { id: 'a' }), item('10:00', 'new', true, { id: 'b' })];
+  assert.deepEqual(sortItems(same).map((i) => i.id), ['b', 'a']);
 });
 
 test('visibleItems hides done items only while hideDone is on', () => {
@@ -104,6 +112,10 @@ test('keyAction maps plain keys by code; modifiers, composing and repeats of one
   assert.equal(keyAction(key('Enter', { repeat: true })), null);
   // the Korean layout still gives KeyJ for ㅓ
   assert.equal(keyAction({ ...key('KeyJ'), key: 'ㅓ' }), 'down');
+  // Space: 읽음 on / off (3f1f) — a held Space toggles once
+  assert.equal(keyAction(key('Space')), 'read');
+  assert.equal(keyAction(key('Space', { repeat: true })), null);
+  assert.equal(keyAction(key('Space', { shiftKey: true })), null);
 });
 
 test('canDo: c only for close_proposed; nothing but viewing on done items', () => {
@@ -123,6 +135,9 @@ test('canDo: c only for close_proposed; nothing but viewing on done items', () =
   assert.equal(canDo('close', undefined), false);
   // 삭제 (d): any item, done ones too (2026-11-30)
   for (const it of [np, ip, cp, dn, { ...np, ownerMissing: true }]) assert.equal(canDo('delete', it), true, it.state);
+  // 읽음 (Space): any item (3f1f)
+  for (const it of [np, ip, cp, dn, { ...np, ownerMissing: true }]) assert.equal(canDo('read', it), true, it.state);
+  assert.equal(canDo('read', null), false);
   assert.equal(canDo('delete', null), false);
 });
 
@@ -268,17 +283,40 @@ test('render is text only: item data never becomes markup', () => {
   assert.ok(row.classList.contains('unread') && row.classList.contains('close-proposed') && row.classList.contains('sel'));
 });
 
+test('close proposals stay easy to find without moving up: badge, bar, bold and a count in the head (3f1f)', () => {
+  const cp = item('08:00', 'close_proposed', false);
+  const rows = [item('12:00', 'new', true), item('10:00', 'in_progress', true), cp];
+  // this fake keeps className and classList apart: a class set either way counts
+  const has = (e, c) => !!e && ((e.classList && e.classList.contains(c)) || String(e.className || '').split(' ').includes(c));
+  const head = (l) => all(l).find((e) => has(e, 'inbox-head'));
+  const part = (l, c) => all(head(l)).find((e) => has(e, c));
+  const l = buildList(fakeDoc(), rows, { released: [item('09:00', 'close_proposed', true)] });
+  assert.equal(part(l, 'inbox-proposed').textContent, '종료 제안 2건', 'the released group counts too');
+  const row = all(l).find((e) => e.dataset && e.dataset.id === cp.id);
+  assert.ok(row.classList.contains('close-proposed') && row.classList.contains('unread'));
+  const badge = all(row).find((e) => has(e, 'inbox-badge'));
+  assert.ok(has(badge, 'st-close_proposed'));
+  assert.equal(badge.textContent, '종료 제안됨');
+  assert.equal(part(buildList(fakeDoc(), rows.slice(0, 2), {}), 'inbox-proposed'), undefined, 'none: no note');
+});
+
 test('detail buttons follow canDo (c only when close_proposed) and show their keys', () => {
   const doc = fakeDoc();
   const d = buildDetail(doc, item('10:00', 'in_progress', true), { focused: false });
   const btns = all(d).filter((e) => e.tagName === 'BUTTON');
   const byAction = Object.fromEntries(btns.map((b) => [b.dataset.action, b]));
-  assert.deepEqual(Object.keys(byAction).sort(), ['close', 'delete', 'issue', 'save', 'todo']);
+  assert.deepEqual(Object.keys(byAction).sort(), ['close', 'delete', 'issue', 'read', 'save', 'todo']);
   assert.equal(byAction.delete.disabled, false);
   assert.equal(byAction.delete.textContent, '삭제 (d)');
   assert.equal(byAction.close.disabled, true);
   assert.equal(byAction.todo.disabled, false);
   assert.equal(byAction.todo.textContent, '할일로 (i)');
+  // 읽음 (Space) first; on a read item it turns the bold back on
+  assert.equal(btns[0].dataset.action, 'read');
+  assert.equal(byAction.read.textContent, '안 읽음으로 (Space)');
+  assert.equal(byAction.read.disabled, false);
+  const unread = all(buildDetail(fakeDoc(), item('10:00', 'new', false), {})).find((e) => e.dataset && e.dataset.action === 'read');
+  assert.equal(unread.textContent, '읽음 (Space)');
   const empty = buildDetail(fakeDoc(), null, {});
   assert.ok(empty.textContent.includes('항목을 선택'));
 });

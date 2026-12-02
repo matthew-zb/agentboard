@@ -70,14 +70,14 @@ test('after release: the "집중근무 중 들어온 항목" group on top — de
   const seen = ITEMS.map((it) => (it.id === 'c' || it.id === 'e' ? { ...it, read: true } : it.id === 'd' ? { ...it, state: 'done' } : it));
   const after = inboxFocusView(seen, rel, { hideDone: true });
   assert.deepEqual(after.released, []);
-  assert.deepEqual(after.rest.map((i) => i.id), ['b', 'e', 'a', 'c'], 'back in the usual order (a read new item sorts after in progress)');
+  assert.deepEqual(after.rest.map((i) => i.id), ['e', 'c', 'b', 'a'], 'back in the usual order (newest first)');
   const doc = fakeDoc();
   assert.ok(!tree(buildList(doc, after.rest, { released: after.released })).some((e) => e.classList.contains('inbox-group')), 'no group line');
   // no mode, nothing released: the usual list
   const plain = inboxFocusView(ITEMS, { mode: 'normal' }, { hideDone: false });
   assert.deepEqual(plain.released, []);
   assert.equal(plain.rest.length, 6);
-  assert.deepEqual(inboxFocusView(ITEMS, null, { hideDone: true }).rest.map((i) => i.id), ['d', 'c', 'b', 'e', 'a'], 'the usual order (sortItems)');
+  assert.deepEqual(inboxFocusView(ITEMS, null, { hideDone: true }).rest.map((i) => i.id), ['e', 'd', 'c', 'b', 'a'], 'the usual order (sortItems: newest first)');
 });
 
 // ---- the inbox list draws the line and the group (text only)

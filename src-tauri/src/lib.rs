@@ -617,6 +617,12 @@ fn inbox_mark_read(state: State<'_, AppState>, id: String) -> Result<(), String>
     state.inbox.mark_read(&id)
 }
 
+/// 읽음 off (inbox Space / 「안 읽음으로」 on a read item).
+#[tauri::command]
+fn inbox_mark_unread(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.inbox.mark_unread(&id)
+}
+
 /// The user confirms a proposed close (`close_proposed` → `done`) and the owner Manager is told
 /// via the dispatcher. Returns a Korean warning when that notice could not be queued.
 #[tauri::command]
@@ -1058,6 +1064,7 @@ pub fn run() {
             inbox_list,
             inbox_get,
             inbox_mark_read,
+            inbox_mark_unread,
             inbox_confirm_done,
             inbox_delete,
             inbox_add_files,

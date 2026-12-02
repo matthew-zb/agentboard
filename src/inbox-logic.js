@@ -8,21 +8,15 @@ export function stateLabel(state) {
   return LABELS[state] || String(state);
 }
 
-/** Sort group: close_proposed → new & unread → in_progress → everything else. */
-function group(it) {
-  if (it.state === 'close_proposed') return 0;
-  if (it.state === 'new' && !it.read) return 1;
-  if (it.state === 'in_progress') return 2;
-  return 3;
-}
-
 const cmpDesc = (a, b) => (a < b ? 1 : a > b ? -1 : 0);
 
-/** New array: by group (see `group`), newest first inside a group (created, then id). */
+/**
+ * New array: newest first by created time (then id) — nothing else (2026-12-02, inbox 3f1f: a new
+ * item comes in on top and an item keeps its place: reading it, a note, a close proposal or a
+ * state change never moves it; unread is shown bold, close proposals by their badge and bar).
+ */
 export function sortItems(items) {
-  return [...(items || [])].sort(
-    (a, b) => group(a) - group(b) || cmpDesc(a.created || '', b.created || '') || cmpDesc(a.id || '', b.id || ''),
-  );
+  return [...(items || [])].sort((a, b) => cmpDesc(a.created || '', b.created || '') || cmpDesc(a.id || '', b.id || ''));
 }
 
 /** Items the list shows: done ones dropped while `hideDone`, then sorted. */
@@ -44,6 +38,7 @@ const KEYS = {
   KeyC: 'close',
   KeyD: 'delete',
   KeyH: 'toggleDone',
+  Space: 'read',
 };
 const REPEATS = new Set(['down', 'up']);
 
@@ -62,7 +57,7 @@ export function keyAction(e) {
 /**
  * Whether `action` is available for `item`: `close` (종료 확인) only for close_proposed;
  * todo (할일로) / save / issue for any item that is not done (`issue` also needs no linked issue);
- * delete (삭제) for any item.
+ * delete (삭제) and read (읽음 on / off, Space) for any item.
  */
 export function canDo(action, item) {
   if (!item) return false;
@@ -77,6 +72,7 @@ export function canDo(action, item) {
     case 'issue':
       return open && !item.issue && !item.ownerMissing;
     case 'delete':
+    case 'read':
       return true;
     default:
       return false;

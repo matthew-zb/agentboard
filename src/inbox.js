@@ -49,6 +49,9 @@ export function buildList(doc, items, { selected = null, hideDone = true, held =
   const head = el(doc, 'div', 'inbox-head');
   const shownCount = items.length + released.length;
   head.appendChild(el(doc, 'span', 'inbox-count', `인박스 ${shownCount}건`));
+  // close proposals no longer float to the top (3f1f): how many are listed, next to the count
+  const proposed = [...released, ...items].filter((it) => it.state === 'close_proposed').length;
+  if (proposed > 0) head.appendChild(el(doc, 'span', 'inbox-proposed', `종료 제안 ${proposed}건`));
   if (focusHidden > 0) head.appendChild(el(doc, 'span', 'inbox-focus', FOCUS_HIDDEN_NOTE(focusHidden)));
   head.appendChild(el(doc, 'span', 'inbox-hint', hideDone ? `h: 완료 보기${doneHidden > 0 ? ` (완료 ${doneHidden}건)` : ''}` : 'h: 완료 숨기기'));
   root.appendChild(head);
@@ -74,7 +77,9 @@ export function buildList(doc, items, { selected = null, hideDone = true, held =
   return root;
 }
 
+/** Detail buttons; a label may depend on the item (읽음 turns into 안 읽음으로 on a read item). */
 const ACTIONS = [
+  ['read', (it) => (it.read ? '안 읽음으로 (Space)' : '읽음 (Space)')],
   ['todo', '할일로 (i)'],
   ['save', '자료 저장 (s)'],
   ['issue', '이슈 등록 (u)'],
@@ -184,7 +189,7 @@ export function buildDetail(doc, item, { focused = false, files = null, fileSel 
 
   const btns = el(doc, 'div', 'inbox-btns');
   for (const [action, label] of ACTIONS) {
-    const b = el(doc, 'button', 'inbox-btn', label);
+    const b = el(doc, 'button', 'inbox-btn', typeof label === 'function' ? label(item) : label);
     b.type = 'button';
     b.tabIndex = -1;
     b.dataset.action = action;
@@ -392,7 +397,6 @@ export function mountInbox() {
       st.sel = id;
       st.view = 'detail';
       view.render();
-      markRead(selected());
       return true;
     },
   };
@@ -419,8 +423,11 @@ export function mountInbox() {
     return true;
   };
 
-  const markRead = (item) => {
-    if (item && !item.read) api.inboxMarkRead(item.id).catch((e) => deps.toast(e));
+  /** 읽음 on / off (Space, the 읽음 button): only the user's own say turns the bold off — opening
+   * an item does not (3f1f). The list order does not depend on it (sortItems). */
+  const toggleRead = (item) => {
+    if (!item) return;
+    (item.read ? api.inboxMarkUnread(item.id) : api.inboxMarkRead(item.id)).catch((e) => deps.toast(e));
   };
 
   /** One dialog flow at a time; errors are toasted. */
@@ -449,8 +456,8 @@ export function mountInbox() {
       if (!item) return;
       st.view = 'detail';
       view.render();
-      markRead(item);
     },
+    read: () => toggleRead(selected()),
     back: () => {
       if (st.view === 'list') return false; // Esc in the list: not ours
       st.view = 'list';
@@ -627,7 +634,6 @@ export function mountInbox() {
       st.sel = row.dataset.id;
       st.view = 'detail';
       view.render();
-      markRead(selected());
     }
   };
 

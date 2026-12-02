@@ -178,6 +178,8 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .inbox-list { flex: 42 1 0; min-width: 0; display: flex; flex-direction: column; border-right: 1px solid var(--line); }
 .inbox-head { display: flex; gap: 8px; padding: 4px 8px; color: var(--muted); border-bottom: 1px solid var(--line); flex-wrap: wrap; white-space: nowrap; user-select: none; }
 .inbox-focus { color: var(--warn); }
+/* 「종료 제안 N건」 in the head: the same look as the rows' 종료 제안됨 badge (3f1f) */
+.inbox-proposed { padding: 0 5px; border-radius: 3px; font-size: 10px; background: #6a5312; color: #ffe08a; white-space: nowrap; }
 .inbox-hint { margin-left: auto; font-family: Consolas, monospace; font-size: 11px; }
 .inbox-rows { flex: 1; overflow: auto; padding: 4px; }
 .inbox-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; padding: 4px 6px; margin-bottom: 2px; border-radius: 3px; cursor: pointer; border-left: 3px solid transparent; }

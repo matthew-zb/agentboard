@@ -229,6 +229,11 @@ export function inboxMarkRead(id) {
   return invoke('inbox_mark_read', { id });
 }
 
+/** 읽음 off again (Space on a read item): the item is shown bold. */
+export function inboxMarkUnread(id) {
+  return invoke('inbox_mark_unread', { id });
+}
+
 /** close_proposed → done; resolves to a Korean warning (string) when the Manager was not told, else null. */
 export function inboxConfirmDone(id) {
   return invoke('inbox_confirm_done', { id });

@@ -817,6 +817,16 @@ impl Inbox {
         })
     }
 
+    /// The user turns 읽음 off again (inbox Space on a read item): shown bold until read again.
+    /// Nothing else changes (no timeline entry; the list order is by created time only).
+    pub fn mark_unread(&self, id: &str) -> Result<(), String> {
+        self.update(id, |it| {
+            let changed = it.read;
+            it.read = false;
+            Ok(changed)
+        })
+    }
+
     /// The owner Manager links an issue folder (made by `issues::create`). Linking the same
     /// issue again is a no-op; another issue is refused.
     pub fn link_issue(&self, caller: &Caller, id: &str, issue: &str, path: &Path) -> Result<(), String> {
@@ -1184,6 +1194,16 @@ mod tests {
         assert!(matches!(&it.timeline.last().unwrap().kind, TimelineKind::CloseProposed { opinion } if opinion.contains("환불")));
         f.inbox.mark_read(&id).unwrap();
         assert!(f.inbox.get(&id).unwrap().read);
+        // 읽음 off again (inbox Space, 3f1f): bold until read again; state and timeline stay
+        let (n, v) = (f.inbox.get(&id).unwrap().timeline.len(), f.last.load(Ordering::SeqCst));
+        f.inbox.mark_unread(&id).unwrap();
+        let it = f.inbox.get(&id).unwrap();
+        assert_eq!((it.read, it.state, it.timeline.len()), (false, ItemState::CloseProposed, n));
+        assert!(f.last.load(Ordering::SeqCst) > v, "mark_unread emits inbox-changed");
+        let v = f.last.load(Ordering::SeqCst);
+        f.inbox.mark_unread(&id).unwrap();
+        assert_eq!(f.last.load(Ordering::SeqCst), v, "already unread: nothing written");
+        f.inbox.mark_read(&id).unwrap();
         let v_before = f.last.load(Ordering::SeqCst);
         f.inbox.confirm_done(&id).unwrap();
         assert!(f.last.load(Ordering::SeqCst) > v_before, "version increases on every mutation");
@@ -1626,6 +1646,7 @@ mod tests {
         assert!(l.items.iter().any(|i| i.id == id2));
         assert_eq!(l.version, f.last.load(Ordering::SeqCst));
         assert!(f.inbox.mark_read("nope").is_err());
+        assert!(f.inbox.mark_unread("nope").is_err());
     }
 
     fn sample_item() -> InboxItem {

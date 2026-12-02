@@ -49,6 +49,7 @@ pub const TABLE: &[(&str, Rule)] = &[
     ("inbox_list", r(O, false)),
     ("board_status", r(O, false)),
     ("inbox_mark_read", r(O, true)),
+    ("inbox_mark_unread", r(O, true)),
     ("inbox_confirm_done", r(O, true)),
     ("inbox_delete", r(O, true)),
     ("inbox_add_files", r(D, false)),
@@ -125,6 +126,7 @@ pub fn dispatch(state: &AppState, cmd: &str, args: &Value) -> Result<Value, Valu
         "inbox_list" => ok(crate::inbox_list_with_owners(state, arg(args, "showDone")?)),
         "board_status" => ok(board::status(state)),
         "inbox_mark_read" => res(state.inbox.mark_read(&arg::<String>(args, "id")?)),
+        "inbox_mark_unread" => res(state.inbox.mark_unread(&arg::<String>(args, "id")?)),
         "inbox_confirm_done" => res(bridge::confirm_done(state, &arg::<String>(args, "id")?)),
         "inbox_delete" => res(crate::inbox_delete_in(state, &arg::<String>(args, "id")?)),
         "inbox_todo_request" => {

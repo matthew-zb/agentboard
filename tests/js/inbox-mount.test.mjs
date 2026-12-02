@@ -1,0 +1,220 @@
+// The mounted inbox applet (2026-12-02, inbox 3f1f): opening an item does not mark it read, Space
+// (or the 「읽음」 button) toggles read / unread, and none of it moves the item in the list.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mountInbox } from '../../src/inbox.js';
+
+/** A small DOM: elements with classes, data-*, children, events and `.a.b` / `tag.a[data-x]` selectors. */
+function fakeDocument() {
+  const doc = { activeElement: null };
+  const SEL = /^([a-z]*)((?:\.[\w-]+)*)(?:\[data-([\w-]+)\])?$/;
+  const matches = (e, sel) => {
+    const m = SEL.exec(sel);
+    if (!m || !e.classList) return false;
+    if (m[1] && e.tagName !== m[1].toUpperCase()) return false;
+    for (const c of m[2].split('.').filter(Boolean)) if (!e.classList.contains(c)) return false;
+    return !m[3] || e.dataset[m[3]] !== undefined;
+  };
+  const tree = (e) => [e, ...(e.children || []).flatMap(tree)];
+  const mk = (tag) => {
+    const classes = new Set();
+    const e = {
+      tagName: String(tag).toUpperCase(),
+      children: [],
+      parent: null,
+      listeners: {},
+      dataset: {},
+      scrollTop: 0,
+      _text: null,
+      get className() {
+        return [...classes].join(' ');
+      },
+      set className(v) {
+        classes.clear();
+        for (const c of String(v).split(/\s+/).filter(Boolean)) classes.add(c);
+      },
+      classList: {
+        add: (...c) => c.forEach((x) => classes.add(x)),
+        remove: (...c) => c.forEach((x) => classes.delete(x)),
+        toggle: (c, on) => ((on ?? !classes.has(c)) ? classes.add(c) : classes.delete(c), classes.has(c)),
+        contains: (c) => classes.has(c),
+      },
+      get textContent() {
+        return this._text ?? this.children.map((c) => c.textContent).join('');
+      },
+      set textContent(v) {
+        this._text = String(v);
+        this.children = [];
+      },
+      appendChild(c) {
+        c.parent = this;
+        this.children.push(c);
+        return c;
+      },
+      append(...cs) {
+        for (const c of cs) this.appendChild(typeof c === 'string' ? text(c) : c);
+      },
+      replaceChildren(...cs) {
+        this.children = [];
+        this._text = null;
+        this.append(...cs);
+      },
+      remove() {
+        if (this.parent) this.parent.children = this.parent.children.filter((c) => c !== this);
+      },
+      contains(n) {
+        return tree(this).includes(n);
+      },
+      querySelector(sel) {
+        return tree(this).slice(1).find((x) => matches(x, sel)) || null;
+      },
+      closest(sel) {
+        for (let x = this; x; x = x.parent) if (matches(x, sel)) return x;
+        return null;
+      },
+      focus() {
+        doc.activeElement = this;
+      },
+      scrollBy() {},
+      scrollIntoView() {},
+      addEventListener(t, f) {
+        (this.listeners[t] ||= []).push(f);
+      },
+      removeEventListener(t, f) {
+        this.listeners[t] = (this.listeners[t] || []).filter((x) => x !== f);
+      },
+    };
+    return e;
+  };
+  const text = (t) => ({ tagName: '#text', children: [], textContent: String(t) });
+  doc.createElement = mk;
+  doc.createTextNode = text;
+  doc.body = mk('body');
+  return doc;
+}
+
+const item = (id, created, state, read) => ({
+  id,
+  ownerName: 'billing',
+  title: `제목 ${id}`,
+  check: [],
+  risk: [],
+  source: 'slack',
+  refs: [],
+  state,
+  read,
+  issue: null,
+  issuePath: null,
+  created: `2026-12-02T${created}:00+09:00`,
+  timeline: [],
+});
+
+/** Fake Tauri over an in-memory inbox: inbox_list, inbox_mark_read / _unread (then inbox-changed). */
+function setup(items) {
+  const t = { items, calls: [], listeners: {}, version: 1 };
+  globalThis.document = fakeDocument();
+  t.emit = (ev, payload) => (t.listeners[ev] || []).forEach((cb) => cb({ payload }));
+  globalThis.__TAURI__ = {
+    core: {
+      invoke: async (cmd, args) => {
+        t.calls.push([cmd, args]);
+        if (cmd === 'inbox_list') return { version: t.version, items: t.items.map((it) => ({ ...it })), unknownOwners: [] };
+        if (cmd === 'inbox_mark_read' || cmd === 'inbox_mark_unread') {
+          const it = t.items.find((x) => x.id === args.id);
+          it.read = cmd === 'inbox_mark_read';
+          t.version++;
+          setTimeout(() => t.emit('inbox-changed', null), 0);
+        }
+        return null;
+      },
+    },
+    event: {
+      listen: async (ev, cb) => {
+        (t.listeners[ev] ||= []).push(cb);
+        return () => {
+          t.listeners[ev] = t.listeners[ev].filter((x) => x !== cb);
+        };
+      },
+    },
+  };
+  t.marks = () => t.calls.filter((c) => c[0] === 'inbox_mark_read' || c[0] === 'inbox_mark_unread').map((c) => `${c[0].slice(11)} ${c[1].id}`);
+  return t;
+}
+
+const settle = async () => {
+  for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0));
+};
+
+const nodes = (e) => [e, ...(e.children || []).flatMap(nodes)];
+const rows = (m) => nodes(m.el).filter((e) => e.classList && e.classList.contains('inbox-row'));
+const order = (m) => rows(m).map((r) => r.dataset.id);
+const bold = (m) => rows(m).filter((r) => r.classList.contains('unread')).map((r) => r.dataset.id);
+
+function press(m, code) {
+  const ev = { code, target: m.el, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, isComposing: false, repeat: false, defaultPrevented: false };
+  ev.preventDefault = () => (ev.defaultPrevented = true);
+  ev.stopPropagation = () => {};
+  for (const f of m.el.listeners.keydown || []) f(ev);
+  return ev;
+}
+
+function mouse(m, target) {
+  const ev = { target, button: 0, defaultPrevented: false };
+  ev.preventDefault = () => (ev.defaultPrevented = true);
+  for (const f of m.el.listeners.mousedown || []) f(ev);
+}
+
+test('opening an item never marks it read; Space and the 읽음 button toggle it; the order never moves', async () => {
+  const t = setup([item('c', '10:00', 'new', false), item('a', '12:00', 'new', false), item('b', '11:00', 'close_proposed', false)]);
+  const m = mountInbox();
+  await settle();
+  assert.deepEqual(order(m), ['a', 'b', 'c'], 'newest first');
+  assert.deepEqual(bold(m), ['a', 'b', 'c']);
+  // Enter opens the selected (first) item: still bold, nothing marked
+  press(m, 'Enter');
+  await settle();
+  assert.ok(m.el.classList.contains('view-detail'));
+  assert.deepEqual(t.marks(), []);
+  assert.deepEqual(bold(m), ['a', 'b', 'c']);
+  // Space: read — the bold goes, the place stays
+  assert.ok(press(m, 'Space').defaultPrevented);
+  await settle();
+  assert.deepEqual(t.marks(), ['read a']);
+  assert.deepEqual(bold(m), ['b', 'c']);
+  assert.deepEqual(order(m), ['a', 'b', 'c']);
+  // Space again: unread (a mistaken Space is undone the same way)
+  press(m, 'Space');
+  await settle();
+  assert.deepEqual(t.marks(), ['read a', 'unread a']);
+  assert.deepEqual(bold(m), ['a', 'b', 'c']);
+  // a click on a row opens it: not read either
+  mouse(m, rows(m).find((r) => r.dataset.id === 'c'));
+  await settle();
+  assert.equal(nodes(m.el).find((e) => e.classList && e.classList.contains('inbox-detail')).dataset.id, 'c');
+  assert.deepEqual(t.marks(), ['read a', 'unread a']);
+  // the detail's 「읽음 (Space)」 button
+  const btn = () => nodes(m.el).find((e) => e.dataset && e.dataset.action === 'read');
+  assert.equal(btn().textContent, '읽음 (Space)');
+  mouse(m, btn());
+  await settle();
+  assert.deepEqual(t.marks(), ['read a', 'unread a', 'read c']);
+  assert.equal(btn().textContent, '안 읽음으로 (Space)');
+  assert.deepEqual(order(m), ['a', 'b', 'c'], 'still where it was');
+  // in the list (Esc), Space acts on the selected row; j moves without marking anything
+  press(m, 'Escape');
+  press(m, 'KeyK');
+  press(m, 'Space');
+  await settle();
+  assert.deepEqual(t.marks(), ['read a', 'unread a', 'read c', 'read b']);
+  assert.deepEqual(bold(m), ['a']);
+  assert.deepEqual(order(m), ['a', 'b', 'c']);
+  // a new item comes in on top
+  t.items.push(item('d', '13:00', 'new', false));
+  t.version++;
+  t.emit('inbox-changed', null);
+  await settle();
+  assert.deepEqual(order(m), ['d', 'a', 'b', 'c']);
+  m.dispose();
+  delete globalThis.document;
+  delete globalThis.__TAURI__;
+});
