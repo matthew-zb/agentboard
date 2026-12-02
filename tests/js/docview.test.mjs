@@ -357,3 +357,42 @@ test('tag cleaning is linear on long whitespace runs', () => {
   assert.equal(prefilterHtml("<a href='javascript:x' ONMOUSEOVER='y'>l</a>"), "<a href='blocked:x'>l</a>");
   assert.equal(prefilterHtml('<svg/onload=alert(1)>'), '<svg/>');
 });
+
+// ---- mermaid follows <html data-theme> (plan 261202 상태바버튼 Task 7)
+import { mermaidTheme, watchMermaidTheme } from '../../src/docview.js';
+
+test('mermaidTheme: light → default, anything else (dark, unset, junk) → dark', () => {
+  assert.deepEqual(mermaidTheme('light'), { theme: 'default', darkMode: false });
+  assert.deepEqual(mermaidTheme('dark'), { theme: 'dark', darkMode: true });
+  assert.deepEqual(mermaidTheme(undefined), { theme: 'dark', darkMode: true });
+  assert.deepEqual(mermaidTheme('blue'), { theme: 'dark', darkMode: true });
+});
+
+test('watchMermaidTheme: one observer on data-theme; fires only when the mermaid theme flips', () => {
+  const made = [];
+  class FakeMO {
+    constructor(cb) { this.cb = cb; made.push(this); }
+    observe(target, opts) { this.target = target; this.opts = opts; }
+  }
+  const root = { dataset: {} };
+  let calls = 0;
+  const mo = watchMermaidTheme(root, () => calls++, FakeMO);
+  assert.equal(made.length, 1);
+  assert.equal(mo, made[0]);
+  assert.equal(mo.target, root);
+  assert.deepEqual(mo.opts, { attributes: true, attributeFilter: ['data-theme'] });
+  const set = (t) => {
+    if (t === undefined) delete root.dataset.theme;
+    else root.dataset.theme = t;
+    mo.cb([]);
+  };
+  set('dark'); // unset → dark: same diagrams, no redraw
+  assert.equal(calls, 0);
+  set('light');
+  assert.equal(calls, 1);
+  set('light'); // the same value written again
+  assert.equal(calls, 1);
+  set(undefined); // back to dark
+  assert.equal(calls, 2);
+  assert.equal(watchMermaidTheme(root, () => {}, undefined), null, 'no MutationObserver (Node) → nothing');
+});
