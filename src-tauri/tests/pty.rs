@@ -366,6 +366,18 @@ fn attach_with_has_no_gap_or_duplicate_under_concurrent_output() {
 }
 
 #[test]
+fn size_follows_spawn_and_resize() {
+    let (_sink, m) = setup();
+    m.spawn("sz1", spec("ping", &["-n", "5", "127.0.0.1"], cwd())).unwrap();
+    assert_eq!(m.size("sz1"), Some((120, 30)), "spawn size (spec)");
+    m.resize("sz1", 120, 33).unwrap();
+    assert_eq!(m.size("sz1"), Some((120, 33)));
+    assert_eq!(m.size("nope"), None);
+    m.remove("sz1");
+    assert_eq!(m.size("sz1"), None);
+}
+
+#[test]
 fn respawn_starts_with_empty_ring() {
     let (sink, m) = setup();
     m.spawn("r1", spec("cmd.exe", &["/c", "echo first-run-marker"], cwd())).unwrap();

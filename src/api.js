@@ -1,5 +1,28 @@
-// Thin wrappers over the Tauri global API. No top-level window access (importable in Node).
+// Thin wrappers over the Tauri global API — or, in a remote browser (no __TAURI__), over the
+// WebSocket transport (remote spec §7). No top-level window access (importable in Node).
+import { createWsTransport } from './transport.js';
+
 const tauri = () => globalThis.__TAURI__;
+export const REMOTE_DENIED = '원격에서는 할 수 없는 동작입니다';
+export const UPLOAD_MAX = 26_214_400;
+
+let transport = null;
+export function _setTransportForTest(t) {
+  transport = t;
+}
+function remote() {
+  if (!transport) transport = createWsTransport({ url: wsUrl(globalThis.location) });
+  return transport;
+}
+
+/** True in a browser reached through the remote server (no Tauri). */
+export function isRemote() {
+  return !tauri();
+}
+
+export function wsUrl(loc) {
+  return `${loc.protocol === 'https:' ? 'wss' : 'ws'}://${loc.host}/ws`;
+}
 
 export function toBytes(v) {
   if (v instanceof Uint8Array) return v;
@@ -14,6 +37,7 @@ export function toBytes(v) {
  * Live chunks may be delivered before this promise resolves; the caller must buffer them.
  */
 export async function attach(paneId, onBytes) {
+  if (!tauri()) return remote().attach(paneId, onBytes); // SNAP frame first, then OUT (spec §6.4)
   const { invoke, Channel } = tauri().core;
   const channel = new Channel();
   channel.onmessage = (msg) => onBytes(toBytes(msg));
@@ -23,6 +47,7 @@ export async function attach(paneId, onBytes) {
 
 /** User input (keys, paste, IME): `pty_write`, counted as the user's typing (R4). */
 export function write(paneId, str) {
+  if (!tauri()) return remote().write(paneId, str); // IN frame
   return tauri().core.invoke('pty_write', { pane: paneId, data: str });
 }
 
@@ -32,14 +57,17 @@ export function write(paneId, str) {
  * JSON-serialized as an object, not an array).
  */
 export function writeRaw(paneId, bytes) {
+  if (!tauri()) return remote().writeRaw(paneId, bytes); // RAW frame
   return tauri().core.invoke('pty_write_raw', { pane: paneId, bytes: Array.from(bytes) });
 }
 
 export function resize(paneId, cols, rows) {
+  if (!tauri()) return Promise.resolve(); // remote draws at this PC's window size (spec §10.1)
   return tauri().core.invoke('pty_resize', { pane: paneId, cols, rows });
 }
 
-const invoke = (name, args) => tauri().core.invoke(name, args);
+// Remote: args are always an object ({} when none) — the server contract (spec §6.2).
+const invoke = (name, args) => (tauri() ? tauri().core.invoke(name, args) : remote().invoke(name, args ?? {}));
 
 /**
  * Version gate (R16): snapshots are emitted from several backend threads and may arrive out
@@ -141,18 +169,70 @@ export function missingDirs() {
 
 /** Listen to a backend event; resolves to an unlisten function. */
 export function on(event, fn) {
+  if (!tauri()) return remote().listen(event, fn); // WS `event` frames call fn(payload)
   return tauri().event.listen(event, (e) => fn(e.payload));
 }
 
-/** Write text to the system clipboard (clipboard-manager plugin). */
+/** Remote only: after a reconnect (same app run). Tauri: never. Returns an off function. */
+export function onReconnect(fn) {
+  return tauri() ? () => {} : remote().onReconnect(fn);
+}
+
+/** Remote only: 'connecting' | 'open' | 'closed'. Tauri: never called. */
+export function onConnection(fn) {
+  return tauri() ? () => {} : remote().onState(fn);
+}
+
+/** Deliver an event to this page's own listeners (remote reconnect refresh). */
+export function emitLocal(name, payload) {
+  if (!tauri()) remote().emitLocal(name, payload);
+}
+
+/** Write text to the system clipboard (clipboard-manager plugin; remote: the browser's). */
 export function writeClipboardText(text) {
+  if (!tauri()) return globalThis.navigator.clipboard.writeText(text);
   return tauri().clipboardManager.writeText(text);
 }
 
-/** Clipboard text, '' when empty / not text. */
+/** Clipboard text, '' when empty / not text (remote: also when the browser refuses). */
 export async function readClipboardText() {
+  if (!tauri()) return globalThis.navigator.clipboard.readText().then((t) => (typeof t === 'string' ? t : ''), () => '');
   const t = await tauri().clipboardManager.readText();
   return typeof t === 'string' ? t : '';
+}
+
+export const FULLSCREEN_UNSUPPORTED = '이 브라우저에서는 전체화면을 쓸 수 없습니다';
+export const FULLSCREEN_REFUSED = '브라우저가 전체화면을 허락하지 않았습니다';
+
+/** Fullscreen (status bar ⛶ / F11): this PC = the Tauri window, remote = the browser's Fullscreen API. Client side only (no RPC). */
+export async function isFullscreen() {
+  const w = tauri() && tauri().window;
+  if (w) return w.getCurrentWindow().isFullscreen();
+  return !!globalThis.document?.fullscreenElement;
+}
+
+/** Toggle fullscreen; resolves to the state after the change. */
+export async function fullscreenToggle() {
+  const w = tauri() && tauri().window;
+  if (w) {
+    const win = w.getCurrentWindow();
+    const next = !(await win.isFullscreen());
+    await win.setFullscreen(next);
+    return next;
+  }
+  const d = globalThis.document;
+  if (d.fullscreenElement) {
+    await d.exitFullscreen();
+    return false;
+  }
+  // iPhone Safari has no Fullscreen API for pages
+  if (typeof d.documentElement.requestFullscreen !== 'function') throw new Error(FULLSCREEN_UNSUPPORTED);
+  try {
+    await d.documentElement.requestFullscreen();
+  } catch (_) {
+    throw new Error(FULLSCREEN_REFUSED); // the browser's own text ("not granted") says little
+  }
+  return true;
 }
 
 export function runningCount() {
@@ -160,6 +240,7 @@ export function runningCount() {
 }
 
 export function appExit() {
+  if (!tauri()) return Promise.reject(REMOTE_DENIED);
   return invoke('app_exit');
 }
 
@@ -182,19 +263,65 @@ export function inboxMarkRead(id) {
   return invoke('inbox_mark_read', { id });
 }
 
+/** 읽음 off again (Space on a read item): the item is shown bold. */
+export function inboxMarkUnread(id) {
+  return invoke('inbox_mark_unread', { id });
+}
+
 /** close_proposed → done; resolves to a Korean warning (string) when the Manager was not told, else null. */
 export function inboxConfirmDone(id) {
   return invoke('inbox_confirm_done', { id });
 }
 
+/** Delete an item (its record removed for good, 12-02); resolves to Korean warnings (string[]) — the deletion stands. */
+export function inboxDelete(id) {
+  return invoke('inbox_delete', { id });
+}
+
 /** Copy files into the item's issue `input|output`; resolves `{files: string[], warning: string|null}`. */
 export function inboxAddFiles(id, paths, target) {
+  if (!tauri()) return Promise.reject(REMOTE_DENIED); // remote: inboxUpload
   return invoke('inbox_add_files', { id, paths, target });
 }
 
-/** Record the user's instruction and relay it to the dispatcher (rejects with a Korean error). */
-export function inboxInstruct(id, text) {
-  return invoke('inbox_instruct', { id, text });
+/** Remote 「자료 저장」 (spec §10.3): one file → the item's issue `input|output`. */
+export async function inboxUpload(id, file, target, fetchImpl = globalThis.fetch) {
+  if (file.size > UPLOAD_MAX) throw `파일이 너무 큽니다(최대 25MB): ${file.name}`;
+  const res = await fetchImpl('/upload', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      'X-AB-Item': id,
+      'X-AB-Target': target,
+      'X-AB-Name': encodeURIComponent(file.name),
+    },
+    body: await file.arrayBuffer(),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw body.error || `업로드 실패(${res.status})`;
+  return body;
+}
+
+/** 인박스 「할일로 (i)」: ask the dispatcher to add a todo for item `id` (`title` '' = item title). */
+export function inboxTodoRequest(id, title, text) {
+  return invoke('inbox_todo_request', { id, title, text });
+}
+
+// ---------------------------------------------------------------- 할일 (todo applet)
+
+/** 할일 목록 `{version, todos}` (array order = priority, done ones included). */
+export function todoList() {
+  return invoke('todo_list');
+}
+
+/**
+ * The user changes a todo from the 할일 applet: `action` = 'start' (대기 → 진행, 보류 → 재개)
+ * | 'hold' | 'done' — the dispatcher's todo_* rules and notices. Resolves to a warning string
+ * (the owner Manager could not be told; the change stands) or null; rejects with the refusal.
+ */
+export function todoChange(id, action) {
+  return invoke('todo_change', { id, action });
 }
 
 /** Ask (via the dispatcher) the owner Manager to create an issue for the item. */
@@ -228,8 +355,14 @@ export function docUnwatch(paneId) {
   return invoke('doc_unwatch', { paneId });
 }
 
-/** http(s) only, opened in the system browser by the backend. */
+/** http(s) only, opened in the system browser by the backend (remote: in this browser — never on
+ * the PC). */
 export function docOpenUrl(url) {
+  if (!tauri()) {
+    if (!/^https?:\/\//i.test(url)) return Promise.reject('열 수 없는 주소입니다');
+    globalThis.open(url, '_blank', 'noopener,noreferrer');
+    return Promise.resolve();
+  }
   return invoke('doc_open_url', { url });
 }
 
@@ -285,10 +418,27 @@ export function autostartGet() {
 
 /** Turn starting at login on/off; resolves to the new state. */
 export function autostartSet(on) {
+  if (!tauri()) return Promise.reject(REMOTE_DENIED);
   return invoke('autostart_set', { on: !!on });
 }
 
 /** New-tab wizard "Manager": tab + config.json entry (same path as MCP create_manager_tab). */
 export function createManagerTab(name, dir) {
   return invoke('create_manager_tab', { name, dir });
+}
+
+// ---------------------------------------------------------------- 원격 접속 (이 PC 창 전용)
+
+/** `RemoteStatus` (spec §9.2). */
+export function remoteGet() {
+  return invoke('remote_get');
+}
+export function remoteSet(on) {
+  return invoke('remote_set', { on: !!on });
+}
+export function remoteToken() {
+  return invoke('remote_token');
+}
+export function remoteTokenReset() {
+  return invoke('remote_token_reset');
 }

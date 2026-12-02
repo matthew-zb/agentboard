@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createVi, viKey, viKeyFromEvent, viLeaveInsert, viCommand, viSearch, viDirty, VI_KEYS } from '../../src/vi-logic.js';
+import { createVi, viKey, viKeyFromEvent, viLeaveInsert, viCommand, viSearch, viDirty, viReload, viPending, VI_KEYS, VI_COUNT_MAX } from '../../src/vi-logic.js';
 import { buildKeymap, matchEvent } from '../../src/keys.js';
 
 /** Run tokens from `state` in normal mode; returns the last result ({state, action}). */
@@ -201,4 +201,144 @@ test('Ctrl+d / Ctrl+u move half a page; Esc and Ctrl+[ cancel a pending operator
   }
   // keys that are not vi keys do nothing (and are reported as unused)
   assert.equal(viKey(s, 'q').state, s);
+});
+
+// ---------------------------------------------------------------- counts (2026-12-02: 「10dd」)
+
+const lineOf = (st) => st.text.slice(0, st.cursor).split('\n').length - 1;
+const numbered = (n, word = '') => Array.from({ length: n }, (_, i) => `line ${i}${word}`).join('\n');
+
+test('counts: 1-9 start a count, 0 continues it; 0 alone is still the line start', () => {
+  for (const d of '123456789') assert.equal(viKeyFromEvent(ev(`Digit${d}`), 'normal'), d);
+  assert.equal(viKeyFromEvent(ev('Numpad3', '', { key: '3' }), 'normal'), '3', 'number pad (NumLock on)');
+  assert.equal(viKeyFromEvent(ev('Numpad0', '', { key: '0' }), 'normal'), '0');
+  assert.equal(viKeyFromEvent(ev('Numpad3', '', { key: 'PageDown' }), 'normal'), null, 'NumLock off: not a digit');
+  assert.equal(viKeyFromEvent(ev('Digit1', 'S'), 'normal'), null, 'Shift+1 is not a count');
+  assert.equal(viKeyFromEvent(ev('Digit1', 'C'), 'normal'), null);
+  assert.equal(viKeyFromEvent(ev('Digit1'), 'insert'), null, 'insert mode: digits are typed');
+  const s = createVi('abc def');
+  assert.equal(run(s, '1').state.count, '1');
+  assert.equal(run(s, '1').state.cursor, 0, 'a count alone does not move');
+  assert.equal(run(s, '1', '0').state.count, '10', '0 after a digit is part of the count');
+  assert.equal(run(s, 'w', '0').state.cursor, 0, '0 without a count: line start');
+  assert.equal(run(s, 'w', '0').state.count, '');
+  assert.equal(viPending(run(s, '1', '0').state), '10');
+  assert.equal(viPending(run(s, '1', '0', 'd').state), '10d');
+  assert.equal(viPending(run(s, '2', 'd', '3').state), '2d3');
+  assert.equal(viPending(s), '');
+  for (const esc of ['Esc', 'C-[']) assert.equal(viPending(run(s, '3', 'd', '2', esc).state), '', `${esc} drops count and operator`);
+  assert.equal(run(s, ...'123456'.split('')).state.count, String(VI_COUNT_MAX), 'a count stops at its maximum');
+  // keys a count means nothing to: the count is dropped, the key does what it always does
+  assert.deepEqual(run(s, '3', ':').action, { type: 'prompt', kind: ':' });
+  assert.equal(run(s, '3', ':').state.count, '');
+  assert.deepEqual(run(s, '3', 'i').action, { type: 'insert' });
+  assert.equal(run(s, '3', 'i').state.text, s.text, 'no repeated insert');
+  assert.equal(run(s, '3', '$').state.cursor, 6, '$ stays on the line');
+  assert.equal(run(s, '5', 'g', '2').state.pending, '', 'a digit inside g… drops both');
+  assert.equal(run(s, '3', 'q').state.count, '', 'not a vi key: the count is dropped');
+});
+
+test('10dd deletes ten lines in one undo step; past the end it stops at the last line', () => {
+  const text = numbered(15);
+  const s = createVi(text);
+  const d = run(s, '1', '0', 'd', 'd').state;
+  assert.equal(d.text, numbered(15).split('\n').slice(10).join('\n'));
+  assert.deepEqual(d.reg, { text: `${numbered(10)}\n`, lines: true });
+  assert.equal(viDirty(d), true);
+  assert.equal(run(d, 'u').state.text, text, 'one u brings all ten back');
+  assert.equal(run(d, 'u', 'C-r').state.text, d.text);
+  assert.equal(run(s, 'd', '3', 'd').state.text, run(s, '3', 'd', 'd').state.text, 'd3d = 3dd');
+  assert.equal(run(s, '2', 'd', '3', 'd').state.text, numbered(15).split('\n').slice(6).join('\n'), '2d3d = 6 lines');
+  assert.equal(run(s, '1', 'd', 'd').state.text, run(s, 'd', 'd').state.text, '1dd = dd');
+  // from line 12 of 15: 10dd takes 12..14 and the line break before them
+  const end = run(s, '1', '2', 'j', '1', '0', 'd', 'd').state;
+  assert.equal(end.text, numbered(12));
+  assert.equal(lineOf(end), 11);
+  assert.equal(run(s, '9', '9', 'd', 'd').state.text, '', 'more than there are: all of it');
+  // 3yy: three lines in the register, the text as it was
+  const y = run(s, '3', 'y', 'y').state;
+  assert.deepEqual(y.reg, { text: `${numbered(3)}\n`, lines: true });
+  assert.equal(y.text, text, 'yy does not change the text');
+  assert.equal(viDirty(y), false);
+});
+
+test('counts repeat motions; G and gg with a count go to that line', () => {
+  const s = createVi(numbered(20, ' word'));
+  assert.equal(lineOf(run(s, '5', 'j').state), 5);
+  assert.equal(lineOf(run(s, '5', 'j', '3', 'k').state), 2);
+  assert.equal(lineOf(run(s, '9', '9', 'j').state), 19, 'stops at the last line');
+  assert.equal(run(s, '3', 'l').state.cursor, 3);
+  assert.equal(run(s, '9', '9', 'l').state.cursor, 'line 0 word'.length - 1, 'l stays on its line');
+  assert.equal(run(s, '$', '2', 'h').state.cursor, 8);
+  assert.equal(run(s, '$', '9', '9', 'h').state.cursor, 0, 'h stays on its line');
+  assert.equal(run(s, '2', 'w').state.cursor, 7);
+  assert.equal(run(s, '$', '2', 'b').state.cursor, 5);
+  assert.equal(lineOf(run(s, '5', 'G').state), 4, '5G: the fifth line');
+  assert.equal(lineOf(run(s, 'G', '3', 'g', 'g').state), 2, '3gg: the third line');
+  assert.equal(lineOf(run(s, '9', '9', 'G').state), 19, 'past the end: the last line');
+  assert.equal(lineOf(run(s, '5', 'j', 'G').state), 19, 'G without a count: the last line');
+  assert.equal(lineOf(run(s, 'G', 'g', 'g').state), 0, 'gg without a count: the first line');
+  const f = viSearch(createVi('a x b x c x'), 'x').state;
+  assert.equal(f.cursor, 2);
+  assert.equal(run(f, '2', 'n').state.cursor, 10);
+  assert.equal(run(f, '2', 'N').state.cursor, 6, 'N twice backwards (wrapping)');
+});
+
+test('counts on x, p / P, u / Ctrl+r — each count edit is one undo step', () => {
+  const s = createVi('abcdef\nxyz');
+  const x = run(s, '3', 'x').state;
+  assert.equal(x.text, 'def\nxyz');
+  assert.deepEqual(x.reg, { text: 'abc', lines: false });
+  assert.equal(run(x, 'u').state.text, s.text, 'one u brings the three back');
+  assert.equal(run(s, '9', 'x').state.text, '\nxyz', 'x stays on its line');
+  const p = run(createVi('a\nb'), 'y', 'y', '3', 'p').state;
+  assert.equal(p.text, 'a\na\na\na\nb');
+  assert.equal(lineOf(p), 1, 'on the first put line');
+  assert.equal(run(p, 'u').state.text, 'a\nb');
+  assert.equal(run(createVi('a\nb'), 'j', 'y', 'y', '2', 'P').state.text, 'a\nb\nb\nb');
+  const c = run(createVi('ab'), 'x', '3', 'p').state;
+  assert.equal(c.text, 'baaa');
+  assert.equal(c.cursor, 3, 'on the last put character');
+  assert.equal(run(createVi('ab'), 'x', '2', 'P').state.text, 'aab');
+  const e = run(createVi('abcd'), 'x', 'x', 'x').state;
+  assert.equal(e.text, 'd');
+  assert.equal(run(e, '2', 'u').state.text, 'bcd');
+  assert.equal(run(e, '9', 'u').state.text, 'abcd', 'as many steps as there are');
+  assert.equal(run(e, '9', 'u').state.message, '');
+  assert.equal(run(e, '3', 'u', '2', 'C-r').state.text, 'cd');
+  assert.equal(run(createVi('a'), '3', 'u').state.message, '더 되돌릴 것이 없습니다');
+});
+
+// ---------------------------------------------------------------- :r (2026-12-02: 「memo refresh」)
+
+test(':r / :e reload when nothing changed; with changes only :r! / :e! (the draft is never dropped silently)', () => {
+  const s = createVi('memo');
+  assert.deepEqual(viCommand(s, 'r').action, { type: 'reload' });
+  assert.deepEqual(viCommand(s, ' e ').action, { type: 'reload' });
+  const changed = run(s, 'x').state;
+  const r = viCommand(changed, 'r');
+  assert.equal(r.action, undefined);
+  assert.equal(r.state.message, '바뀐 내용이 있습니다 — 버리고 다시 읽기는 :r!');
+  assert.equal(viCommand(changed, 'e').action, undefined);
+  assert.deepEqual(viCommand(changed, 'r!').action, { type: 'reload' });
+  assert.deepEqual(viCommand(changed, 'e!').action, { type: 'reload' });
+});
+
+test('viReload: the file text becomes the base, cursor on the same line, one u gets the draft back', () => {
+  const draft = run(createVi('a\nb\nc\nd'), '2', 'j', 'x').state;
+  assert.equal(draft.text, 'a\nb\n\nd');
+  const r = viReload(draft, 'A\nB\nC\nD\nE');
+  assert.equal(r.text, 'A\nB\nC\nD\nE');
+  assert.equal(viDirty(r), false);
+  assert.equal(r.mode, 'normal');
+  assert.equal(lineOf(r), 2);
+  assert.equal(r.message, '다시 읽었습니다');
+  const u = run(r, 'u').state;
+  assert.equal(u.text, draft.text, 'u: the discarded draft');
+  assert.equal(viDirty(u), true);
+  const same = viReload(createVi('a'), 'a');
+  assert.equal(same.undo.length, 0, 'nothing changed: no undo step');
+  assert.equal(same.message, '다시 읽었습니다 — 바뀐 것 없음');
+  assert.equal(viReload(run(createVi('a\nb\nc'), 'G').state, 'x').cursor, 0, 'a shorter file: its last line');
+  assert.equal(viPending(viReload(run(createVi('a'), '3', 'd').state, 'b')), '', 'a half-typed count is dropped');
 });

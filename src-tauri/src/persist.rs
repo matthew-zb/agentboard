@@ -276,7 +276,7 @@ mod tests {
             l,
         )
         .unwrap();
-        ws.apply(WsCommand::SetAttention { pane: p.clone(), on: true, reason: None }, l).unwrap();
+        ws.apply(WsCommand::SetAttention { pane: p.clone(), on: true, reason: None, kind: None }, l).unwrap();
         ws.set_status(&p, PaneStatus::Exited { code: 2 });
         ws.set_prompt_warning(&p, true);
         ws

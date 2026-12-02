@@ -502,6 +502,18 @@ test('paletteItems: autostart entry shows the current state', () => {
   assert.equal(find({}), undefined); // state unknown → no entry
 });
 
+test('paletteItems: remote access entries right after autostart, none while the state is unknown', () => {
+  const ws = fixture();
+  const status = { on: false, clients: [] };
+  const items = paletteItems(ws, { bindings: {}, autostart: false, remote: status });
+  const i = items.findIndex((x) => x.action.type === 'autostart');
+  assert.deepEqual(items.slice(i + 1, i + 4).map((x) => x.action), [
+    { type: 'remote', op: 'on' }, { type: 'remote', op: 'info' }, { type: 'remote', op: 'reset' },
+  ]);
+  // remote browser (never asks) / a backend without remote_get: no entries
+  assert.equal(paletteItems(ws, { bindings: {} }).filter((x) => x.action.type === 'remote').length, 0);
+});
+
 test('envStatusFlag: failing items only, skipped marked, required highlighted', () => {
   const it = (id, ok, extra = {}) => ({ id, ok, detail: `${id} 상세`, fix: `${id} 조치`, skipped: false, required: false, ...extra });
   assert.equal(envStatusFlag(null), null);
@@ -691,4 +703,73 @@ test('app.js sends "현재 탭 닫기" without the toast path so a refusal reach
   assert.match(src, /case 'closeTab':\s*return closeCurrentTab\(a\.tab\);/);
   const fn = src.slice(src.indexOf('function closeCurrentTab('), src.indexOf('function closeCurrentTab(') + 700);
   for (const w of ['closeTabFlow(', 'closeTabInfo(', "api.send({ type: 'closeTab'", 'showErrors']) assert.ok(fn.includes(w), w);
+});
+
+test('ui.* commands have Korean palette names (plan/261202_상태바버튼 Task 2)', () => {
+  assert.equal(commandLabel('ui.fontBigger'), '터미널 글자 크게');
+  assert.equal(commandLabel('ui.fontSmaller'), '터미널 글자 작게');
+  assert.equal(commandLabel('ui.fontReset'), '터미널 글자 기본 크기');
+  assert.equal(commandLabel('ui.theme'), '밝은/어두운 화면 전환');
+  assert.equal(commandLabel('ui.focusMode'), '집중 모드 고르기');
+  assert.equal(commandLabel('ui.fullscreen'), '전체화면 전환');
+});
+
+// ---- Task 9 (keyboard audit A6): Ctrl+Alt+i / o / e — straight to the inbox, todo and memo
+import { appletTarget } from '../../src/overlay-logic.js';
+
+const applet = (id, tab, kind) => ({ id, tab, name: kind, kind: { type: 'applet', kind } });
+/** fixture() + the dispatcher tab t1 = [p1 | inbox p6 / todo p7 / memo p8]; t3 gets a memo p9 too. */
+function appletFixture() {
+  const ws = fixture();
+  ws.tabs.t1.layout = split('horizontal', [50, 50], [leaf('p1'), split('vertical', [40, 30, 30], [leaf('p6'), leaf('p7'), leaf('p8')])]);
+  ws.tabs.t3.layout = split('horizontal', [50, 50], [leaf('p5'), leaf('p9')]);
+  Object.assign(ws.panes, {
+    p6: applet('p6', 't1', 'inbox'),
+    p7: applet('p7', 't1', 'todo'),
+    p8: applet('p8', 't1', 'memo'),
+    p9: applet('p9', 't3', 'memo'),
+  });
+  return ws;
+}
+
+test('appletTarget: the applet pane of that kind, the Dispatcher tab first; null when there is none', () => {
+  const ws = appletFixture();
+  assert.deepEqual(appletTarget(ws, 'todo'), { group: 'g1', tab: 't1', pane: 'p7' });
+  assert.deepEqual(appletTarget(ws, 'inbox'), { group: 'g1', tab: 't1', pane: 'p6' });
+  // a memo in t3 too: the Dispatcher tab's comes first
+  assert.deepEqual(appletTarget(ws, 'memo'), { group: 'g1', tab: 't1', pane: 'p8' });
+  // without the Dispatcher's: group order, then tab order
+  ws.tabs.t1.layout = split('horizontal', [50, 50], [leaf('p1'), split('vertical', [50, 50], [leaf('p6'), leaf('p7')])]);
+  delete ws.panes.p8;
+  assert.deepEqual(appletTarget(ws, 'memo'), { group: 'g2', tab: 't3', pane: 'p9' });
+  ws.tabs.t2.layout = split('horizontal', [50, 50], [leaf('p2'), leaf('p10')]);
+  ws.panes.p10 = applet('p10', 't2', 'memo');
+  assert.deepEqual(appletTarget(ws, 'memo'), { group: 'g1', tab: 't2', pane: 'p10' }, 'g1 (left) before g2');
+  // none of that kind, terminals only, or no workspace
+  assert.equal(appletTarget(ws, 'dashboard'), null);
+  assert.equal(appletTarget(fixture(), 'inbox'), null);
+  assert.equal(appletTarget(null, 'inbox'), null);
+});
+
+test('appletTarget + focusCommands: a maximized Dispatcher pane is un-maximized to show the inbox', () => {
+  const ws = appletFixture();
+  ws.tabs.t1.maximizedPaneId = 'p1';
+  const t = appletTarget(ws, 'inbox');
+  assert.deepEqual(focusCommands(ws, t.group, t.tab, t.pane), [
+    { type: 'setMaximized', tab: 't1', pane: null },
+    { type: 'setFocus', group: 'g1', tab: 't1', pane: 'p6' },
+  ]);
+});
+
+test('app.inbox / app.todo / app.memo have palette names', () => {
+  assert.equal(commandLabel('app.inbox'), '인박스로');
+  assert.equal(commandLabel('app.todo'), '할일로 가기');
+  assert.equal(commandLabel('app.memo'), '메모로');
+});
+
+test('style.css: a confirm message keeps its line breaks (each newline = a new line, 12-02)', () => {
+  const css = readFileSync(new URL('../../src/style.css', import.meta.url), 'utf8');
+  const at = css.indexOf('\n.ov-message {');
+  assert.ok(at >= 0, 'the .ov-message rule');
+  assert.match(css.slice(at, css.indexOf('}', at)), /white-space:\s*pre-line/);
 });

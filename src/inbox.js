@@ -4,7 +4,7 @@
 // textContent / DOM building — never innerHTML (items are written by agents).
 // No top-level DOM access: the builders take a `doc` and are unit-tested in Node with a fake one.
 import * as api from './api.js';
-import { inboxFocusView, FOCUS_HELD_LINE } from './focus-logic.js';
+import { inboxFocusView, FOCUS_HELD_LINE, FOCUS_RELEASE_HINT, FOCUS_HIDDEN_NOTE } from './focus-logic.js';
 import {
   stateLabel,
   keyAction,
@@ -20,8 +20,13 @@ import {
   shortTime,
   ownerLabel,
   markUnknownOwners,
+  splitTodoInput,
+  closeConfirmText,
+  deleteConfirmText,
+  inboxKeysHint,
 } from './inbox-logic.js';
 import { fileModeKey } from './docview-logic.js';
+import { CONFIRM_ENDS_TODOS, todosEndedByConfirm } from './todo-logic.js';
 
 // ---------------------------------------------------------------- DOM builders (pure-ish)
 
@@ -33,24 +38,47 @@ function el(doc, tag, cls, text) {
 }
 
 /**
- * The list column. `items` are already filtered and sorted (visibleItems). Rows carry
- * `data-id`; classes `unread` (bold), `close-proposed` (highlight), `done`, `sel`.
+ * The head line over the whole inbox pane (list and detail — 12-02, like the memo's bar: in the
+ * list column the key hint showed 19 of 64 chars at 1920 and narrow panes hid it in the detail
+ * view). Same arguments as buildList. It says why items are missing, each reason with its own
+ * count (2026-12-01, expense 항목 — 「(숨김 N)」 next to 「h: 완료 보기」 used to count the
+ * 집중근무 items too, which `h` never shows): `focusHidden` open items hidden by 집중근무 → a
+ * note, no row; `doneHidden` done items hidden by `h` (both from inboxFocusView). `keysHint`
+ * (inboxKeysHint) is the view's key hint: its own span before the h hint, so a narrow head cuts
+ * the keys (… + title) first and keeps 「h: 완료 보기 (완료 N건)」 (under 520px the CSS puts it
+ * on a second line of its own).
  */
-export function buildList(doc, items, { selected = null, hideDone = true, total = 0, held = 0, released = [] } = {}) {
-  const root = el(doc, 'div', 'inbox-list');
+export function buildHead(doc, items, { hideDone = true, focusHidden = 0, doneHidden = 0, released = [], keysHint = '' } = {}) {
   const head = el(doc, 'div', 'inbox-head');
   const shownCount = items.length + released.length;
-  const hidden = total - shownCount;
-  head.append(
-    el(doc, 'span', 'inbox-count', `인박스 ${shownCount}건`),
-    el(doc, 'span', 'inbox-hint', hideDone ? `h: 완료 보기${hidden > 0 && !held ? ` (숨김 ${hidden})` : ''}` : 'h: 완료 숨기기'),
-  );
-  root.appendChild(head);
+  head.appendChild(el(doc, 'span', 'inbox-count', `인박스 ${shownCount}건`));
+  // close proposals no longer float to the top (3f1f): how many are listed, next to the count
+  const proposed = [...released, ...items].filter((it) => it.state === 'close_proposed').length;
+  if (proposed > 0) head.appendChild(el(doc, 'span', 'inbox-proposed', `종료 제안 ${proposed}건`));
+  if (focusHidden > 0) head.appendChild(el(doc, 'span', 'inbox-focus', FOCUS_HIDDEN_NOTE(focusHidden)));
+  if (keysHint) {
+    const keys = el(doc, 'span', 'inbox-keys', keysHint);
+    keys.title = keysHint; // the full text when the head cuts it
+    head.appendChild(keys);
+  }
+  head.appendChild(el(doc, 'span', 'inbox-hint', hideDone ? `h: 완료 보기${doneHidden > 0 ? ` (완료 ${doneHidden}건)` : ''}` : 'h: 완료 숨기기'));
+  return head;
+}
+
+/**
+ * The list column (rows only — the head is buildHead's). `items` are already filtered and
+ * sorted (visibleItems). Rows carry `data-id`; classes `unread` (bold), `close-proposed`
+ * (highlight), `done`, `sel`. `held` items of 전달 멈춤 → their one line; the released group
+ * first; `focusHidden` picks the empty-list words (all from inboxFocusView).
+ */
+export function buildList(doc, items, { selected = null, held = 0, focusHidden = 0, released = [] } = {}) {
+  const root = el(doc, 'div', 'inbox-list');
+  const shownCount = items.length + released.length;
   const rows = el(doc, 'div', 'inbox-rows');
   // 전달 멈춤: the items of the mode are one line; after a release they come first as a group
-  if (held > 0) rows.appendChild(el(doc, 'div', 'inbox-held', FOCUS_HELD_LINE(held)));
+  if (held > 0) rows.appendChild(el(doc, 'div', 'inbox-held', `${FOCUS_HELD_LINE(held)} ${FOCUS_RELEASE_HINT}`));
   if (released.length) rows.appendChild(el(doc, 'div', 'inbox-group', `집중근무 중 들어온 항목 ${released.length}건`));
-  if (!shownCount && !held) rows.appendChild(el(doc, 'div', 'inbox-empty', '처리할 항목이 없습니다'));
+  if (!shownCount && !held) rows.appendChild(el(doc, 'div', 'inbox-empty', focusHidden ? '보이는 항목이 없습니다' : '처리할 항목이 없습니다'));
   for (const it of [...released, ...items]) {
     const row = el(doc, 'div', 'inbox-row');
     row.dataset.id = it.id;
@@ -68,11 +96,14 @@ export function buildList(doc, items, { selected = null, hideDone = true, total 
   return root;
 }
 
+/** Detail buttons; a label may depend on the item (읽음 turns into 안 읽음으로 on a read item). */
 const ACTIONS = [
-  ['instruct', '지시 (i)'],
+  ['read', (it) => (it.read ? '안 읽음으로 (Space)' : '읽음 (Space)')],
+  ['todo', '할일로 (i)'],
   ['save', '자료 저장 (s)'],
   ['issue', '이슈 등록 (u)'],
-  ['close', '종료 확인 (c)'],
+  ['close', '종료 (c)'],
+  ['delete', '삭제 (d)'],
 ];
 
 function section(doc, title, lines, cls = '') {
@@ -177,7 +208,7 @@ export function buildDetail(doc, item, { focused = false, files = null, fileSel 
 
   const btns = el(doc, 'div', 'inbox-btns');
   for (const [action, label] of ACTIONS) {
-    const b = el(doc, 'button', 'inbox-btn', label);
+    const b = el(doc, 'button', 'inbox-btn', typeof label === 'function' ? label(item) : label);
     b.type = 'button';
     b.tabIndex = -1;
     b.dataset.action = action;
@@ -225,6 +256,13 @@ function subscribe(view) {
   refresh();
 }
 
+/** Open item `id` in every mounted inbox view (todo card Enter). False when none lists it. */
+export function revealInboxItem(id) {
+  let shown = false;
+  for (const v of store.views) shown = v.reveal(id) || shown;
+  return shown;
+}
+
 function unsubscribe(view) {
   store.views.delete(view);
   if (store.views.size === 0 && store.unlisten) {
@@ -242,11 +280,13 @@ const deps = {
   promptText: async () => null,
   choose: async () => null,
   onOpenFile: () => {},
+  pickFiles: async () => [],
 };
 
 /**
  * `{toast(msg, kind?), confirm(msg, opts), promptText(title, opts), choose(title, options),
- * onOpenFile(path)}` (app.js; onOpenFile sends OpenDoc for a `.md` issue file).
+ * onOpenFile(path), pickFiles() -> File[]}` (app.js; onOpenFile sends OpenDoc for a `.md` issue
+ * file; pickFiles = the browser file picker, used by 「자료 저장」 in a remote browser).
  */
 export function configureInbox(d) {
   Object.assign(deps, d);
@@ -335,10 +375,20 @@ export function mountInbox() {
       const keepScroll = oldDetail && oldDetail.dataset.id === (item && item.id) ? oldDetail.scrollTop : 0;
       const oldRows = root.querySelector('.inbox-rows');
       const rowsScroll = oldRows ? oldRows.scrollTop : 0;
-      const fv = focusView();
-      const l = buildList(document, fv.rest, { selected: st.sel, hideDone: st.hideDone, total: store.items.length, held: fv.held, released: fv.released });
       const showFiles = st.view === 'detail' && item && item.issue && fl.id === item.id;
       if (!showFiles) fl.mode = false;
+      const fv = focusView();
+      const opts = {
+        selected: st.sel,
+        hideDone: st.hideDone,
+        held: fv.held,
+        focusHidden: fv.hidden,
+        doneHidden: fv.doneHidden,
+        released: fv.released,
+        // Tab steps into the files only when they are listed (onKey's condition)
+        keysHint: inboxKeysHint({ view: st.view, fileMode: fl.mode, hasFiles: !!showFiles && flatFiles(fl.files).length > 0 }),
+      };
+      const l = buildList(document, fv.rest, opts);
       const d = buildDetail(document, item, {
         focused: st.view === 'detail',
         files: showFiles ? fl.files : null,
@@ -346,7 +396,11 @@ export function mountInbox() {
         fileMode: fl.mode,
       });
       d.dataset.id = item ? item.id : '';
-      const parts = [l, d];
+      // [head over the whole pane] / [list | detail]: the head stays when a narrow pane shows
+      // only one column
+      const body = el(document, 'div', 'inbox-body');
+      body.append(l, d);
+      const parts = [buildHead(document, fv.rest, opts), body];
       if (store.error) parts.unshift(el(document, 'div', 'inbox-error', `인박스를 읽을 수 없습니다: ${store.error}`));
       root.replaceChildren(...parts);
       d.scrollTop = keepScroll;
@@ -362,6 +416,14 @@ export function mountInbox() {
       if (frow && frow.scrollIntoView) frow.scrollIntoView({ block: 'nearest' });
       // after the paint: fetch (or refresh after an inbox change) the shown item's files
       if (st.view === 'detail' && item && item.issue) fetchFiles(item);
+    },
+    /** todo Enter: select `id` and open its detail; false when the list does not show it. */
+    reveal(id) {
+      if (st.disposed || !list().some((it) => it.id === id)) return false;
+      st.sel = id;
+      st.view = 'detail';
+      view.render();
+      return true;
     },
   };
 
@@ -387,8 +449,11 @@ export function mountInbox() {
     return true;
   };
 
-  const markRead = (item) => {
-    if (item && !item.read) api.inboxMarkRead(item.id).catch((e) => deps.toast(e));
+  /** 읽음 on / off (Space, the 읽음 button): only the user's own say turns the bold off — opening
+   * an item does not (3f1f). The list order does not depend on it (sortItems). */
+  const toggleRead = (item) => {
+    if (!item) return;
+    (item.read ? api.inboxMarkUnread(item.id) : api.inboxMarkRead(item.id)).catch((e) => deps.toast(e));
   };
 
   /** One dialog flow at a time; errors are toasted. */
@@ -417,8 +482,8 @@ export function mountInbox() {
       if (!item) return;
       st.view = 'detail';
       view.render();
-      markRead(item);
     },
+    read: () => toggleRead(selected()),
     back: () => {
       if (st.view === 'list') return false; // Esc in the list: not ours
       st.view = 'list';
@@ -430,16 +495,17 @@ export function mountInbox() {
       saveHideDone(st.hideDone);
       view.render();
     },
-    instruct: () =>
-      withItem('instruct', '완료된 항목에는 지시할 수 없습니다', (item) =>
+    todo: () =>
+      withItem('todo', '완료된 항목은 할일로 보낼 수 없습니다', (item) =>
         flow(async () => {
-          const text = await deps.promptText(`지시 — ${item.title} (${item.ownerName})`, {
-            placeholder: 'dispatcher를 거쳐 담당 Manager에게 전달됩니다',
-            hint: 'Enter: 줄 바꿈 · Ctrl+Enter: 보내기 · Esc: 취소',
+          const raw = await deps.promptText(`할일로 — ${item.title} (${item.ownerName})`, {
+            placeholder: '첫 줄: 할일 제목(비우면 항목 제목)\n다음 줄부터: 지시',
+            hint: 'Enter: 줄 바꿈 · Ctrl+Enter: dispatcher에게 할일 추가 요청 · Esc: 취소',
           });
-          if (text == null || !text.trim()) return;
-          await api.inboxInstruct(item.id, text);
-          deps.toast('지시를 dispatcher에게 보냈습니다', 'info');
+          if (raw == null || !raw.trim()) return;
+          const { title, text } = splitTodoInput(raw, item.title);
+          await api.inboxTodoRequest(item.id, title, text);
+          deps.toast('할일 추가 요청을 dispatcher에게 보냈습니다', 'info');
         }),
       ),
     issue: () =>
@@ -455,6 +521,24 @@ export function mountInbox() {
           if (saveStep(item) === 'needIssue') {
             const ok = await deps.confirm('이슈 폴더가 없습니다 — 이슈를 먼저 등록해야 합니다.\n담당 Manager에게 이슈 등록을 요청할까요?');
             if (ok) await requestIssue(item);
+            return;
+          }
+          if (api.isRemote()) {
+            // remote (spec §10.3): no paths on this PC to copy from — upload picked files instead
+            const files = await deps.pickFiles();
+            if (!files.length) return;
+            const target = await deps.choose(`저장 위치 — 파일 ${files.length}개`, [
+              { label: 'input — 입력 자료', value: 'input' },
+              { label: 'output — 산출물', value: 'output' },
+            ]);
+            if (!target) return;
+            let n = 0;
+            for (const f of files) {
+              const r = await api.inboxUpload(item.id, f, target);
+              n += 1;
+              if (r && r.warning) deps.toast(r.warning);
+            }
+            deps.toast(`${n}개 파일을 ${target}에 올렸습니다`, 'info');
             return;
           }
           const text = await deps.promptText(`자료 저장 — ${item.title}: 파일 경로를 한 줄에 하나씩`, {
@@ -475,13 +559,28 @@ export function mountInbox() {
         }),
       ),
     close: () =>
-      withItem('close', '종료 제안된 항목만 종료 확인할 수 있습니다', (item) =>
+      withItem('close', '이미 완료된 항목입니다', (item) =>
         flow(async () => {
-          const ok = await deps.confirm(`'${item.title}' 항목을 완료로 바꿀까요?\n담당 Manager에게 알립니다.`, { enterYes: false });
+          // the confirm also ends the item's unfinished todos (policy ②): say how many — read
+          // fresh (todo_list, remote rpc too); unreadable → the dialog without that line
+          const ended = CONFIRM_ENDS_TODOS
+            ? await api.todoList().then((r) => todosEndedByConfirm(r && r.todos, item.id), () => null)
+            : 0;
+          const ok = await deps.confirm(closeConfirmText(item.title, ended, item.state), { enterYes: false });
           if (!ok) return;
           const warning = await api.inboxConfirmDone(item.id);
           deps.toast('완료로 바꿨습니다', 'info');
           if (warning) deps.toast(warning);
+        }),
+      ),
+    delete: () =>
+      withItem('delete', '', (item) =>
+        flow(async () => {
+          const msg = deleteConfirmText(item.title, item.state !== 'done');
+          if (!(await deps.confirm(msg, { enterYes: false }))) return;
+          const warnings = await api.inboxDelete(item.id);
+          deps.toast('삭제했습니다', 'info');
+          for (const w of warnings || []) deps.toast(w);
         }),
       ),
   };
@@ -490,7 +589,7 @@ export function mountInbox() {
     const item = selected();
     if (!item) return;
     if (!canDo(action, item)) {
-      const lost = item.ownerMissing && (action === 'instruct' || action === 'issue');
+      const lost = item.ownerMissing && (action === 'todo' || action === 'issue');
       deps.toast(lost ? `담당 탭 '${item.ownerName}'이(가) 없는 항목입니다 — 보낼 Manager가 없습니다` : why);
       return;
     }
@@ -558,7 +657,6 @@ export function mountInbox() {
       st.sel = row.dataset.id;
       st.view = 'detail';
       view.render();
-      markRead(selected());
     }
   };
 

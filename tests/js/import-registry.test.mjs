@@ -116,9 +116,10 @@ test('role files: the defaults plus the coexistence notice, within the cmd line 
   }
   // the same limits as the built-in prompts (agentcfg.rs default_role_prompts_..._fit_a_cmd_line):
   // claude.cmd flattens a prompt to one line (newline → " ⏎ ") and changes "%^&|<>
+  // (4500 since 2026-12-01, the same number as agentcfg.rs — see the reason there)
   for (const [n, md] of Object.entries(roles)) {
     const flat = md.replace(/\r\n/g, '\n').replace(/[\n\r]/g, ' ⏎ ');
-    assert.ok([...flat].length <= 4000, `${n}: ${[...flat].length} chars after flattening`);
+    assert.ok([...flat].length <= 4500, `${n}: ${[...flat].length} chars after flattening`);
   }
   for (const notice of [DISPATCHER_NOTICE, MANAGER_NOTICE]) assert.ok(!/["%^&|<>]/.test(notice), notice);
 });

@@ -375,9 +375,13 @@ fn hooks_are_registered_on_the_router() {
         // the dashboard board wraps SessionStart/Stop/UserPromptSubmit last (each calls the
         // handler it replaces first: attention → bridge, bridge)
         ("SessionStart", crate::board::on_session_start as crate::control::HookHandler),
-        ("Notification", crate::attention::on_notification),
+        ("Notification", crate::board::on_notification), // wraps attention's (1e8d C3)
         ("Stop", crate::board::on_stop),
         ("UserPromptSubmit", crate::board::on_prompt_submit),
+        // tab status (1e8d C2): board only, after the debug logger
+        ("StopFailure", crate::board::on_stop_failure),
+        ("PreToolUse", crate::board::on_pre_tool_use),
+        ("PostToolUse", crate::board::on_post_tool_use),
     ] {
         assert_eq!(fx.state.hooks.get(ev).map(|h| h as usize), Some(f as usize), "{ev}");
     }
@@ -487,28 +491,23 @@ impl Fx {
 }
 
 #[test]
-fn inbox_instruct_relays_to_dispatcher_and_records() {
+fn inbox_todo_request_asks_the_dispatcher_and_records() {
     use crate::inbox::{ItemState, TimelineKind};
     use crate::workspace::PaneStatus;
     let fx = fixture();
     let disp = fx.dispatcher();
     fx.set_status(&disp, PaneStatus::Running);
     let id = fx.post("정산 배치 지연");
-    relay_instruct(&fx.state, &id, "  오늘 안에\r\n재실행\u{7}  ").unwrap();
+    crate::todo_ops::request(&fx.state, &id, "", "  오늘 안에\r\n재실행\u{7}  ").unwrap();
     let it = fx.state.inbox.get(&id).unwrap();
-    assert_eq!(it.state, ItemState::InProgress);
+    assert_eq!(it.state, ItemState::New, "the request changes no state");
     let last = it.timeline.last().unwrap();
-    assert_eq!((last.kind.clone(), last.text.as_str()), (TimelineKind::Instruction, "오늘 안에\n재실행"));
-    let texts = fx.queued_texts(&disp);
-    assert_eq!(texts.len(), 1, "one message queued for the dispatcher");
-    let expected = crate::inbox::instruct_message(&it, "billing", "오늘 안에\n재실행");
-    assert_eq!(texts[0], expected);
-    assert!(texts[0].ends_with("담당 Manager(@billing)에게 전달하라."), "{}", texts[0]);
-    assert_eq!(fx.state.bridge.queued(&fx.pane), 0, "nothing goes to the Manager directly");
-    // a starting dispatcher is fine too: the bridge queues until its session registers
-    fx.set_status(&disp, PaneStatus::Starting);
-    relay_instruct(&fx.state, &id, "두 번째").unwrap();
-    assert_eq!(fx.queued_texts(&disp).len(), 2);
+    assert_eq!((last.kind.clone(), last.text.as_str()), (TimelineKind::TodoRequested, "정산 배치 지연"), "empty title = item title");
+    assert_eq!(fx.queued_texts(&disp), [crate::inbox::todo_request_message(&it, "정산 배치 지연", "오늘 안에\n재실행")]);
+    assert_eq!(fx.state.bridge.queued(&fx.pane), 0, "the Manager hears it from todo_add, not from here");
+    assert!(fx.state.todos.list().todos.is_empty(), "the dispatcher adds it");
+    crate::todo_ops::request(&fx.state, &id, "제목\n둘째", "").unwrap();
+    assert!(fx.queued_texts(&disp)[1].contains("\n제목: 제목 둘째\n지시: (없음 — 제목대로)\n"));
 }
 
 #[test]
@@ -520,7 +519,7 @@ fn inbox_relay_refuses_when_dispatcher_is_not_running() {
     let before = fx.state.inbox.get(&id).unwrap();
     for st in [PaneStatus::Exited { code: 1 }, PaneStatus::Failed { message: "x".into() }] {
         fx.set_status(&disp, st);
-        let e = relay_instruct(&fx.state, &id, "지시").unwrap_err();
+        let e = crate::todo_ops::request(&fx.state, &id, "", "지시").unwrap_err();
         assert!(e.contains("dispatcher") && e.contains("실행 중이 아닙니다"), "{e}");
         let e = relay_issue_request(&fx.state, &id).unwrap_err();
         assert!(e.contains("실행 중이 아닙니다"), "{e}");
@@ -529,13 +528,16 @@ fn inbox_relay_refuses_when_dispatcher_is_not_running() {
     assert!(fx.queued_texts(&disp).is_empty(), "nothing queued");
     // no dispatcher pane at all (a phase-1 workspace without roles)
     fx.state.ws.lock().unwrap().panes.get_mut(&disp).unwrap().role = None;
-    let e = relay_instruct(&fx.state, &id, "지시").unwrap_err();
+    let e = relay_issue_request(&fx.state, &id).unwrap_err();
+    assert!(e.contains("dispatcher"), "{e}");
+    let e = crate::todo_ops::request(&fx.state, &id, "", "지시").unwrap_err();
     assert!(e.contains("dispatcher"), "{e}");
     // invalid text never reaches the bridge either
     fx.state.ws.lock().unwrap().panes.get_mut(&disp).unwrap().role = Some(Role::Dispatcher);
     fx.set_status(&disp, PaneStatus::Running);
-    assert!(relay_instruct(&fx.state, &id, " \u{1b} ").is_err());
-    assert!(relay_instruct(&fx.state, "nope", "x").is_err());
+    assert!(crate::todo_ops::request(&fx.state, &id, &"가".repeat(201), "").is_err(), "title over 200");
+    assert!(crate::todo_ops::request(&fx.state, "nope", "", "x").is_err());
+    assert_eq!(fx.state.inbox.get(&id).unwrap(), before, "nothing recorded");
     assert!(fx.queued_texts(&disp).is_empty());
 }
 
@@ -596,17 +598,23 @@ fn inbox_relay_routes_by_owner_name_and_refuses_unknown_owners() {
     let tab = fx.caller().tab;
     fx.state.ws.lock().unwrap().tabs.get_mut(&tab).unwrap().name = "billing2".into();
     let before = fx.state.inbox.get(&id).unwrap();
-    let e = relay_instruct(&fx.state, &id, "지시").unwrap_err();
+    let e = relay_issue_request(&fx.state, &id).unwrap_err();
     assert!(e.contains("담당 없음") && e.contains("billing"), "{e}");
+    let e = crate::todo_ops::request(&fx.state, &id, "", "지시").unwrap_err();
+    assert!(e.contains("담당 없음"), "{e}");
     assert!(relay_issue_request(&fx.state, &id).unwrap_err().contains("담당 없음"));
     assert_eq!(fx.state.inbox.get(&id).unwrap(), before, "nothing recorded");
     assert!(fx.queued_texts(&disp).is_empty(), "nothing queued");
     // the rename migration (R29) re-attaches it; the live session name is still `billing` (R15)
     fx.state.inbox.rename_owner("billing", "billing2").unwrap();
-    relay_instruct(&fx.state, &id, "지시").unwrap();
+    relay_issue_request(&fx.state, &id).unwrap();
     let texts = fx.queued_texts(&disp);
     assert!(texts[0].contains("(billing2)") && texts[0].ends_with("담당 Manager(@billing)에게 전달하라."), "{}", texts[0]);
+    crate::todo_ops::request(&fx.state, &id, "", "지시").unwrap();
+    let last = fx.queued_texts(&disp).last().unwrap().clone();
+    assert!(last.contains("(billing2)") && last.ends_with("todo_add(owner, title, text, item)로 추가하라."), "{last}");
     // a system item for a tab that does not exist
     let gone = fx.state.inbox.post_system("gone", "x", vec![], vec![]).unwrap();
-    assert!(relay_instruct(&fx.state, &gone, "지시").unwrap_err().contains("담당 없음"));
+    assert!(relay_issue_request(&fx.state, &gone).unwrap_err().contains("담당 없음"));
+    assert!(crate::todo_ops::request(&fx.state, &gone, "", "지시").unwrap_err().contains("담당 없음"));
 }

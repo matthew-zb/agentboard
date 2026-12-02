@@ -2,6 +2,7 @@
 // WsCommands, palette entries, the new-tab wizard flow and the startup missing-dir flow.
 // No DOM access: unit-tested in Node. The UI is injected into the flows as functions.
 import { focusPaletteItems } from './focus-logic.js';
+import { remotePaletteItems } from './remote-logic.js';
 import { fuzzyRank } from './fuzzy.js';
 import { leafIds } from './layout.js';
 import { tabGroups } from './groups.js';
@@ -110,6 +111,31 @@ export function focusCommands(ws, group, tab, pane = null) {
 }
 
 /**
+ * The applet pane of `kind` ('inbox' | 'todo' | 'memo') for app.inbox / app.todo / app.memo:
+ * `{group, tab, pane}`, or null. The Dispatcher tab's comes first, then group (layout) order, tab
+ * order, pane order. Feed it to focusCommands (un-maximizes what would hide it).
+ */
+export function appletTarget(ws, kind) {
+  if (!ws || !ws.tabs || !ws.panes) return null;
+  const isKind = (id) => {
+    const p = ws.panes[id];
+    return !!(p && p.kind && p.kind.type === 'applet' && p.kind.kind === kind);
+  };
+  const order = [];
+  for (const gid of ws.groupLayout ? leafIds(ws.groupLayout) : Object.keys(ws.groups || {})) {
+    const g = ws.groups && ws.groups[gid];
+    if (g) for (const tid of g.tabIds) order.push([gid, tid]);
+  }
+  order.sort((a, b) => Number(!!(ws.tabs[b[1]] || {}).isDispatcher) - Number(!!(ws.tabs[a[1]] || {}).isDispatcher)); // stable
+  for (const [group, tab] of order) {
+    const t = ws.tabs[tab];
+    const pane = t && t.layout ? leafIds(t.layout).find(isKind) : null;
+    if (pane) return { group, tab, pane };
+  }
+  return null;
+}
+
+/**
  * Picker result → WsCommands. `kind`:
  * - 'pane' (pane.pick): `{id}` / `{dir}` (from the focused pane) → SetFocus.
  * - 'moveTo' (tab.moveTo): `{id}` / `{dir}` (from the focused group) → MoveTab to the end of that
@@ -180,6 +206,15 @@ const LABELS = {
   'group.maximize': '그룹 최대화 토글',
   'app.palette': '커맨드 팔레트',
   'app.dashboard': '작업 상태',
+  'app.inbox': '인박스로',
+  'app.todo': '할일로 가기',
+  'app.memo': '메모로',
+  'ui.fontBigger': '터미널 글자 크게',
+  'ui.fontSmaller': '터미널 글자 작게',
+  'ui.fontReset': '터미널 글자 기본 크기',
+  'ui.theme': '밝은/어두운 화면 전환',
+  'ui.focusMode': '집중 모드 고르기',
+  'ui.fullscreen': '전체화면 전환',
 };
 
 /** Korean label of a command id (falls back to the id). */
@@ -204,7 +239,7 @@ const NOT_LISTED = new Set(['app.palette', 'pane.breakToTab']);
  * `{type:'autostart', on}` (login autostart; listed only when `autostart` — the current state,
  * true/false — is known).
  */
-export function paletteItems(ws, { bindings = {}, has = () => true, autostart = null, focus = null } = {}) {
+export function paletteItems(ws, { bindings = {}, has = () => true, autostart = null, focus = null, remote = null } = {}) {
   const out = [];
   const c = chain(ws);
   const groupOrder = leafIds(ws.groupLayout).filter((id) => ws.groups[id]);
@@ -219,6 +254,7 @@ export function paletteItems(ws, { bindings = {}, has = () => true, autostart = 
   out.push({ label: '사이드바 토글', action: { type: 'sidebar' } });
   if (autostart === true) out.push({ label: '로그인 시 자동 실행 끄기', hint: '현재: 켜짐', action: { type: 'autostart', on: false } });
   if (autostart === false) out.push({ label: '로그인 시 자동 실행 켜기', hint: '현재: 꺼짐', action: { type: 'autostart', on: true } });
+  out.push(...remotePaletteItems(remote)); // 원격 접속 (this PC only: unknown/remote browser → none)
   out.push(...focusPaletteItems(focus)); // 집중근무 / 전달 멈춤 / 해제 (listed when the state is known)
 
   const ids = [...new Set(Object.keys(bindings))];

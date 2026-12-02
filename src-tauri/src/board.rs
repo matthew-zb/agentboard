@@ -1,8 +1,12 @@
-//! Per-pane session status for the work-status dashboard (③, dashboard spec §2): fed by the
-//! role sessions' hooks — SessionStart (busy, transcript path), UserPromptSubmit (busy, last
-//! prompt) and Stop (idle, last reply). Hooks reach the app only from role panes, so only they
-//! have entries. The board wraps the bridge/attention handlers of the same events: those run
-//! first, unchanged, then the entry is updated.
+//! Per-pane session status for the work-status dashboard (③, dashboard spec §2) and the tab
+//! status icons (plan 261202_탭상태아이콘): fed by the role sessions' hooks — SessionStart
+//! (idle, transcript path), UserPromptSubmit (busy, last prompt), Stop (idle, last reply),
+//! StopFailure (idle, API error) and PreToolUse / PostToolUse of the question window
+//! (`AskUserQuestion`: asking). Hooks reach the app only from role panes, so only they have
+//! entries. The board wraps the bridge/attention handlers of the same events: those run first,
+//! unchanged, then the entry is updated. Esc (ending a turn, closing a window) sends no hook:
+//! the session-file poll corrects a role pane's entry from its `~/.claude/sessions` file when
+//! that is newer than the last hook ([`poll_session_files`]).
 //!
 //! **Generations** (as in the bridge): a hook belongs to the pane's current PTY generation (its
 //! token is the latest spawn's); none (no process) = ignored. A hook of a newer generation, or
@@ -27,8 +31,35 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const SNIPPET_MAX: usize = 200;
 /// Start of a peer or app message as UserPromptSubmit reports it (spikes.md P1).
 const PEER_PREFIX: &str = "<cross-session-message";
+/// `asking` of the question window ([`HookKind::Ask`]); `: <first question>` follows when the
+/// tool input has one.
+pub const QUESTION_LABEL: &str = "선택지 질문";
+/// Characters of the first question kept after [`QUESTION_LABEL`] (one line, then `…`).
+pub const QUESTION_SHOW: usize = 60;
+/// `error` of a StopFailure without a readable `error` value.
+pub const UNKNOWN_ERROR: &str = "알 수 없음";
+/// `asking` of an MCP server's input request (Notification `elicitation_dialog` /
+/// `elicitation_url_dialog`).
+pub const MCP_INPUT_LABEL: &str = "MCP 입력 요청";
+/// `asking` from a role pane's session file (`waiting` / `input needed`) when no hook set one.
+pub const INPUT_LABEL: &str = "입력 대기";
 
-/// One pane's status (wire shape: `{idle, lastPrompt, lastReply, contextTokens, updatedAt}`).
+/// Where an entry's `asking` came from — which hooks end it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskFrom {
+    /// The question window (`AskUserQuestion` PreToolUse): its PostToolUse, or the end of the
+    /// turn (Stop / StopFailure — closing it with Esc sends no hook), ends it.
+    Window,
+    /// An MCP server's input dialog (elicitation): its `elicitation_complete` /
+    /// `elicitation_response` Notification, or the end of the turn, ends it.
+    Mcp,
+    /// `need_user(reason)`: usually "ask, then Stop" — only the answer (the next prompt, the
+    /// user's or a peer/app message) ends it.
+    User,
+}
+
+/// One pane's status (wire shape: `{idle, lastPrompt, lastReply, contextTokens, updatedAt,
+/// model, asking?, error?}` — `asking` / `error` only when set).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BoardEntry {
@@ -56,6 +87,21 @@ pub struct BoardEntry {
     /// Made by the session-file poll (a plain pane), not by hooks.
     #[serde(skip)]
     pub polled: bool,
+    /// What the session waits for the user to answer (tab status ?): the question window's
+    /// "선택지 질문: …", need_user's reason, or [`MCP_INPUT_LABEL`]. None = not asking.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asking: Option<String>,
+    /// Where `asking` came from (set with it).
+    #[serde(skip)]
+    pub asking_from: Option<AskFrom>,
+    /// The API error that ended the last turn (StopFailure's `error`, tab status ⚠); the next
+    /// prompt or a new session clears it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Epoch milliseconds of the last hook (or need_user) — what a role pane's session file must
+    /// be newer than to correct the entry ([`Board::correct_from_file`]).
+    #[serde(skip)]
+    pub hook_at: u64,
 }
 
 impl BoardEntry {
@@ -71,6 +117,23 @@ impl BoardEntry {
             session_id: None,
             model: None,
             polled: false,
+            asking: None,
+            asking_from: None,
+            error: None,
+            hook_at: 0,
+        }
+    }
+
+    fn ask(&mut self, from: AskFrom, text: String) {
+        self.asking = Some(text);
+        self.asking_from = Some(from);
+    }
+
+    /// End the asking if it came from one of `from`.
+    fn end_asking(&mut self, from: &[AskFrom]) {
+        if self.asking_from.is_some_and(|f| from.contains(&f)) {
+            self.asking = None;
+            self.asking_from = None;
         }
     }
 }
@@ -81,6 +144,18 @@ pub enum HookKind {
     SessionStart,
     Prompt,
     Stop,
+    /// StopFailure: an API error ended the turn.
+    Failure,
+    /// PreToolUse of the question window.
+    Ask,
+    /// PostToolUse of the question window (answered).
+    Answered,
+    /// Notification: an MCP server's input dialog opened.
+    Elicit,
+    /// Notification: that dialog was answered / closed.
+    ElicitDone,
+    /// `need_user` (not a hook: [`ask_user`]); stdin `{"reason": …}`.
+    NeedUser,
 }
 
 /// Entries per pane (`AppState::board`; leaf lock).
@@ -107,6 +182,8 @@ impl Board {
         let text = |key: &str| stdin.get(key).and_then(Value::as_str);
         let mut g = self.inner.lock().unwrap();
         let e = g.entry(pane.to_string()).or_insert_with(|| BoardEntry::fresh(gen));
+        // the session's idle state, for a compaction (same generation only)
+        let kept_idle = (e.gen == gen).then_some(e.idle);
         if kind == HookKind::SessionStart || e.gen != gen {
             *e = BoardEntry::fresh(gen);
         }
@@ -118,7 +195,10 @@ impl Board {
         }
         match kind {
             HookKind::SessionStart => {
-                e.idle = false;
+                // a new / resumed / cleared / forked session waits for its first prompt (a role
+                // pane's start prompt follows at once); a compaction happens inside the
+                // session's life (mid-turn, or /compact) and keeps its state
+                e.idle = if text("source") == Some("compact") { kept_idle.unwrap_or(false) } else { true };
                 if let Some(m) = text("model").filter(|t| !t.is_empty()) {
                     e.model = Some(m.to_string());
                 }
@@ -126,15 +206,66 @@ impl Board {
             HookKind::Prompt => {
                 e.idle = false;
                 e.last_prompt = text("prompt").map(summarize_prompt);
+                e.asking = None;
+                e.asking_from = None;
+                e.error = None;
             }
             HookKind::Stop => {
                 e.idle = true;
                 if let Some(r) = text("last_assistant_message") {
                     e.last_reply = Some(snippet(r));
                 }
+                e.end_asking(&[AskFrom::Window, AskFrom::Mcp]);
+            }
+            HookKind::Failure => {
+                e.idle = true;
+                let err = text("error").map(snippet).filter(|t| !t.is_empty());
+                e.error = Some(err.unwrap_or_else(|| UNKNOWN_ERROR.to_string()));
+                e.end_asking(&[AskFrom::Window, AskFrom::Mcp]);
+            }
+            HookKind::Ask => e.ask(AskFrom::Window, question_label(stdin)),
+            HookKind::Answered => e.end_asking(&[AskFrom::Window]),
+            HookKind::Elicit => e.ask(AskFrom::Mcp, MCP_INPUT_LABEL.to_string()),
+            HookKind::ElicitDone => e.end_asking(&[AskFrom::Mcp]),
+            HookKind::NeedUser => {
+                if let Some(r) = text("reason").filter(|t| !t.is_empty()) {
+                    e.ask(AskFrom::User, r.to_string());
+                }
             }
         }
         e.updated_at = now_ms;
+        e.hook_at = now_ms;
+    }
+
+    /// A role pane's session file `f` for generation `gen` (manual checks 1-3): followed only
+    /// when its `statusUpdatedAt` is newer than the entry's last hook, and only for a hook
+    /// entry of that generation. `idle` → idle, the window's / MCP asking ends (Esc sends no
+    /// hook); `busy` → busy, the window's asking ends (answered — the file is busy before
+    /// PostToolUse; approved permission: no hook at all); `waiting` + `input needed` →
+    /// [`INPUT_LABEL`] unless something is asked already; `permission prompt` and anything else
+    /// → nothing (the Notification path). Whether the entry changed.
+    fn correct_from_file(&self, pane: &str, gen: u64, f: &SessionFile) -> bool {
+        let Some(at) = f.status_at else { return false };
+        let mut g = self.inner.lock().unwrap();
+        let Some(e) = g.get_mut(pane).filter(|e| e.gen == gen && !e.polled && at > e.hook_at) else { return false };
+        let before = e.clone();
+        match (f.status.as_deref(), f.waiting_for.as_deref()) {
+            (Some("idle"), _) => {
+                e.idle = true;
+                e.end_asking(&[AskFrom::Window, AskFrom::Mcp]);
+            }
+            (Some("busy"), _) => {
+                e.idle = false;
+                e.end_asking(&[AskFrom::Window]);
+            }
+            (Some("waiting"), Some("input needed")) if e.asking.is_none() => e.ask(AskFrom::Window, INPUT_LABEL.to_string()),
+            _ => {}
+        }
+        if *e == before {
+            return false;
+        }
+        e.updated_at = at;
+        true
     }
 
     /// A plain pane's polled entry: store `next` (or remove the old polled entry for `None`);
@@ -173,6 +304,10 @@ pub fn register_hooks(hooks: &HookRouter) {
     hooks.register("SessionStart", on_session_start);
     hooks.register("UserPromptSubmit", on_prompt_submit);
     hooks.register("Stop", on_stop);
+    hooks.register("StopFailure", on_stop_failure);
+    hooks.register("PreToolUse", on_pre_tool_use);
+    hooks.register("PostToolUse", on_post_tool_use);
+    hooks.register("Notification", on_notification);
 }
 
 /// SessionStart: attention (which runs the bridge's) first, then a fresh entry.
@@ -191,6 +326,76 @@ pub fn on_prompt_submit(state: &AppState, caller: &Caller, body: &Value) {
 pub fn on_stop(state: &AppState, caller: &Caller, body: &Value) {
     crate::bridge::on_stop(state, caller, body);
     note(state, caller, body, HookKind::Stop);
+}
+
+/// StopFailure (an API error ended the turn): the debug logger it replaces, then idle with the
+/// error. (The bridge does not take it as idle: it only knows Stop.)
+pub fn on_stop_failure(state: &AppState, caller: &Caller, body: &Value) {
+    crate::control::log_hook(state, caller, body);
+    note(state, caller, body, HookKind::Failure);
+}
+
+/// PreToolUse: the debug logger, then the question window's asking. Only `AskUserQuestion`
+/// (the settings' matcher); another tool's call changes nothing.
+pub fn on_pre_tool_use(state: &AppState, caller: &Caller, body: &Value) {
+    crate::control::log_hook(state, caller, body);
+    if is_question_tool(body) {
+        note(state, caller, body, HookKind::Ask);
+    }
+}
+
+/// PostToolUse: the debug logger, then the question window was answered (as PreToolUse).
+pub fn on_post_tool_use(state: &AppState, caller: &Caller, body: &Value) {
+    crate::control::log_hook(state, caller, body);
+    if is_question_tool(body) {
+        note(state, caller, body, HookKind::Answered);
+    }
+}
+
+/// Notification: attention's handler first, then an MCP server's input dialog (asking, an
+/// icon only) or its end. Other notifications leave the board alone.
+pub fn on_notification(state: &AppState, caller: &Caller, body: &Value) {
+    crate::attention::on_notification(state, caller, body);
+    let kind = match body.pointer("/stdin/notification_type").and_then(Value::as_str) {
+        Some("elicitation_dialog" | "elicitation_url_dialog") => HookKind::Elicit,
+        Some("elicitation_complete" | "elicitation_response") => HookKind::ElicitDone,
+        _ => return,
+    };
+    note(state, caller, body, kind);
+}
+
+/// need_user's question (`attention::raise_question`): asking = `reason` (already cleaned)
+/// for the pane's current generation. No process: nothing.
+pub fn ask_user(state: &AppState, pane: &str, reason: &str) {
+    let Some(gen) = state.pty.current_gen(pane) else { return };
+    state.board.apply(pane, gen, HookKind::NeedUser, &serde_json::json!({ "reason": reason }), now_ms());
+    state.ui.board_changed();
+}
+
+/// Whether the pane's current session has its question window open (`attention`'s
+/// permission_prompt check). The board lock, then the PtyManager `panes` map, one at a time.
+pub fn question_window_open(state: &AppState, pane: &str) -> bool {
+    let Some(e) = state.board.get(pane) else { return false };
+    e.asking_from == Some(AskFrom::Window) && state.pty.current_gen(pane) == Some(e.gen)
+}
+
+fn is_question_tool(body: &Value) -> bool {
+    body.pointer("/stdin/tool_name").and_then(Value::as_str) == Some(crate::agentcfg::QUESTION_TOOL)
+}
+
+/// The question window's asking: [`QUESTION_LABEL`], then its first question on one line
+/// (first [`QUESTION_SHOW`] characters, `…` when cut).
+fn question_label(stdin: &Value) -> String {
+    let q = stdin.pointer("/tool_input/questions/0/question").and_then(Value::as_str).unwrap_or_default();
+    let q = q.split_whitespace().collect::<Vec<_>>().join(" ");
+    if q.is_empty() {
+        return QUESTION_LABEL.to_string();
+    }
+    let mut shown: String = q.chars().take(QUESTION_SHOW).collect();
+    if q.chars().count() > QUESTION_SHOW {
+        shown.push('…');
+    }
+    format!("{QUESTION_LABEL}: {shown}")
 }
 
 fn note(state: &AppState, caller: &Caller, body: &Value, kind: HookKind) {
@@ -438,6 +643,12 @@ pub(crate) struct SessionFile {
     pub cwd: String,
     /// `status`: `idle` → true, `busy` → false, anything else unknown.
     pub idle: Option<bool>,
+    /// `status` as written (`idle` · `busy` · `waiting`; absent the first ~0.4 s).
+    pub status: Option<String>,
+    /// `waitingFor` while `waiting`: `input needed` (question window) or `permission prompt`.
+    pub waiting_for: Option<String>,
+    /// `statusUpdatedAt`: epoch milliseconds of the last status change.
+    pub status_at: Option<u64>,
     /// `procStart` as text (the process creation FILETIME; a number or a string).
     pub proc_start: Option<String>,
 }
@@ -451,17 +662,20 @@ pub(crate) fn read_session_file(dir: &Path, pid: u32) -> Option<SessionFile> {
     }
     let session_id = v.get("sessionId").and_then(Value::as_str).filter(|s| !s.is_empty())?.to_string();
     let cwd = v.get("cwd").and_then(Value::as_str).unwrap_or_default().to_string();
-    let idle = match v.get("status").and_then(Value::as_str) {
+    let status = v.get("status").and_then(Value::as_str).map(str::to_string);
+    let idle = match status.as_deref() {
         Some("idle") => Some(true),
         Some("busy") => Some(false),
         _ => None,
     };
+    let waiting_for = v.get("waitingFor").and_then(Value::as_str).map(str::to_string);
+    let status_at = v.get("statusUpdatedAt").and_then(|t| t.as_u64().or_else(|| t.as_f64().map(|f| f as u64)));
     let proc_start = match v.get("procStart") {
         Some(Value::String(s)) => Some(s.clone()),
         Some(Value::Number(n)) => Some(n.to_string()),
         _ => None,
     };
-    Some(SessionFile { pid, session_id, cwd, idle, proc_start })
+    Some(SessionFile { pid, session_id, cwd, idle, status, waiting_for, status_at, proc_start })
 }
 
 /// A session's transcript: `<projects>/<slug>/<id>.jsonl`, where the slug is the cwd with every
@@ -486,14 +700,14 @@ pub(crate) fn session_for(dirs: &SessionDirs, pids: &[u32], created: &dyn Fn(u32
     })
 }
 
-/// Running terminal panes without a role, with their generation and PTY child pid (`ws`, then
-/// the PtyManager `panes` map, one at a time).
-fn plain_running_panes(state: &AppState) -> Vec<(PaneId, u64, u32)> {
+/// Running terminal panes without a role (`roles` false) or with one (true), with their
+/// generation and PTY child pid (`ws`, then the PtyManager `panes` map, one at a time).
+fn running_panes(state: &AppState, roles: bool) -> Vec<(PaneId, u64, u32)> {
     let ids: Vec<PaneId> = {
         let ws = state.ws.lock().unwrap();
         ws.panes
             .values()
-            .filter(|p| p.role.is_none() && !p.kind.is_applet() && p.status == crate::workspace::PaneStatus::Running)
+            .filter(|p| p.role.is_some() == roles && !p.kind.is_applet() && p.status == crate::workspace::PaneStatus::Running)
             .map(|p| p.id.clone())
             .collect()
     };
@@ -502,7 +716,9 @@ fn plain_running_panes(state: &AppState) -> Vec<(PaneId, u64, u32)> {
 
 /// One round for the plain panes: each pane's entry follows its session file (none → no entry)
 /// and transcript (cached by mtime/size). Entries of panes that stopped being plain running
-/// panes go too. `board-changed` once if anything changed; returns whether it did.
+/// panes go too. Role panes keep their hook entries; their session file only corrects them
+/// ([`Board::correct_from_file`]: Esc sends no hook). `board-changed` once if anything
+/// changed; returns whether it did.
 /// `tree`/`created`: [`crate::proctree`] in the app, fakes in tests.
 pub fn poll_session_files(
     state: &AppState,
@@ -510,7 +726,7 @@ pub fn poll_session_files(
     tree: &dyn Fn(u32) -> Vec<u32>,
     created: &dyn Fn(u32) -> Option<u64>,
 ) -> bool {
-    let candidates = plain_running_panes(state);
+    let candidates = running_panes(state, false);
     let mut changed = false;
     for (pane, gen, child) in &candidates {
         let next = session_for(dirs, &tree(*child), created).map(|f| {
@@ -527,12 +743,21 @@ pub fn poll_session_files(
                 session_id: Some(f.session_id),
                 model: info.model,
                 polled: true,
+                asking: None,
+                asking_from: None,
+                error: None,
+                hook_at: 0,
             }
         });
         changed |= state.board.set_polled(pane, next, now_ms());
     }
     let keep: std::collections::HashSet<&PaneId> = candidates.iter().map(|(p, _, _)| p).collect();
     changed |= state.board.drop_polled_except(&keep);
+    for (pane, gen, child) in running_panes(state, true) {
+        if let Some(f) = session_for(dirs, &tree(child), created) {
+            changed |= state.board.correct_from_file(&pane, gen, &f);
+        }
+    }
     if changed {
         state.ui.board_changed();
     }
@@ -665,7 +890,7 @@ mod tests {
         f.spawn();
         f.hook("SessionStart", json!({"hook_event_name": "SessionStart", "source": "startup", "transcript_path": r"C:\t\a.jsonl"}));
         let e = f.entry();
-        assert!(!e.idle);
+        assert!(e.idle, "a started session waits for its first prompt (tab status ○)");
         assert_eq!(e.transcript.as_deref(), Some(std::path::Path::new(r"C:\t\a.jsonl")));
         assert_eq!((e.last_prompt.as_deref(), e.last_reply.as_deref()), (None, None));
         assert!(e.updated_at > 1_700_000_000_000, "epoch ms");
@@ -731,6 +956,172 @@ mod tests {
         f.state.pty.remove(&f.pane);
         f.hook("UserPromptSubmit", json!({"prompt": "late"}));
         assert_eq!(f.state.board.get(&f.pane).unwrap().last_prompt, None);
+    }
+
+    // ---- tab status (1e8d C2): idle / asking / error, the plan's backend rule table ----
+
+    fn ask_stdin(q: &str) -> Value {
+        json!({"tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": q, "header": "h", "options": [], "multiSelect": false}]}})
+    }
+
+    /// One block per row of 「판정 규칙 — 백엔드」 (plan 261202_탭상태아이콘) the hooks own:
+    /// SessionStart (startup·resume·clear·fork / compact), UserPromptSubmit, Stop, StopFailure,
+    /// PreToolUse / PostToolUse of the question window.
+    #[test]
+    fn apply_follows_the_tab_status_rule_table() {
+        let b = Board::default();
+        let at = |b: &Board| b.get("p").unwrap();
+        // SessionStart startup·resume·clear·fork: a fresh entry — idle, nothing asked, no error
+        for source in ["startup", "resume", "clear", "fork"] {
+            b.apply("p", 1, HookKind::Prompt, &json!({"prompt": "x"}), 1);
+            b.apply("p", 1, HookKind::Ask, &ask_stdin("q"), 2);
+            b.apply("p", 1, HookKind::Failure, &json!({"error": "rate_limit"}), 3);
+            b.apply("p", 1, HookKind::SessionStart, &json!({"source": source}), 4);
+            let e = at(&b);
+            assert!(e.idle, "{source}");
+            assert_eq!((e.asking.as_deref(), e.error.as_deref(), e.last_prompt.as_deref()), (None, None, None), "{source}");
+        }
+        // compact (auto-compaction mid-turn, or /compact): a fresh entry that keeps the idle state
+        b.apply("p", 1, HookKind::Prompt, &json!({"prompt": "x"}), 5);
+        b.apply("p", 1, HookKind::SessionStart, &json!({"source": "compact"}), 6);
+        assert!(!at(&b).idle, "compact mid-turn: still busy");
+        b.apply("p", 1, HookKind::Stop, &json!({}), 7);
+        b.apply("p", 1, HookKind::SessionStart, &json!({"source": "compact"}), 8);
+        assert!(at(&b).idle, "compact while idle: still idle");
+        b.apply("p", 2, HookKind::SessionStart, &json!({"source": "compact"}), 9);
+        assert!(!at(&b).idle, "nothing to keep from another generation: busy, as a fresh entry");
+
+        // UserPromptSubmit: busy; asking (any source) and error go
+        b.apply("p", 2, HookKind::Failure, &json!({"error": "overloaded"}), 10);
+        b.apply("p", 2, HookKind::Ask, &ask_stdin("q"), 11);
+        b.apply("p", 2, HookKind::Prompt, &json!({"prompt": "답"}), 12);
+        let e = at(&b);
+        assert_eq!((e.idle, e.asking.as_deref(), e.error.as_deref()), (false, None, None));
+
+        // StopFailure: idle, error = its `error` (no readable `error` still counts as one)
+        b.apply("p", 2, HookKind::Failure, &json!({"error": "rate_limit", "error_details": "429 Too Many Requests"}), 13);
+        let e = at(&b);
+        assert_eq!((e.idle, e.error.as_deref()), (true, Some("rate_limit")));
+        b.apply("p", 2, HookKind::Failure, &json!({"error": "  "}), 14);
+        assert_eq!(at(&b).error.as_deref(), Some(UNKNOWN_ERROR));
+
+        // PreToolUse AskUserQuestion: asking = 「선택지 질문」 + the first question (one line,
+        // 60 characters); the session is still in its turn
+        b.apply("p", 2, HookKind::Prompt, &json!({"prompt": "x"}), 15);
+        b.apply("p", 2, HookKind::Ask, &ask_stdin("배포를 지금 할까요,\n  내일 할까요?"), 16);
+        let e = at(&b);
+        assert_eq!((e.idle, e.asking.as_deref()), (false, Some("선택지 질문: 배포를 지금 할까요, 내일 할까요?")));
+        b.apply("p", 2, HookKind::Ask, &ask_stdin(&"가".repeat(80)), 17);
+        assert_eq!(at(&b).asking, Some(format!("선택지 질문: {}…", "가".repeat(QUESTION_SHOW))));
+        b.apply("p", 2, HookKind::Ask, &json!({"tool_name": "AskUserQuestion", "tool_input": {}}), 18);
+        assert_eq!(at(&b).asking.as_deref(), Some(QUESTION_LABEL), "no readable question: the label alone");
+
+        // PostToolUse AskUserQuestion: the question window's asking goes
+        b.apply("p", 2, HookKind::Answered, &json!({"tool_name": "AskUserQuestion"}), 19);
+        assert_eq!(at(&b).asking, None);
+
+        // Stop: idle; the question window's asking goes too (closed with Esc: no PostToolUse)
+        b.apply("p", 2, HookKind::Ask, &ask_stdin("q"), 20);
+        b.apply("p", 2, HookKind::Stop, &json!({"last_assistant_message": "끝"}), 21);
+        let e = at(&b);
+        assert_eq!((e.idle, e.asking.as_deref(), e.updated_at), (true, None, 21));
+        // StopFailure also ends the turn: an open question window goes with it
+        b.apply("p", 2, HookKind::Prompt, &json!({"prompt": "x"}), 22);
+        b.apply("p", 2, HookKind::Ask, &ask_stdin("q"), 23);
+        b.apply("p", 2, HookKind::Failure, &json!({"error": "server_error"}), 24);
+        assert_eq!(at(&b).asking, None);
+    }
+
+    /// The new hooks go through the router to the board; another tool's Pre/PostToolUse is not
+    /// the question window; asking/error are on the wire only when set; a restart (new
+    /// generation) or a hook without a process leaves the new session's status alone.
+    #[test]
+    fn question_window_and_api_error_hooks_reach_the_board() {
+        let f = fixture();
+        f.spawn();
+        f.hook("SessionStart", json!({"source": "startup"}));
+        f.hook("UserPromptSubmit", json!({"prompt": "일 해"}));
+        let n = f.board_events();
+        f.hook("PreToolUse", json!({"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion",
+            "tool_input": {"questions": [{"question": "어느 쪽?", "header": "h", "options": [], "multiSelect": false}]}}));
+        assert_eq!(f.entry().asking.as_deref(), Some("선택지 질문: 어느 쪽?"));
+        assert_eq!(f.board_events(), n + 1);
+        f.hook("PostToolUse", json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}));
+        f.hook("PreToolUse", json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}));
+        assert_eq!(f.entry().asking.as_deref(), Some("선택지 질문: 어느 쪽?"), "another tool changes nothing");
+        assert_eq!(f.board_events(), n + 1, "and emits nothing");
+        f.hook("PostToolUse", json!({"tool_name": "AskUserQuestion", "tool_response": {}}));
+        assert_eq!(f.entry().asking, None);
+        f.hook("StopFailure", json!({"hook_event_name": "StopFailure", "error": "rate_limit", "last_assistant_message": "x"}));
+        let e = f.entry();
+        assert_eq!((e.idle, e.error.as_deref()), (true, Some("rate_limit")));
+        let v = serde_json::to_value(&e).unwrap();
+        assert_eq!(v["error"], "rate_limit");
+        assert!(v.get("asking").is_none(), "no asking: not on the wire");
+        f.hook("UserPromptSubmit", json!({"prompt": "다시"}));
+        f.hook("PreToolUse", json!({"tool_name": "AskUserQuestion"}));
+        let v = serde_json::to_value(f.entry()).unwrap();
+        assert_eq!(v["asking"], QUESTION_LABEL);
+        assert!(v.get("error").is_none(), "no error: not on the wire");
+        // restart: the old session's question is not the new one's
+        f.spawn();
+        assert!(!panes(&f.state).contains_key(&f.pane));
+        f.hook("Stop", json!({}));
+        let e = f.entry();
+        assert_eq!((e.asking.as_deref(), e.error.as_deref()), (None, None));
+        // no process: a late hook changes nothing
+        f.state.pty.remove(&f.pane);
+        f.hook("StopFailure", json!({"error": "late"}));
+        f.hook("PreToolUse", json!({"tool_name": "AskUserQuestion"}));
+        let e = f.state.board.get(&f.pane).unwrap();
+        assert_eq!((e.asking.as_deref(), e.error.as_deref()), (None, None));
+    }
+
+    /// need_user and an MCP server's input request (1e8d C3): asking without the question
+    /// window — need_user's survives the turn's end (asked, then Stop) until an answer comes
+    /// (the user's prompt or a peer/app message); the MCP one is an icon only and ends with
+    /// its dialog or the turn.
+    #[test]
+    fn need_user_and_mcp_input_ask_until_answered() {
+        let f = fixture();
+        f.spawn();
+        f.hook("UserPromptSubmit", json!({"prompt": "일 해"}));
+        crate::mcp_tools::call(&f.state, &f.caller(), "need_user", json!({"reason": "배포 승인\n필요"})).unwrap();
+        assert_eq!(f.entry().asking.as_deref(), Some("배포 승인 필요"), "the cleaned reason");
+        let att = |f: &Fx| {
+            let ws = f.state.ws.lock().unwrap();
+            let p = ws.pane_by_id(&f.pane).unwrap();
+            (p.attention, p.attention_kind)
+        };
+        assert_eq!(att(&f), (true, Some(crate::workspace::AttentionKind::Question)));
+        f.hook("Stop", json!({"last_assistant_message": "승인해 주세요"}));
+        f.hook("PostToolUse", json!({"tool_name": "AskUserQuestion"}));
+        assert_eq!(f.entry().asking.as_deref(), Some("배포 승인 필요"), "not the question window's: it stays");
+        f.hook("UserPromptSubmit", json!({"prompt": "<cross-session-message from-name=\"agentboard\">\n승인\n</cross-session-message>"}));
+        assert_eq!(f.entry().asking, None);
+        // an MCP server asks for input: asking, no attention
+        launcher_off(&f);
+        let n = |t: &str| json!({"hook_event_name": "Notification", "message": "m", "notification_type": t});
+        f.hook("Notification", n("elicitation_dialog"));
+        assert_eq!(f.entry().asking.as_deref(), Some(MCP_INPUT_LABEL));
+        assert_eq!(att(&f), (false, None), "an icon only");
+        f.hook("Notification", n("elicitation_complete"));
+        assert_eq!(f.entry().asking, None);
+        f.hook("Notification", n("elicitation_url_dialog"));
+        f.hook("Stop", json!({}));
+        assert_eq!(f.entry().asking, None, "the turn's end closes it");
+        f.hook("Notification", n("elicitation_dialog"));
+        f.hook("Notification", n("elicitation_response"));
+        assert_eq!(f.entry().asking, None);
+        // other notifications leave the board alone
+        let before = f.board_events();
+        f.hook("Notification", n("idle_prompt"));
+        assert_eq!(f.board_events(), before);
+    }
+
+    fn launcher_off(f: &Fx) {
+        let cmd = crate::workspace::WsCommand::SetAttention { pane: f.pane.clone(), on: false, reason: None, kind: None };
+        crate::launcher::execute(&f.state, cmd).unwrap();
     }
 
     // ---- BC2: context size, nightly phase, board_status, board-changed ----
@@ -938,6 +1329,11 @@ mod tests {
         s.file(4243, json!({"pid": 4243, "sessionId": "s2", "cwd": "C:/x", "status": "idle", "procStart": 1331}));
         let g = read_session_file(&s.dirs.sessions, 4243).unwrap();
         assert_eq!((g.idle, g.proc_start.as_deref()), (Some(true), Some("1331")), "a numeric procStart compares as text");
+        // tab status C4: the waiting reason and the time of the status (epoch ms)
+        s.file(4246, json!({"pid": 4246, "sessionId": "s4", "status": "waiting", "waitingFor": "input needed", "statusUpdatedAt": 1764662677670u64}));
+        let w = read_session_file(&s.dirs.sessions, 4246).unwrap();
+        assert_eq!((w.status.as_deref(), w.waiting_for.as_deref(), w.status_at), (Some("waiting"), Some("input needed"), Some(1764662677670)));
+        assert_eq!((f.waiting_for.as_deref(), f.status_at), (None, None));
         // the file must describe the process it is named after
         s.file(4244, session(9999, "s3", "busy"));
         assert!(read_session_file(&s.dirs.sessions, 4244).is_none());
@@ -1020,6 +1416,106 @@ mod tests {
         assert!(poll_session_files(&f.state, &s.dirs, &tree, &created));
         assert!(!panes(&f.state).contains_key(&plain));
         f.state.pty.remove(&plain);
+    }
+
+    // ---- tab status C4: a role pane's session file sees what the hooks cannot ----
+
+    /// Manual checks 1-3 (manual-checks.md): Esc — ending a turn, closing the question or the
+    /// permission window — sends no hook; only the session file changes (~0.1 s later). The
+    /// file is followed only when its `statusUpdatedAt` is newer than the pane's last hook
+    /// (the file is still busy ~2 s after Stop, and busy ~0.2 s before UserPromptSubmit); no
+    /// hook entry, no file or no status → the hooks as they are.
+    #[test]
+    fn role_pane_session_file_corrects_the_hooks() {
+        let f = fixture();
+        f.spawn();
+        f.state.ws.lock().unwrap().set_status(&f.pane, crate::workspace::PaneStatus::Running);
+        let child = f.state.pty.pid(&f.pane).unwrap();
+        let s = sess();
+        let tree = move |pid: u32| if pid == child { vec![child, 5151] } else { vec![pid] };
+        let created = |pid: u32| (pid == 5151).then_some(1330u64);
+        let file = |status: Option<&str>, waiting: Option<&str>, at: u64| {
+            let mut v = session(5151, "r1", "idle");
+            match status {
+                Some(st) => v["status"] = json!(st),
+                None => {
+                    v.as_object_mut().unwrap().remove("status");
+                }
+            }
+            if let Some(w) = waiting {
+                v["waitingFor"] = json!(w);
+            }
+            v["statusUpdatedAt"] = json!(at);
+            s.file(5151, v);
+        };
+        let poll = || poll_session_files(&f.state, &s.dirs, &tree, &created);
+        // no hook entry yet (SessionStart not seen): the file is not used
+        file(Some("idle"), None, now_ms() + 60_000);
+        assert!(!poll());
+        assert!(!panes(&f.state).contains_key(&f.pane));
+        f.hook("SessionStart", json!({"source": "startup"}));
+        f.hook("UserPromptSubmit", json!({"prompt": "긴 일"}));
+        let at = f.entry().updated_at;
+        // older than the last hook: the hooks win
+        file(Some("idle"), None, at - 1);
+        assert!(!poll());
+        assert!(!f.entry().idle);
+        // Esc mid-turn: the file goes idle after the last hook → idle, at the file's time
+        let before = f.board_events();
+        file(Some("idle"), None, at + 100);
+        assert!(poll());
+        assert_eq!((f.entry().idle, f.entry().updated_at), (true, at + 100));
+        assert_eq!(f.board_events(), before + 1);
+        assert!(!poll(), "the same file again: no change, no event");
+        assert_eq!(f.board_events(), before + 1);
+
+        // the question window: the file's "input needed" with the hook's asking keeps it
+        f.hook("UserPromptSubmit", json!({"prompt": "골라"}));
+        f.hook("PreToolUse", json!({"tool_name": "AskUserQuestion"}));
+        let at = f.entry().updated_at;
+        file(Some("waiting"), Some("input needed"), at + 50);
+        assert!(!poll());
+        assert_eq!(f.entry().asking.as_deref(), Some(QUESTION_LABEL));
+        // closed with Esc: idle, the window's asking goes
+        file(Some("idle"), None, at + 200);
+        assert!(poll());
+        assert_eq!((f.entry().idle, f.entry().asking.as_deref()), (true, None));
+        // "input needed" with nothing asked: 「입력 대기」; answered (file busy): it goes
+        f.hook("UserPromptSubmit", json!({"prompt": "다시"}));
+        let at = f.entry().updated_at;
+        file(Some("waiting"), Some("input needed"), at + 50);
+        assert!(poll());
+        assert_eq!(f.entry().asking.as_deref(), Some(INPUT_LABEL));
+        file(Some("busy"), None, at + 100);
+        assert!(poll());
+        assert_eq!((f.entry().idle, f.entry().asking.as_deref()), (false, None));
+        // a permission window is the Notification path's: nothing here
+        file(Some("waiting"), Some("permission prompt"), at + 150);
+        assert!(!poll());
+        assert_eq!((f.entry().idle, f.entry().asking.as_deref()), (false, None));
+        // Esc on it → idle; approved (no hook at all) → busy again when the file is newer
+        file(Some("idle"), None, at + 200);
+        assert!(poll());
+        file(Some("busy"), None, at + 300);
+        assert!(poll());
+        assert!(!f.entry().idle);
+
+        // need_user's question is not the window's: the file's idle keeps it
+        crate::mcp_tools::call(&f.state, &f.caller(), "need_user", json!({"reason": "승인할까요?"})).unwrap();
+        let at = f.entry().updated_at;
+        file(Some("idle"), None, at + 100);
+        assert!(poll());
+        assert_eq!((f.entry().idle, f.entry().asking.as_deref()), (true, Some("승인할까요?")));
+
+        // no status (the first ~0.4 s) or no file (/exit): the hooks as they are
+        f.hook("UserPromptSubmit", json!({"prompt": "또"}));
+        let at = f.entry().updated_at;
+        file(None, None, at + 100);
+        assert!(!poll());
+        std::fs::remove_file(s.dirs.sessions.join("5151.json")).unwrap();
+        assert!(!poll());
+        assert!(!f.entry().idle);
+        assert!(panes(&f.state).contains_key(&f.pane), "a role pane's entry is the hooks', never dropped by the poll");
     }
 
     #[cfg(windows)]

@@ -511,6 +511,39 @@ pub fn dispatcher_pane(state: &AppState) -> Result<PaneId, String> {
     }
 }
 
+/// The Manager tab named `owner`, or the Korean refusal.
+fn manager_tab_in<'a>(ws: &'a crate::workspace::Workspace, owner: &str) -> Result<&'a crate::workspace::Tab, String> {
+    ws.tabs
+        .values()
+        .find(|t| t.name == owner && t.role == Some(crate::roles::Role::Manager))
+        .ok_or_else(|| format!("담당 탭 '{owner}'이(가) 없습니다 — 상시업무(Manager) 탭 이름을 owner로 주세요"))
+}
+
+/// `todo_add` (contract §1): the Manager tab named `owner` exists — its session may be off,
+/// nothing is sent to it. Takes `ws` (released).
+pub fn manager_tab(state: &AppState, owner: &str) -> Result<(), String> {
+    manager_tab_in(&state.ws.lock().unwrap(), owner).map(|_| ())
+}
+
+/// The role pane of the Manager tab named `owner` when its session is running or starting
+/// (`todo_start` refuses otherwise, nothing recorded; notices use it to warn instead of
+/// queueing for a process that will not come). Takes `ws` (released).
+pub fn manager_pane(state: &AppState, owner: &str) -> Result<PaneId, String> {
+    use crate::roles::Role;
+    use crate::workspace::PaneStatus;
+    let ws = state.ws.lock().unwrap();
+    let tab = manager_tab_in(&ws, owner)?;
+    let p = ws
+        .panes
+        .values()
+        .find(|p| p.tab == tab.id && p.role == Some(Role::Manager) && !p.kind.is_applet())
+        .ok_or_else(|| format!("'{owner}' 탭에 Manager 창이 없습니다"))?;
+    match p.status {
+        PaneStatus::Running | PaneStatus::Starting => Ok(p.id.clone()),
+        _ => Err(format!("담당 Manager '{owner}' 세션이 실행 중이 아닙니다 — 그 창에서 Enter로 재시작한 뒤 다시 시도하세요")),
+    }
+}
+
 /// Session name of the owner tab's standing agent (`@<session>`). The owner is the tab whose
 /// name is the item's `owner_name` (R29). Err (Korean) when no such tab with a standing agent
 /// exists — the item's owner is unknown (closed Manager tab, legacy item that could not be
@@ -531,7 +564,7 @@ pub fn owner_session_in(ws: &crate::workspace::Workspace, owner_name: &str) -> O
         .and_then(|p| p.session_name.clone())
 }
 
-fn open_item(state: &AppState, id: &str) -> Result<InboxItem, String> {
+pub(crate) fn open_item(state: &AppState, id: &str) -> Result<InboxItem, String> {
     let it = state.inbox.get(id).ok_or_else(|| format!("인박스 항목을 찾을 수 없습니다: {id}"))?;
     if it.state == ItemState::Done {
         return Err(format!("완료된 항목입니다: {id}"));
@@ -544,19 +577,6 @@ fn fits(msg: &str) -> Result<(), String> {
         return Err(format!("전달할 메시지가 너무 깁니다 (최대 {}KB)", MAX_TEXT / 1024));
     }
     Ok(())
-}
-
-/// `inbox_instruct`: clean the text, record the instruction (state → in_progress) and queue
-/// "[AgentBoard] 인박스 지시 — …" for the dispatcher.
-pub fn relay_instruct(state: &AppState, id: &str, text: &str) -> Result<(), String> {
-    let text = inbox::clean_instruction(text)?;
-    let it = open_item(state, id)?;
-    let owner = owner_session(state, &it)?;
-    let disp = dispatcher_pane(state)?;
-    let msg = inbox::instruct_message(&it, &owner, &text);
-    fits(&msg)?;
-    state.inbox.instruct(id, &text)?;
-    send(state, &disp, &msg)
 }
 
 /// `inbox_request_issue`: record `issue_requested` and ask the dispatcher to have the owner
@@ -581,18 +601,34 @@ pub fn notify_files_saved(state: &AppState, id: &str, files: &[String]) -> Resul
     send(state, &disp, &msg)
 }
 
-/// `inbox_confirm_done`: `close_proposed` → `done` (Err otherwise), then tell the owner Manager
-/// via the dispatcher. The item stays done if the notice cannot be queued; the returned warning
-/// says so (`Ok(None)` = notice queued).
+/// `inbox_confirm_done`: any open state → `done` (직접 종료, 2026-12-02; Err for a done item);
+/// with [`crate::todo_ops::CONFIRM_ENDS_TODOS`] the item's open todos (waiting ones too) end as
+/// well, silently; then tell the owner Manager via the dispatcher (「종료 제안 전」 when it had not
+/// proposed). The item stays done if the todos or the notice fail; the returned warning says so
+/// (`Ok(None)` = all done, notice queued).
 pub fn confirm_done(state: &AppState, id: &str) -> Result<Option<String>, String> {
-    state.inbox.confirm_done(id)?;
+    confirm_done_with(state, id, crate::todo_ops::CONFIRM_ENDS_TODOS)
+}
+
+/// [`confirm_done`] with the policy given (tests cover both values).
+pub(crate) fn confirm_done_with(state: &AppState, id: &str, end_todos: bool) -> Result<Option<String>, String> {
+    let was = state.inbox.confirm_done(id)?;
+    let mut warnings = Vec::new();
+    if end_todos {
+        if let Err(e) = state.todos.finish_item(id, chrono::Local::now()) {
+            warnings.push(format!("완료로 바꿨지만 이 항목의 할일을 끝내지 못했습니다 — {e}"));
+        }
+    }
     let notice = (|| {
         let it = state.inbox.get(id).ok_or_else(|| format!("인박스 항목을 찾을 수 없습니다: {id}"))?;
         let owner = owner_session(state, &it)?;
         let disp = dispatcher_pane(state)?;
-        send(state, &disp, &inbox::done_message(&it, &owner))
+        send(state, &disp, &inbox::done_message(&it, &owner, was))
     })();
-    Ok(notice.err().map(|e| format!("완료로 바꿨지만 담당 Manager에게 알리지 못했습니다 — {e}")))
+    if let Err(e) = notice {
+        warnings.push(format!("완료로 바꿨지만 담당 Manager에게 알리지 못했습니다 — {e}"));
+    }
+    Ok((!warnings.is_empty()).then(|| warnings.join("\n")))
 }
 
 // ───────────────────────── signals ─────────────────────────

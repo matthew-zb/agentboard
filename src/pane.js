@@ -7,17 +7,23 @@ import { Unicode11Addon } from './vendor/addon-unicode11.mjs';
 import { SearchAddon } from './vendor/addon-search.mjs';
 import { WebglAddon } from './vendor/addon-webgl.mjs';
 import * as api from './api.js';
+import { remoteFontSize } from './remote-logic.js';
+import { FONT_DEFAULT, terminalColors } from './ui-prefs-logic.js';
+import { paneActivity } from './status-logic.js';
 
 // ---------------------------------------------------------------- pure helpers
 
-/** Header status: ● running, ○ exited(code), ◌ starting, ✕ failed. */
+/**
+ * Process state mark (shells, applets): nothing while running (a shell does not know busy/idle,
+ * and ● means 「동작 중」 for agent panes), ✕ code when exited, ◌ starting, ✕ 실패 failed.
+ */
 export function statusSymbol(pane) {
   const s = (pane && pane.status) || {};
   switch (s.state) {
     case 'running':
-      return { symbol: '●', label: '●', title: '실행 중', cls: 'running' };
+      return { symbol: '', label: '', title: '실행 중', cls: 'running' };
     case 'exited':
-      return { symbol: '○', label: `○ ${s.code}`, title: `종료됨 (코드 ${s.code})`, cls: 'exited' };
+      return { symbol: '✕', label: `✕ ${s.code}`, title: `종료됨 (코드 ${s.code})`, cls: 'exited' };
     case 'starting':
       return { symbol: '◌', label: '◌', title: '시작 중', cls: 'starting' };
     case 'failed':
@@ -25,6 +31,22 @@ export function statusSymbol(pane) {
     default:
       return { symbol: '?', label: '?', title: '알 수 없는 상태', cls: 'unknown' };
   }
+}
+
+/**
+ * The mark of a pane `{symbol, label, title, cls}` from its activity (status-logic paneActivity,
+ * null for shells and applets): ⚠ ? ◌ ● ○ as they are, ✕ with the exit code / 실패 of the
+ * process (`label`); without an activity, the process state (statusSymbol). `cls` = `act st-…`
+ * for an activity (theme colors in style.css), the statusSymbol class otherwise.
+ */
+export function activityMark(act, pane) {
+  if (!act) return statusSymbol(pane);
+  return { symbol: act.sym, label: act.cls === 'off' ? statusSymbol(pane).label : act.sym, title: act.title, cls: `act st-${act.cls}` };
+}
+
+/** activityMark of a pane with its board_status entry (null when the board has none). */
+export function paneMark(pane, entry, nowMs = Date.now()) {
+  return activityMark(paneActivity(pane, entry, nowMs), pane);
 }
 
 /** Tooltip for ⚠, or null when the pane needs no attention. */
@@ -79,7 +101,7 @@ export function isApplet(pane) {
   return !!(pane && pane.kind && pane.kind.type === 'applet');
 }
 
-const APPLET_LABELS = { inbox: '인박스 (준비 중)', doc: '문서 (준비 중)', memo: '메모 (준비 중)', dashboard: '작업 상태 (준비 중)' };
+const APPLET_LABELS = { inbox: '인박스 (준비 중)', doc: '문서 (준비 중)', memo: '메모 (준비 중)', dashboard: '작업 상태 (준비 중)', todo: '할일 (준비 중)' };
 
 /** Document tab pane (`kind: {type: 'applet', kind: 'doc'}`, Task 14). */
 export function isDoc(pane) {
@@ -181,6 +203,26 @@ export function routeBinary(sourceId, data, io) {
 // ---------------------------------------------------------------- runtime
 
 const entries = new Map();
+
+/** Status bar settings (plan/261202_상태바버튼): terminal font px and xterm colors for every pane. */
+let termFont = FONT_DEFAULT;
+let termColors = terminalColors('dark');
+
+/** Terminal font for every pane (this PC: refit → pty_resize when cols/rows change; remote: refit). */
+export function setTermFontSize(px) {
+  termFont = px;
+  for (const e of entries.values()) {
+    if (!e.term) continue;
+    if (!api.isRemote()) e.term.options.fontSize = px;
+    if (e.visible) scheduleFit(e);
+  }
+}
+
+/** xterm colors for every pane (decision ①: stays dark unless TERMINAL_FOLLOWS_THEME). */
+export function setTermColors(colors) {
+  termColors = colors;
+  for (const e of entries.values()) if (e.term) e.term.options.theme = colors;
+}
 let hooks = {
   send: (cmd) => api.send(cmd),
   onFocus: () => {},
@@ -190,6 +232,7 @@ let hooks = {
   onBell: () => {},
   mountApplet: () => null,
 };
+let remoteWired = false; // remote: pty-size / reconnect listeners registered (once per page)
 
 /**
  * Wire the module to the app: `send(cmd)` (renders its result), `onFocus(group, tab, pane)`
@@ -200,6 +243,26 @@ let hooks = {
  */
 export function configurePanes(h) {
   hooks = { ...hooks, ...h };
+  if (api.isRemote() && !remoteWired) {
+    remoteWired = true;
+    wireRemote();
+  }
+}
+
+// Remote browser only (remote spec §10.1, §6.5) — registered once per page, never in Tauri.
+function wireRemote() {
+  // The host PTY size: sent before every attach's snapshot and after the PC window resized it.
+  api.on('pty-size', ({ pane, cols, rows }) => {
+    const e = entries.get(pane);
+    if (!e || !e.term) return;
+    e.remoteSize = { cols, rows };
+    applyRemoteSize(e); // also while hidden: the snapshot that follows is drawn at these columns
+    fitRemote(e);
+  });
+  // Same app run after a drop: subscriptions are gone, so attach again (fresh snapshot).
+  api.onReconnect(() => {
+    for (const e of entries.values()) if (e.term && e.attachState !== 'none') attach(e, true);
+  });
 }
 
 function parking() {
@@ -318,9 +381,9 @@ function createEntry(id) {
   const term = new Terminal({
     scrollback: 10000,
     fontFamily: 'Consolas, "Cascadia Mono", "Malgun Gothic", monospace',
-    fontSize: 14,
+    fontSize: termFont, // remote: the starting size, fitRemote then draws fit + (termFont − 14)
     allowProposedApi: true,
-    theme: { background: '#1e1e1e' },
+    theme: termColors,
   });
   const fitAddon = new FitAddon();
   const search = new SearchAddon();
@@ -426,10 +489,14 @@ export function pasteText(paneId, text) {
   return true;
 }
 
-/** Header element for a Pane model: name, profile, status symbol, ⚠, ⟳, ✕. */
-export function paneHeader(pane) {
+/**
+ * Header element for a Pane model: mark (paneMark, `entry` = its board_status entry), name,
+ * profile, ⚠, ⟳, ✕. The separate ⚠ carries what the mark does not: with an activity mark (the
+ * attention is ⚠ / ? there) only the prompt warning; without one, attention and prompt warning.
+ */
+export function paneHeader(pane, entry = null, nowMs = Date.now()) {
   const h = div('pane-header');
-  const st = statusSymbol(pane);
+  const st = paneMark(pane, entry, nowMs);
   const status = document.createElement('span');
   status.className = `pane-status ${st.cls}`;
   status.textContent = st.label;
@@ -442,7 +509,7 @@ export function paneHeader(pane) {
   profile.textContent = isDoc(pane) ? '문서' : isApplet(pane) ? '애플릿' : pane.agent;
   if (isDoc(pane) && pane.docPath) name.title = pane.docPath;
   h.append(status, name, profile);
-  const warn = warnTitle(pane);
+  const warn = warnTitle(st.cls.startsWith('act ') ? { promptWarning: pane.promptWarning } : pane);
   if (warn) {
     const w = document.createElement('span');
     w.className = 'pane-warn';
@@ -491,10 +558,20 @@ export function restartPane(paneId) {
   });
 }
 
+/** Redraw a pane's header for a new board_status entry (board-changed; no snapshot change). */
+export function refreshHeader(paneId, entry) {
+  const e = entries.get(paneId);
+  if (!e || !e.model) return;
+  const h = paneHeader(e.model, entry);
+  e.header.replaceWith(h);
+  e.header = h;
+}
+
 /**
- * Apply a Pane model from a snapshot. ctx: `{group, tab, focused, attention}` (focused = the
- * workspace focus chain ends at this pane; a click on a focused pane that shows ⚠ re-sends
- * SetFocus, which clears it). Updates header/classes and attaches when appropriate.
+ * Apply a Pane model from a snapshot. ctx: `{group, tab, focused, attention, entry}` (focused =
+ * the workspace focus chain ends at this pane; a click on a focused pane that shows ⚠ re-sends
+ * SetFocus, which clears it; entry = its board_status entry or null, for the header mark).
+ * Updates header/classes and attaches when appropriate.
  */
 export function syncPane(pane, ctx) {
   const e = getPane(pane.id, pane);
@@ -503,7 +580,7 @@ export function syncPane(pane, ctx) {
   e.model = pane;
   e.ctx = ctx;
 
-  const h = paneHeader(pane);
+  const h = paneHeader(pane, ctx.entry ?? null);
   e.header.replaceWith(h);
   e.header = h;
   e.el.classList.toggle('focused', !!ctx.focused);
@@ -596,6 +673,10 @@ export function fitPane(paneId) {
   const e = entries.get(paneId);
   if (!e || !e.term || !e.visible || !e.el.isConnected) return;
   if (e.host.clientWidth < 20 || e.host.clientHeight < 20) return;
+  if (api.isRemote()) {
+    fitRemote(e); // never FitAddon / pty_resize: the size is this PC's
+    return;
+  }
   try {
     e.fitAddon.fit();
   } catch (_) {
@@ -607,6 +688,61 @@ export function fitPane(paneId) {
 }
 
 const RESIZE_DEBOUNCE_MS = 100;
+
+/** Remote: the xterm takes the host PTY size (it is never resized from here). */
+function applyRemoteSize(e) {
+  const size = e.remoteSize;
+  if (size && (e.term.cols !== size.cols || e.term.rows !== size.rows)) e.term.resize(size.cols, size.rows);
+}
+
+/**
+ * Remote: draw at the host PTY size and shrink the font (down to 9px) until the columns fit the
+ * pane; what still does not fit scrolls (`.remote .term-host`). spec §10.1. The status bar font
+ * setting shifts that fit by (termFont − 14) (remoteFontSize): A+ on a phone scrolls sideways.
+ */
+function fitRemote(e) {
+  if (!e.remoteSize || !e.visible || !e.el.isConnected) return;
+  applyRemoteSize(e);
+  const inner = e.host.firstElementChild; // .term-inner = the host's content box (no padding)
+  const screen = e.el.querySelector('.xterm-screen');
+  // Cell widths round to device pixels, so one step may not land exactly: re-measure a few times.
+  // Shrinking always applies; growing only by ≥0.5px, so the size does not flicker.
+  for (let i = 0; i < 3; i++) {
+    const cur = e.term.options.fontSize;
+    const next = remoteFontSize({
+      fontSize: cur,
+      screenWidth: screen ? screen.getBoundingClientRect().width : 0,
+      hostWidth: inner ? inner.clientWidth : e.host.clientWidth,
+      pref: termFont,
+    });
+    if (next === cur || (next > cur && next - cur < 0.5)) break;
+    e.term.options.fontSize = next;
+  }
+  queueTextAreaSync(e);
+}
+
+/**
+ * Remote: put xterm's hidden input textarea (the IME anchor, in `.xterm-helpers`) back at the
+ * cursor after a font or size change. xterm 6.0.0 moves it only on cursor moves
+ * (`onCursorMove → _syncTextArea`), so after a font shrink it stays at the old x and widens the
+ * scroll area until the cursor moves. No public API redoes it: call the private method, guarded
+ * (vendor pinned at 6.0.0 — tests/js/remote-xterm.test.mjs fails when that changes). Next frame,
+ * once the new cell size is measured; one per pane. Not by clipping `.xterm-helpers`: the IME
+ * composition view lives there too.
+ */
+function queueTextAreaSync(e) {
+  if (e.textAreaSyncQueued) return;
+  e.textAreaSyncQueued = true;
+  requestAnimationFrame(() => {
+    e.textAreaSyncQueued = false;
+    if (entries.get(e.id) !== e) return; // disposed meanwhile
+    try {
+      e.term._core?._syncTextArea?.();
+    } catch (_) {
+      /* a different xterm: the next cursor move puts it back */
+    }
+  });
+}
 
 function sendResize(e) {
   if (entries.get(e.id) !== e) return; // disposed

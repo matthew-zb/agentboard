@@ -100,7 +100,7 @@ impl Default for HookRouter {
 }
 
 impl HookRouter {
-    /// The four events of `agentcfg::HOOK_EVENTS`, each with the debug logger.
+    /// Every event of `agentcfg::HOOK_EVENTS`, each with the debug logger.
     pub fn new() -> Self {
         let r = HookRouter { map: RwLock::new(HashMap::new()) };
         for ev in crate::agentcfg::HOOK_EVENTS {
@@ -119,7 +119,7 @@ impl HookRouter {
 }
 
 /// Debug no-op: `[hook] <event> <pane>` (debug builds only; never the body or tokens).
-fn log_hook(_: &AppState, caller: &Caller, body: &Value) {
+pub(crate) fn log_hook(_: &AppState, caller: &Caller, body: &Value) {
     if cfg!(debug_assertions) {
         eprintln!("[hook] {} {}", body.get("event").and_then(Value::as_str).unwrap_or("?"), caller.pane);
     }
@@ -374,9 +374,11 @@ mod tests {
     fn hook_router_registers_and_replaces() {
         fn noop(_: &AppState, _: &Caller, _: &Value) {}
         let r = HookRouter::new();
-        for ev in crate::agentcfg::HOOK_EVENTS {
+        let seven = ["SessionStart", "UserPromptSubmit", "Stop", "Notification", "StopFailure", "PreToolUse", "PostToolUse"];
+        for ev in seven {
             assert!(r.get(ev).is_some(), "{ev}");
         }
+        assert_eq!(r.map.read().unwrap().len(), seven.len());
         assert!(r.get("Other").is_none());
         r.register("Stop", noop);
         assert_eq!(r.get("Stop").map(|f| f as usize), Some(noop as HookHandler as usize));

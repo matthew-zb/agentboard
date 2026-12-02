@@ -77,6 +77,7 @@
 //!   Hook handlers take only `panes` (released) then `inner`/`wake`; they never write pipes.
 //!   Inbox relay (Task 10, `bridge::relay_*` from Tauri commands): `ws` (released), then the
 //!   inbox, then `inner`/`wake` via `send` — one at a time, never nested.
+//! * 할일 (todo.rs): `AppState::todos` is a leaf apart from `inner -> emit_lock` (as the inbox); `todo_ops` takes `ws`, the inbox, the todos and the bridge one at a time.
 //! * Attention (attention.rs, Task 9): `AppState::trust` (folder-trust timers) is a leaf.
 //! * Board session poll (board.rs, D3b, its own thread every 3 s): `ws` (released), then the
 //!   PtyManager `panes` map per pane (released), then process snapshots / session-file and
@@ -552,10 +553,10 @@ fn role_tab_config_edit(state: &AppState, cmd: &WsCommand) -> Option<(String, St
 
 /// Same pattern as `create_manager_tab`, called with `CONFIG_WRITE` held (by `execute`): dry
 /// run on a copy of the model, then config.json (atomic, other keys kept) + the loaded config,
-/// then (rename, R29) the owner name of the tab's inbox items, then the model; a failed step
-/// puts the earlier ones back. A config or inbox write failure refuses the command (Korean
-/// error, nothing changed). Lock order: CONFIG_WRITE → (`ws`, `loaded`) one at a time →
-/// inbox (leaf), never nested.
+/// then (rename, R29) the owner name of the tab's inbox items and todos, then the model; a
+/// failed step puts the earlier ones back. A config, inbox or todo write failure refuses the
+/// command (Korean error, nothing changed). Lock order: CONFIG_WRITE → (`ws`, `loaded`) one at
+/// a time → inbox → todos (leaves), never nested.
 fn execute_with_config(state: &AppState, cmd: WsCommand, name: &str, dir: &str, edit: &config::TabEntryEdit) -> Result<Snapshot, String> {
     {
         let ws = state.ws.lock().unwrap();
@@ -588,7 +589,14 @@ fn execute_with_config(state: &AppState, cmd: WsCommand, name: &str, dir: &str, 
     // R29: the tab's inbox items follow the new name (all or nothing)
     let undo = match edit {
         config::TabEntryEdit::Rename(new) => match state.inbox.rename_owner(name, new) {
-            Ok(u) => u,
+            Ok(u) => {
+                // its todos follow too (all or nothing with the items)
+                if let Err(e) = state.todos.rename_owner(name, new) {
+                    state.inbox.rename_owner_undo(&u);
+                    return rollback_config(Err(format!("할일의 담당을 바꿀 수 없어 탭 '{name}'의 이름을 바꾸지 않았습니다 — {e}")));
+                }
+                u
+            }
             Err(e) => return rollback_config(Err(format!("인박스 항목의 담당을 바꿀 수 없어 탭 '{name}'의 이름을 바꾸지 않았습니다 — {e}"))),
         },
         config::TabEntryEdit::Remove => Vec::new(),
@@ -596,6 +604,9 @@ fn execute_with_config(state: &AppState, cmd: WsCommand, name: &str, dir: &str, 
     let res = execute_model(state, cmd);
     if res.is_err() {
         state.inbox.rename_owner_undo(&undo);
+        if let config::TabEntryEdit::Rename(new) = edit {
+            let _ = state.todos.rename_owner(new, name);
+        }
         return rollback_config(res);
     }
     state.ui.env_changed(); // folder-trust ids follow the tab
@@ -993,6 +1004,7 @@ mod tests {
             attention: false,
             prompt_warning: false,
             attention_reason: None,
+            attention_kind: None,
             kind: PaneKind::Terminal,
             role: None,
             team: None,
@@ -1644,6 +1656,9 @@ mod tests {
         assert_eq!(state.tokens.resolve(&t1).as_deref(), Some(id.as_str()));
         let settings = std::fs::read_to_string(state.run_dir.join(format!("{id}.settings.json"))).unwrap();
         assert!(settings.contains("--hook SessionStart"));
+        let parsed: serde_json::Value = serde_json::from_str(&settings).unwrap();
+        assert_eq!(parsed["hooks"].as_object().unwrap().len(), crate::agentcfg::HOOK_EVENTS.len());
+        assert_eq!(parsed["hooks"]["PreToolUse"][0]["matcher"], "AskUserQuestion");
         let mcp = std::fs::read_to_string(state.run_dir.join(format!("{id}.mcp.json"))).unwrap();
         assert!(mcp.contains(&format!("{PLACEHOLDER_CTRL_URL}/mcp")), "placeholder until ctrl_url is set");
 

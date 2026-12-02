@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { leafIds, containsLeaf, normalizeSizes, dragSizes, pxToPct, MIN_SIZE } from '../../src/layout.js';
-import { tabHasAttention } from '../../src/tabs.js';
 import { statusSymbol, warnTitle, isDead, attachAction, keepRestartMark, staleIds, sizeChanged } from '../../src/pane.js';
 import {
   focusedPaneId,
@@ -53,8 +52,9 @@ test('pxToPct converts against the shared space', () => {
 });
 
 test('statusSymbol maps every state', () => {
-  assert.equal(statusSymbol({ status: { state: 'running' } }).label, '●');
-  assert.equal(statusSymbol({ status: { state: 'exited', code: 3 } }).label, '○ 3');
+  // 1e8d: a running shell has no mark (● = 동작 중 for agent panes), exited is ✕ code (○ = 대기)
+  assert.equal(statusSymbol({ status: { state: 'running' } }).label, '');
+  assert.equal(statusSymbol({ status: { state: 'exited', code: 3 } }).label, '✕ 3');
   assert.equal(statusSymbol({ status: { state: 'starting' } }).label, '◌');
   const f = statusSymbol({ status: { state: 'failed', message: '작업 폴더가 없습니다' } });
   assert.equal(f.symbol, '✕');
@@ -215,14 +215,6 @@ test('statusParts: path, sync flag, error count', () => {
   assert.deepEqual(statusParts({ workspace: ws }), { path: 'control › dispatcher › dispatcher', sync: false, errors: 0 });
 });
 
-test('tabHasAttention: any pane with attention or prompt warning', () => {
-  const ws = fixture();
-  assert.equal(tabHasAttention(ws.tabs.t3, ws.panes), true);
-  assert.equal(tabHasAttention(ws.tabs.t2, ws.panes), false);
-  ws.panes.p4.promptWarning = true;
-  assert.equal(tabHasAttention(ws.tabs.t2, ws.panes), true);
-});
-
 test('sidebarTree: groups > tabs > panes with marks and symbols', () => {
   const tree = sidebarTree(fixture());
   assert.deepEqual(
@@ -240,9 +232,14 @@ test('sidebarTree: groups > tabs > panes with marks and symbols', () => {
       ['web', false],
     ],
   );
+  // shells (no role, no board entry): the header's mark — nothing while running, ✕ code when exited
   assert.deepEqual(
-    work.tabs[0].panes.map((p) => `${p.symbol} ${p.name}`),
-    ['● lead', '● coder', '○ tests'],
+    work.tabs[0].panes.map((p) => [p.symbol, p.name]),
+    [
+      ['', 'lead'],
+      ['', 'coder'],
+      ['✕', 'tests'],
+    ],
   );
 });
 

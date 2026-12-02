@@ -165,3 +165,38 @@ test('every checklist shortcut has a handler: a core command or one app.js regis
   }
   assert.match(app, /for \(const id of CORE_IDS\)/, 'core commands are registered in a loop');
 });
+
+// ---- status bar buttons (plan/261202_상태바버튼 Task 2): ui.* keys
+const UI_KEYS = [
+  ['Equal', 'C', 'ui.fontBigger'], ['Minus', 'C', 'ui.fontSmaller'], ['Digit0', 'C', 'ui.fontReset'],
+  ['KeyT', 'CA', 'ui.theme'], ['KeyF', 'CA', 'ui.focusMode'], ['F11', '', 'ui.fullscreen'],
+];
+
+test('ui.* chords parse: Ctrl+= / Ctrl+- / Ctrl+0 / F11', () => {
+  assert.deepEqual(parseChord('Ctrl+='), { ctrl: true, alt: false, shift: false, code: 'Equal' });
+  assert.deepEqual(parseChord('Ctrl+-'), { ctrl: true, alt: false, shift: false, code: 'Minus' });
+  assert.deepEqual(parseChord('Ctrl+0'), { ctrl: true, alt: false, shift: false, code: 'Digit0' });
+  assert.deepEqual(parseChord('F11'), { ctrl: false, alt: false, shift: false, code: 'F11' });
+});
+
+test('default ui.* keys resolve to their commands, also while composing Korean', () => {
+  const defaults = JSON.parse(readFileSync(new URL('../../src-tauri/defaults/keybindings.json', import.meta.url), 'utf8'));
+  const km = buildKeymap(defaults);
+  for (const [code, mods, id] of UI_KEYS) assert.equal(matchEvent(km, checklistEvent(code, mods)), id, `${mods}+${code}`);
+  // Ctrl+Alt+- stays the group split; Ctrl+- is the font
+  assert.equal(matchEvent(km, checklistEvent('Minus', 'CA')), 'group.splitDown');
+  // no chord is bound twice in the defaults
+  const chords = Object.values(defaults).filter((v) => v != null).map((v) => chordKey(parseChord(v)));
+  assert.equal(new Set(chords).size, chords.length);
+});
+
+// ---- Task 9 (keyboard audit A6): Ctrl+Alt+i / o / e
+test('default app.inbox / app.todo / app.memo keys resolve, and app.js handles them', () => {
+  const defaults = JSON.parse(readFileSync(new URL('../../src-tauri/defaults/keybindings.json', import.meta.url), 'utf8'));
+  const km = buildKeymap(defaults);
+  for (const [code, id] of [['KeyI', 'app.inbox'], ['KeyO', 'app.todo'], ['KeyE', 'app.memo']]) {
+    assert.equal(matchEvent(km, checklistEvent(code, 'CA')), id, code);
+  }
+  const app = readFileSync(new URL('../../src/app.js', import.meta.url), 'utf8');
+  for (const id of ['app.inbox', 'app.todo', 'app.memo']) assert.ok(app.includes(`registerCommand('${id}'`), id);
+});

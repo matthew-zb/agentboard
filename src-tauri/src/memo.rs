@@ -9,6 +9,8 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Mutex;
 
+/// `PaneKind::Applet { kind }` of the memo pane (`doc_watch` accepts it like a document pane).
+pub const MEMO_APPLET: &str = "memo";
 /// The memo file, relative to workspaceRoot (the frontend passes it to `doc_watch`).
 pub const MEMO_FILE: &str = "MEMO.md";
 /// The one backup, relative to workspaceRoot.
@@ -79,7 +81,7 @@ fn read_text(root: &Path) -> Result<String, String> {
 
 /// `<path>.tmp` (fsynced), then renamed over `path` (retried while Windows reports it busy, as
 /// for inbox items): readers — the dispatcher, the doc watcher — never see a partial file.
-fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let fail = |e: &dyn std::fmt::Display| format!("{name}을(를) 쓸 수 없습니다 — {e}");
     if let Some(dir) = path.parent() {

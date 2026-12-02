@@ -17,8 +17,14 @@ import {
   shortTime,
   ownerLabel,
   markUnknownOwners,
+  splitTodoInput,
+  closeConfirmText,
+  deleteConfirmText,
+  inboxKeysHint,
+  TODO_SOURCE,
 } from '../../src/inbox-logic.js';
-import { buildList, buildDetail, flatFiles } from '../../src/inbox.js';
+import { buildList, buildHead, buildDetail, flatFiles } from '../../src/inbox.js';
+import { readFileSync } from 'node:fs';
 
 const item = (id, state, read, extra = {}) => ({
   id,
@@ -48,10 +54,10 @@ test('stateLabel: Korean labels for every state', () => {
   assert.equal(stateLabel('weird'), 'weird');
 });
 
-test('sortItems: close_proposed → new unread → in_progress → others, newest first inside a group', () => {
+test('sortItems: newest first by created time only — reading, state and notes never move an item (3f1f)', () => {
   const items = [
     item('09:00', 'in_progress', true),
-    item('10:00', 'new', true), // read new → "others"
+    item('10:00', 'new', true),
     item('11:00', 'close_proposed', true),
     item('12:00', 'new', false),
     item('08:00', 'new', false),
@@ -60,9 +66,17 @@ test('sortItems: close_proposed → new unread → in_progress → others, newes
     item('14:00', 'in_progress', false),
   ];
   const ids = sortItems(items).map((i) => i.id);
-  assert.deepEqual(ids, ['11:00', '07:00', '12:00', '08:00', '14:00', '09:00', '13:00', '10:00']);
+  assert.deepEqual(ids, ['14:00', '13:00', '12:00', '11:00', '10:00', '09:00', '08:00', '07:00']);
   // input untouched
   assert.equal(items[0].id, '09:00');
+  // read / unread, a close proposal or a note on an old item: the same order
+  const changed = items.map((it) =>
+    it.id === '12:00' ? { ...it, read: true } : it.id === '08:00' ? { ...it, state: 'close_proposed', read: false } : it.id === '09:00' ? { ...it, read: false, timeline: [{ at: '2026-10-25T15:00:00+09:00', who: 'billing', kind: { type: 'note' }, text: 'n' }] } : it,
+  );
+  assert.deepEqual(sortItems(changed).map((i) => i.id), ids);
+  // same created time: the id (newer first) decides
+  const same = [item('10:00', 'new', true, { id: 'a' }), item('10:00', 'new', true, { id: 'b' })];
+  assert.deepEqual(sortItems(same).map((i) => i.id), ['b', 'a']);
 });
 
 test('visibleItems hides done items only while hideDone is on', () => {
@@ -80,11 +94,13 @@ test('keyAction maps plain keys by code; modifiers, composing and repeats of one
   assert.equal(keyAction(key('Enter')), 'open');
   assert.equal(keyAction(key('NumpadEnter')), 'open');
   assert.equal(keyAction(key('Escape')), 'back');
-  assert.equal(keyAction(key('KeyI')), 'instruct');
+  assert.equal(keyAction(key('KeyI')), 'todo');
   assert.equal(keyAction(key('KeyS')), 'save');
   assert.equal(keyAction(key('KeyU')), 'issue');
   assert.equal(keyAction(key('KeyC')), 'close');
   assert.equal(keyAction(key('KeyH')), 'toggleDone');
+  assert.equal(keyAction(key('KeyD')), 'delete');
+  assert.equal(keyAction(key('KeyD', { repeat: true })), null, 'a held d opens one confirm');
   assert.equal(keyAction(key('KeyX')), null);
   // app chords (Alt/Ctrl+Alt…) are never applet keys
   assert.equal(keyAction(key('KeyJ', { altKey: true })), null);
@@ -99,23 +115,33 @@ test('keyAction maps plain keys by code; modifiers, composing and repeats of one
   assert.equal(keyAction(key('Enter', { repeat: true })), null);
   // the Korean layout still gives KeyJ for ㅓ
   assert.equal(keyAction({ ...key('KeyJ'), key: 'ㅓ' }), 'down');
+  // Space: 읽음 on / off (3f1f) — a held Space toggles once
+  assert.equal(keyAction(key('Space')), 'read');
+  assert.equal(keyAction(key('Space', { repeat: true })), null);
+  assert.equal(keyAction(key('Space', { shiftKey: true })), null);
 });
 
-test('canDo: c only for close_proposed; nothing but viewing on done items', () => {
+test('canDo: c (종료) on any open item (직접 종료, 12-02); nothing but viewing on done items', () => {
   const np = item('10:00', 'new', false);
   const ip = item('10:00', 'in_progress', true);
   const cp = item('10:00', 'close_proposed', true);
   const dn = item('10:00', 'done', true);
-  for (const it of [np, ip, dn]) assert.equal(canDo('close', it), false, it.state);
-  assert.equal(canDo('close', cp), true);
-  for (const a of ['instruct', 'save', 'issue']) {
+  for (const it of [np, ip, cp]) assert.equal(canDo('close', it), true, it.state);
+  assert.equal(canDo('close', dn), false);
+  for (const a of ['todo', 'save', 'issue']) {
     assert.equal(canDo(a, np), true, a);
     assert.equal(canDo(a, cp), true, a);
     assert.equal(canDo(a, dn), false, a);
   }
   assert.equal(canDo('issue', { ...np, issue: '20261025-x' }), false, 'already has an issue');
-  assert.equal(canDo('instruct', null), false);
+  assert.equal(canDo('todo', null), false);
   assert.equal(canDo('close', undefined), false);
+  // 삭제 (d): any item, done ones too (2026-11-30)
+  for (const it of [np, ip, cp, dn, { ...np, ownerMissing: true }]) assert.equal(canDo('delete', it), true, it.state);
+  // 읽음 (Space): any item (3f1f)
+  for (const it of [np, ip, cp, dn, { ...np, ownerMissing: true }]) assert.equal(canDo('read', it), true, it.state);
+  assert.equal(canDo('read', null), false);
+  assert.equal(canDo('delete', null), false);
 });
 
 test('moveSelection / keepSelection', () => {
@@ -247,7 +273,7 @@ test('render is text only: item data never becomes markup', () => {
     timeline: [{ at: '2026-10-25T10:00:00+09:00', who: evil, kind: { type: 'close_proposed', opinion: evil }, text: evil }],
   });
   const doc = fakeDoc();
-  const list = buildList(doc, [it], { selected: it.id, hideDone: true, total: 1 });
+  const list = buildList(doc, [it], { selected: it.id, hideDone: true });
   const detail = buildDetail(doc, it, { focused: true });
   const tags = new Set(doc.created.map((e) => e.tagName));
   assert.ok(!tags.has('IMG') && !tags.has('SCRIPT'), [...tags].join(','));
@@ -260,15 +286,44 @@ test('render is text only: item data never becomes markup', () => {
   assert.ok(row.classList.contains('unread') && row.classList.contains('close-proposed') && row.classList.contains('sel'));
 });
 
-test('detail buttons follow canDo (c only when close_proposed) and show their keys', () => {
+test('close proposals stay easy to find without moving up: badge, bar, bold and a count in the head (3f1f)', () => {
+  const cp = item('08:00', 'close_proposed', false);
+  const rows = [item('12:00', 'new', true), item('10:00', 'in_progress', true), cp];
+  // this fake keeps className and classList apart: a class set either way counts
+  const has = (e, c) => !!e && ((e.classList && e.classList.contains(c)) || String(e.className || '').split(' ').includes(c));
+  // the head spans the inbox (12-02 todo-actions): buildHead, not inside the list column
+  const part = (h, c) => all(h).find((e) => has(e, c));
+  const opts = { released: [item('09:00', 'close_proposed', true)] };
+  assert.equal(part(buildHead(fakeDoc(), rows, opts), 'inbox-proposed').textContent, '종료 제안 2건', 'the released group counts too');
+  const l = buildList(fakeDoc(), rows, opts);
+  const row = all(l).find((e) => e.dataset && e.dataset.id === cp.id);
+  assert.ok(row.classList.contains('close-proposed') && row.classList.contains('unread'));
+  const badge = all(row).find((e) => has(e, 'inbox-badge'));
+  assert.ok(has(badge, 'st-close_proposed'));
+  assert.equal(badge.textContent, '종료 제안됨');
+  assert.equal(part(buildHead(fakeDoc(), rows.slice(0, 2), {}), 'inbox-proposed'), undefined, 'none: no note');
+});
+
+test('detail buttons follow canDo (c on any open item, not done) and show their keys', () => {
   const doc = fakeDoc();
   const d = buildDetail(doc, item('10:00', 'in_progress', true), { focused: false });
   const btns = all(d).filter((e) => e.tagName === 'BUTTON');
   const byAction = Object.fromEntries(btns.map((b) => [b.dataset.action, b]));
-  assert.deepEqual(Object.keys(byAction).sort(), ['close', 'instruct', 'issue', 'save']);
-  assert.equal(byAction.close.disabled, true);
-  assert.equal(byAction.instruct.disabled, false);
-  assert.ok(byAction.instruct.textContent.includes('(i)'));
+  assert.deepEqual(Object.keys(byAction).sort(), ['close', 'delete', 'issue', 'read', 'save', 'todo']);
+  assert.equal(byAction.delete.disabled, false);
+  assert.equal(byAction.delete.textContent, '삭제 (d)');
+  assert.equal(byAction.close.disabled, false);
+  assert.equal(byAction.close.textContent, '종료 (c)');
+  const done = all(buildDetail(fakeDoc(), item('10:00', 'done', true), {})).find((e) => e.dataset && e.dataset.action === 'close');
+  assert.equal(done.disabled, true);
+  assert.equal(byAction.todo.disabled, false);
+  assert.equal(byAction.todo.textContent, '할일로 (i)');
+  // 읽음 (Space) first; on a read item it turns the bold back on
+  assert.equal(btns[0].dataset.action, 'read');
+  assert.equal(byAction.read.textContent, '안 읽음으로 (Space)');
+  assert.equal(byAction.read.disabled, false);
+  const unread = all(buildDetail(fakeDoc(), item('10:00', 'new', false), {})).find((e) => e.dataset && e.dataset.action === 'read');
+  assert.equal(unread.textContent, '읽음 (Space)');
   const empty = buildDetail(fakeDoc(), null, {});
   assert.ok(empty.textContent.includes('항목을 선택'));
 });
@@ -340,9 +395,125 @@ test('unknown owners (R29): marked from inbox_list, labelled, and not instructab
   assert.equal(ownerLabel(out[0]), 'billing');
   assert.equal(ownerLabel(out[1]), '담당 없음(gone)');
   assert.equal(routeText(out[1]), 'handover → dispatcher → 담당 없음(gone)');
-  assert.equal(canDo('instruct', out[1]), false);
+  assert.equal(canDo('todo', out[1]), false);
   assert.equal(canDo('issue', out[1]), false);
   assert.equal(canDo('save', out[1]), true, 'files can still be saved into a linked issue');
-  const list = buildList(fakeDoc(), out, { selected: null, hideDone: true, total: 2 });
+  const list = buildList(fakeDoc(), out, { selected: null, hideDone: true });
   assert.ok(list.textContent.includes('담당 없음(gone)'));
+});
+
+test('할일로 input: first line = title (empty → item title), the rest = instruction', () => {
+  assert.deepEqual(splitTodoInput('재실행\n오늘 안에\n결과 보고\n', '정산 배치'), { title: '재실행', text: '오늘 안에\n결과 보고' });
+  assert.deepEqual(splitTodoInput('\r\n오늘 안에', '정산 배치'), { title: '정산 배치', text: '오늘 안에' });
+  assert.deepEqual(splitTodoInput('  한 줄만  ', '정산 배치'), { title: '한 줄만', text: '' });
+  assert.deepEqual(splitTodoInput('', '정산 배치'), { title: '정산 배치', text: '' });
+});
+
+test('todo timeline labels and the dispatcher route of todo items', () => {
+  assert.equal(timelineLabel({ type: 'todo_requested' }), '할일 추가 요청');
+  assert.equal(timelineLabel({ type: 'todo' }), '할일');
+  assert.equal(timelineLabel({ type: 'instruction' }), '지시', 'old items still read');
+  assert.equal(routeText({ source: TODO_SOURCE, ownerName: 'billing' }), 'dispatcher → billing');
+});
+
+test('종료 확인 (c) dialog: 「끝나지 않은 할일 N건도 완료됩니다.」 as the second line when N > 0', () => {
+  assert.equal(
+    closeConfirmText('정산 배치', 2),
+    "'정산 배치' 항목을 완료로 바꿀까요?\n끝나지 않은 할일 2건도 완료됩니다.\n담당 Manager에게 알립니다.",
+  );
+  const plain = "'정산 배치' 항목을 완료로 바꿀까요?\n담당 Manager에게 알립니다.";
+  assert.equal(closeConfirmText('정산 배치', 0), plain, 'no unfinished todo: the dialog as before');
+  assert.equal(closeConfirmText('정산 배치', null), plain, 'todo list unread: the dialog as before');
+});
+
+test('종료 (c) dialog before a close proposal: 「종료 제안 전입니다 — 그래도 종료합니다.」 as the second line (12-02)', () => {
+  const note = '종료 제안 전입니다 — 그래도 종료합니다.';
+  for (const s of ['new', 'in_progress']) {
+    assert.equal(
+      closeConfirmText('t', 0, s),
+      `'t' 항목을 완료로 바꿀까요?\n${note}\n담당 Manager에게 알립니다.`,
+      s,
+    );
+  }
+  assert.equal(
+    closeConfirmText('t', 2, 'new'),
+    `'t' 항목을 완료로 바꿀까요?\n${note}\n끝나지 않은 할일 2건도 완료됩니다.\n담당 Manager에게 알립니다.`,
+    'the todo and Manager lines as they were',
+  );
+  assert.ok(!closeConfirmText('t', 0, 'close_proposed').includes(note));
+  assert.equal(closeConfirmText('t', 0, 'close_proposed'), "'t' 항목을 완료로 바꿀까요?\n담당 Manager에게 알립니다.");
+});
+
+test('삭제 (d) dialog: the record goes for good — 「되돌릴 수 없습니다」, no 보관 (12-02)', () => {
+  const open = deleteConfirmText('t', true);
+  assert.ok(open.startsWith("'t' 항목을 삭제할까요?\n"), open);
+  assert.ok(open.includes('되돌릴 수 없습니다'), open);
+  assert.ok(open.includes('연결된 할일도 함께 빠지고 담당 Manager에게 알립니다'), open);
+  assert.ok(!open.includes('보관') && !open.includes('archive') && !open.includes('복구'), open);
+  const done = deleteConfirmText('t', false);
+  assert.ok(done.includes('되돌릴 수 없습니다'), done);
+  assert.ok(!done.includes('Manager'), 'a done item: nobody is told');
+});
+
+// ---- 머리줄 단축키 표시 (2026-12-02 todo-actions §9, 「memo 처럼」): one hint per view
+test('inboxKeysHint: the head line key hint per view — list, detail (+ Tab 파일 with issue files), file list', () => {
+  const list = 'j/k 이동 · Enter 열기 · Space 읽음 · c 종료 · d 삭제 · i 할일로 · s 자료 · u 이슈';
+  const detail = 'j/k 스크롤 · Esc 목록 · Space 읽음 · c 종료 · d 삭제 · i 할일로 · s 자료 · u 이슈';
+  const files = 'j/k 이동 · Enter 문서 탭(.md) · Esc/Tab 나가기';
+  assert.equal(inboxKeysHint({ view: 'list' }), list);
+  assert.equal(inboxKeysHint({ view: 'list', hasFiles: true }), list, 'files only matter in the detail');
+  assert.equal(inboxKeysHint({ view: 'detail' }), detail);
+  assert.equal(inboxKeysHint({ view: 'detail', hasFiles: false }), detail);
+  assert.equal(inboxKeysHint({ view: 'detail', hasFiles: true }), `${detail} · Tab 파일`);
+  assert.equal(inboxKeysHint({ view: 'detail', fileMode: true, hasFiles: true }), files);
+  assert.equal(inboxKeysHint(), list, 'no argument: the list');
+});
+
+test('buildHead: the key hint sits in the head as span.inbox-keys (text and title), before the h hint which stays', () => {
+  const has = (e, c) => !!e && ((e.classList && e.classList.contains(c)) || String(e.className || '').split(' ').includes(c));
+  const rows = [item('12:00', 'new', true)];
+  const h = buildHead(fakeDoc(), rows, { hideDone: true, doneHidden: 3, keysHint: 'j/k 이동 · Enter 열기' });
+  assert.ok(has(h, 'inbox-head'), 'the head element itself');
+  const kids = h.children;
+  assert.equal(kids[0].textContent, '인박스 1건', 'the count first');
+  const keys = kids.findIndex((e) => has(e, 'inbox-keys'));
+  const hint = kids.findIndex((e) => has(e, 'inbox-hint'));
+  assert.ok(keys >= 0, 'span.inbox-keys in the head');
+  assert.equal(kids[keys].tagName, 'SPAN');
+  assert.equal(kids[keys].textContent, 'j/k 이동 · Enter 열기');
+  assert.equal(kids[keys].title, 'j/k 이동 · Enter 열기', 'the full text on hover when it is cut');
+  assert.equal(kids[hint].textContent, 'h: 완료 보기 (완료 3건)', 'the h hint and the done count stay on their own');
+  assert.ok(keys < hint, 'the keys first, the h hint last (it keeps its place when the keys shrink)');
+  const none = buildHead(fakeDoc(), rows, {});
+  assert.equal(all(none).find((e) => has(e, 'inbox-keys')), undefined, 'no keysHint: no span');
+});
+
+// the head spans the whole inbox pane (12-02, 「memo 처럼」 — the 1920 list column showed 19 of
+// 64 chars, and under 520px the detail view hid it with the list column)
+test('buildList is the list column only: the head is not in it (buildHead draws it for the whole pane)', () => {
+  const has = (e, c) => !!e && ((e.classList && e.classList.contains(c)) || String(e.className || '').split(' ').includes(c));
+  const l = buildList(fakeDoc(), [item('12:00', 'new', true)], { hideDone: true, doneHidden: 3, keysHint: 'x' });
+  assert.ok(has(l, 'inbox-list'));
+  for (const c of ['inbox-head', 'inbox-count', 'inbox-keys', 'inbox-hint']) assert.equal(all(l).find((e) => has(e, c)), undefined, `no ${c} in the list column`);
+  assert.equal(all(l).filter((e) => has(e, 'inbox-row')).length, 1, 'the rows stay');
+});
+
+test('style.css: the inbox stacks head over body (list | detail); under 520px the key hint takes a second full line', () => {
+  const css = readFileSync(new URL('../../src/style.css', import.meta.url), 'utf8');
+  const rule = (sel, from = 0) => {
+    const at = css.indexOf(`\n${sel} {`, from);
+    return at < 0 ? '' : css.slice(css.indexOf('{', at) + 1, css.indexOf('}', at));
+  };
+  assert.match(rule('.inbox'), /flex-direction:\s*column/, 'head over body');
+  assert.match(rule('.inbox'), /container-type:\s*inline-size/, 'still the size container of the 520px rules');
+  assert.match(rule('.inbox-body'), /display:\s*flex/, 'list | detail side by side');
+  assert.match(rule('.inbox-head'), /flex-wrap:\s*wrap/);
+  const keys = rule('.inbox-keys');
+  for (const re of [/margin-left:\s*auto/, /font-family:\s*Consolas/, /overflow:\s*hidden/, /text-overflow:\s*ellipsis/, /min-width:\s*0/, /white-space:\s*nowrap/]) assert.match(keys, re, `memo-hint look: ${re}`);
+  const at = css.indexOf('@container (max-width: 520px)');
+  assert.ok(at > 0);
+  const block = css.slice(at, css.indexOf('\n}', at));
+  assert.match(block, /\.inbox-keys\s*\{[^}]*flex-basis:\s*100%/, 'narrow: its own line, full width');
+  assert.match(block, /\.inbox-keys\s*\{[^}]*order:\s*1/, 'after the h hint, so the count and h keep the first line');
+  assert.match(block, /\.inbox\.view-detail \.inbox-list\s*\{\s*display:\s*none/, 'one column at a time as before');
 });

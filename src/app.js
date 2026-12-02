@@ -12,7 +12,11 @@ import {
   restartPane,
   syncTargets,
   pasteText,
+  setTermFontSize,
+  refreshHeader,
 } from './pane.js';
+import { boardEntry } from './status-logic.js';
+import { closeProposedByTab } from './dashboard-logic.js';
 import {
   renderGroups,
   renderGroupChrome,
@@ -53,17 +57,36 @@ import {
   promptText,
   choose,
   pickDoc,
+  pickFiles,
+  remoteInfo,
 } from './overlays.js';
-import { mountInbox, configureInbox, setInboxFocus } from './inbox.js';
+import { mountInbox, configureInbox, setInboxFocus, revealInboxItem } from './inbox.js';
+import { mountTodo, configureTodo } from './todo.js';
+import { inboxJumpCommand } from './todo-logic.js';
 import { mountDoc, configureDocView, renderMarkdown, loadImages } from './docview.js';
 import { mountMemo, configureMemo } from './memo.js';
 import { mountDashboard, configureDashboard, updateDashboard, setDashboardFocus } from './dashboard.js';
 import { configureCopyMode, toggleCopyMode, copyActive, pruneCopySessions } from './copy-ui.js';
-import { pickCommands, paletteItems, missingDirsFlow, closeFlow, envStatusFlag, reloadFlow, closeTabInfo, closeTabFlow } from './overlay-logic.js';
-import { hiddenAttentionTabs, statusEntryText } from './attention-logic.js';
+import { pickCommands, paletteItems, missingDirsFlow, closeFlow, envStatusFlag, reloadFlow, closeTabInfo, closeTabFlow, appletTarget, focusCommands } from './overlay-logic.js';
+import { hiddenAttentionTabs, statusEntryText, attentionGroups } from './attention-logic.js';
 import { focusFlag, makeFocusSync } from './focus-logic.js';
+import { connectionFlag, reconnectEvents, remoteFlags, remoteInfoLines, qrPayload, INPUT_SHOW_MS } from './remote-logic.js';
+import { THEME_KEY, FONT_KEY, readPrefs, writePref, nextTheme, stepFont, focusMenuOptions, statusButtons } from './ui-prefs-logic.js';
+import { applyTheme } from './theme.js';
 
 const $ = (id) => document.getElementById(id);
+
+// Remote browser (remote spec §10): `remote` class for its styles; a phone login QR that landed
+// on an existing session leaves no token in the address bar (spec §5.2).
+if (api.isRemote()) {
+  document.documentElement.classList.add('remote');
+  if (globalThis.location.hash.startsWith('#t=')) history.replaceState(null, '', location.pathname + location.search);
+}
+let remoteConn = 'connecting'; // remote only: transport state for the status bar flag
+// This PC only (spec §9.2): RemoteStatus for the palette and the status bar; null = unknown
+// (never asked in a remote browser, or a backend without remote_*) → no entries, no flag.
+let remoteStatus = null;
+let remoteInputTimer = null; // the one timer that clears 「원격 입력 중」
 
 let current = null; // last rendered Snapshot
 let builtSig = null; // layoutSignature of the split DOM currently mounted
@@ -189,10 +212,10 @@ async function pick(kind) {
 
 async function openPalette() {
   if (!current || overlayOpen()) return;
-  // login autostart state for its entry (unknown → no entry)
-  const autostart = await api.autostartGet().catch(() => null);
+  // login autostart state for its entry (unknown → no entry; remote: never — this PC only)
+  const autostart = api.isRemote() ? null : await api.autostartGet().catch(() => null);
   if (!current || overlayOpen()) return;
-  const items = paletteItems(current.workspace, { bindings, has: hasCommand, autostart, focus: focusSync.state });
+  const items = paletteItems(current.workspace, { bindings, has: hasCommand, autostart, focus: focusSync.state, remote: remoteStatus });
   return palette(items.map((it) => ({ label: it.label, hint: it.hint, run: () => runPaletteAction(it.action) })));
 }
 
@@ -202,6 +225,62 @@ function setAutostart(on) {
     (now) => toast(now ? '로그인 시 자동 실행을 켰습니다' : '로그인 시 자동 실행을 껐습니다', 'info'),
     showError,
   );
+}
+
+// ---------------------------------------------------------------- 원격 접속 (this PC, spec §9)
+
+function setRemote(s) {
+  remoteStatus = s;
+  renderRemoteFlag();
+}
+
+/** Redraw the status bar for the remote flag. While 「원격 입력 중」 shows, one timer redraws it
+ * when it expires; a newer input (remote-status) replaces that timer. */
+function renderRemoteFlag() {
+  clearTimeout(remoteInputTimer);
+  remoteInputTimer = null;
+  if (current) renderStatus(current);
+  const f = remoteFlags(remoteStatus, Date.now());
+  if (f && f.input) {
+    const left = Date.parse(remoteStatus.inputAt) + INPUT_SHOW_MS - Date.now();
+    remoteInputTimer = setTimeout(renderRemoteFlag, Math.max(0, left) + 50);
+  }
+}
+
+async function showRemoteInfo() {
+  const st = await api.remoteGet();
+  setRemote(st);
+  return remoteInfo(remoteInfoLines(st), {
+    reveal: () => api.remoteToken(),
+    copy: (t) => api.writeClipboardText(t),
+    // phone-login QR (spec §5.2): only with a Tailscale address; the encoder loads on first use
+    qr: async (token) => {
+      const text = qrPayload(st, token);
+      if (!text) return null;
+      const { qrSvg } = await import('./qr.js');
+      return qrSvg(text);
+    },
+  });
+}
+
+/** Palette 「원격 접속 켜기/끄기 · 정보 · 토큰 새로 만들기」. */
+async function remoteAction(op) {
+  try {
+    if (op === 'on' || op === 'off') {
+      const st = await api.remoteSet(op === 'on');
+      setRemote(st);
+      if (st.error) toast(st.error);
+      else toast(st.on ? `원격 접속을 켰습니다 — ${st.localUrl}` : '원격 접속을 껐습니다', 'info');
+    } else if (op === 'info') {
+      await showRemoteInfo();
+    } else if (op === 'reset') {
+      if (!(await confirm('원격 접속 토큰을 새로 만들까요?\n접속 중인 기기는 모두 끊기고 토큰을 다시 넣어야 합니다.', { enterYes: false }))) return;
+      await api.remoteTokenReset();
+      toast('새 토큰을 만들었습니다 — 「원격 접속 정보」에서 확인', 'info');
+    }
+  } catch (err) {
+    showError(err);
+  }
 }
 
 function runPaletteAction(a) {
@@ -228,6 +307,8 @@ function runPaletteAction(a) {
       return api.focusSet(a.mode).catch(showError);
     case 'closeTab':
       return closeCurrentTab(a.tab);
+    case 'remote':
+      return remoteAction(a.op);
     default:
       return undefined;
   }
@@ -256,6 +337,7 @@ function closeCurrentTab(tabId) {
 function applyKeybindings(b) {
   bindings = b || {};
   router.setKeymap(buildKeymap(bindings));
+  if (current) renderStatus(current); // the status buttons' titles show the keys
 }
 
 function loadKeybindings() {
@@ -319,7 +401,7 @@ function onBell(paneId) {
   const ws = current && current.workspace;
   if (bellInFlight.has(paneId) || !shouldFlagBell(ws, paneId, document.hasFocus())) return;
   bellInFlight.add(paneId);
-  quiet(sendCmd({ type: 'setAttention', pane: paneId, on: true }).finally(() => bellInFlight.delete(paneId)));
+  quiet(sendCmd({ type: 'setAttention', pane: paneId, on: true, kind: 'bell' }).finally(() => bellInFlight.delete(paneId)));
 }
 
 registerCommand('pane.nextAttention', () =>
@@ -342,6 +424,22 @@ registerCommand('tab.new', () => {
 registerCommand('app.palette', () => openPalette());
 // 「작업 상태」 tab (dashboard): opened or focused by the backend (OpenDashboard), a user action
 registerCommand('app.dashboard', () => enqueue(() => execute([{ type: 'openDashboard' }])));
+// Ctrl+Alt+i / o / e: straight to the inbox / todo / memo applet from any tab (keyboard audit A6)
+const APPLET_NAMES = { inbox: '인박스', todo: '할일', memo: '메모' };
+function goApplet(kind) {
+  return enqueue(() => {
+    const ws = current && current.workspace;
+    const t = ws && appletTarget(ws, kind);
+    if (!t) {
+      toast(`${APPLET_NAMES[kind]} 창이 없습니다`, 'info');
+      return undefined;
+    }
+    return execute(focusCommands(ws, t.group, t.tab, t.pane)); // un-maximizes what would hide it
+  });
+}
+registerCommand('app.inbox', () => goApplet('inbox'));
+registerCommand('app.todo', () => goApplet('todo'));
+registerCommand('app.memo', () => goApplet('memo'));
 registerCommand('pane.breakToTab', () =>
   enqueue(() => {
     const pane = current && focusedPaneId(current.workspace);
@@ -373,6 +471,134 @@ registerCommand('pane.paste', async () => {
     showError(err);
   }
 });
+
+// ---------------------------------------------------------------- status bar buttons (plan/261202_상태바버튼)
+// 집중 · ☀/🌙 · A− A+ · ⛶ at the right end of the status bar, and their keys (ui.*). Theme and
+// terminal font are kept per device (localStorage: this PC and each remote browser apart).
+
+/** localStorage, or null where reading it throws (blocked site data): defaults, nothing saved. */
+function safeStorage() {
+  try {
+    return globalThis.localStorage || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+const prefs = readPrefs(safeStorage());
+let fullscreen = false;
+applyTheme(prefs.theme); // theme-boot.js already set data-theme before the first paint
+setTermFontSize(prefs.termFont); // before the first snapshot: new terminals start at this size
+
+function setFont(px) {
+  if (px === prefs.termFont) return;
+  prefs.termFont = px;
+  writePref(safeStorage(), FONT_KEY, px);
+  setTermFontSize(px);
+  if (current) renderStatus(current);
+}
+
+function setTheme(t) {
+  prefs.theme = t;
+  writePref(safeStorage(), THEME_KEY, t);
+  applyTheme(t);
+  if (current) renderStatus(current);
+}
+
+function refreshFullscreen() {
+  api.isFullscreen().then(
+    (v) => {
+      if (v === fullscreen) return;
+      fullscreen = v;
+      if (current) renderStatus(current);
+    },
+    () => {},
+  );
+}
+
+/** ⛶ / F11. Not queued: a remote browser allows requestFullscreen only inside the key/click. */
+function toggleFullscreen() {
+  return api.fullscreenToggle().then((v) => {
+    fullscreen = v;
+    if (current) renderStatus(current);
+  }, showError);
+}
+
+/** 집중 / Ctrl+Alt+f: 일반 · 집중근무 · 전달 멈춤 (the status flag and the inbox follow focus-changed). */
+function openFocusMenu() {
+  const opts = focusMenuOptions(focusSync.state);
+  if (!opts) return toast('집중근무 상태를 읽는 중입니다', 'info');
+  if (overlayOpen()) return undefined;
+  return choose('집중 모드', opts)
+    .then((m) => (m && focusSync.state && m !== focusSync.state.mode ? api.focusSet(m) : undefined))
+    .catch(showError);
+}
+
+function uiAction(id) {
+  switch (id) {
+    case 'focus':
+      return openFocusMenu();
+    case 'theme':
+      return setTheme(nextTheme(prefs.theme));
+    case 'fontSmaller':
+      return setFont(stepFont(prefs.termFont, 'smaller'));
+    case 'fontBigger':
+      return setFont(stepFont(prefs.termFont, 'bigger'));
+    case 'fullscreen':
+      return toggleFullscreen();
+    default:
+      return undefined;
+  }
+}
+
+/** The buttons are built once; later renders change only text, title and `.on` (no hover flicker). */
+let statusButtonEls = null;
+function renderStatusButtons() {
+  const box = $('status').querySelector('.status-buttons');
+  if (!box) return;
+  const model = statusButtons({
+    focusMode: focusSync.state && focusSync.state.mode,
+    theme: prefs.theme,
+    termFont: prefs.termFont,
+    fullscreen,
+    bindings,
+  });
+  if (!statusButtonEls) {
+    statusButtonEls = new Map();
+    for (const b of model) {
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.className = 'status-btn';
+      el.tabIndex = -1;
+      el.dataset.btn = b.id;
+      // like [설정 오류]: the terminal keeps DOM focus; the action runs on click
+      el.addEventListener('mousedown', (e) => e.preventDefault());
+      el.addEventListener('click', () => {
+        if (!overlayOpen()) uiAction(b.id);
+      });
+      box.appendChild(el);
+      statusButtonEls.set(b.id, el);
+    }
+  }
+  for (const b of model) {
+    const el = statusButtonEls.get(b.id);
+    if (el.textContent !== b.text) el.textContent = b.text;
+    el.title = b.title;
+    el.setAttribute('aria-label', b.title);
+    el.classList.toggle('on', b.on);
+  }
+}
+
+registerCommand('ui.fontBigger', () => setFont(stepFont(prefs.termFont, 'bigger')));
+registerCommand('ui.fontSmaller', () => setFont(stepFont(prefs.termFont, 'smaller')));
+registerCommand('ui.fontReset', () => setFont(stepFont(prefs.termFont, 'reset')));
+registerCommand('ui.theme', () => setTheme(nextTheme(prefs.theme)));
+registerCommand('ui.focusMode', () => openFocusMenu());
+registerCommand('ui.fullscreen', () => toggleFullscreen());
+
+refreshFullscreen();
+if (api.isRemote()) document.addEventListener('fullscreenchange', refreshFullscreen);
+else if (globalThis.__TAURI__ && globalThis.__TAURI__.window) globalThis.__TAURI__.window.getCurrentWindow().onResized(refreshFullscreen);
 
 /** Spec §4.2: ask (one folder at a time) to create each missing workspace folder. */
 function checkMissingDirs() {
@@ -429,7 +655,7 @@ export function render(snap) {
   const focusedId = focusedPaneId(ws);
   const groupOf = tabGroups(ws);
   for (const pane of Object.values(ws.panes)) {
-    syncPane(pane, { group: groupOf[pane.tab] ?? null, tab: pane.tab, focused: pane.id === focusedId, attention: !!pane.attention });
+    syncPane(pane, { group: groupOf[pane.tab] ?? null, tab: pane.tab, focused: pane.id === focusedId, attention: !!pane.attention, entry: boardEntryOf(pane.id) });
   }
 
   const groupsEl = $('groups');
@@ -445,14 +671,8 @@ export function render(snap) {
   const visible = new Set(visiblePaneIds(ws));
   for (const id of knownPaneIds()) setPaneVisible(id, visible.has(id));
 
-  renderGroupChrome(groupsEl, ws, {
-    onSelectTab: (group, tab) => selectTab(ws, group, tab),
-    onRefocus: () => {
-      if (!overlayOpen()) applyFocus(current);
-    },
-  });
+  renderChrome(ws);
   renderStatus(snap);
-  renderSidebar($('sidebar'), ws, { onSelect: (g, t, p) => setFocus(g, t, p) });
   // the "작업 상태" view gets snapshots here — never a second onWorkspaceChanged subscriber
   updateDashboard(snap);
 
@@ -460,6 +680,81 @@ export function render(snap) {
     for (const id of visible) fitPane(id);
     if (!overlayOpen()) applyFocus(current); // an open overlay keeps DOM focus
   });
+}
+
+/**
+ * Tab bars and the sidebar of `ws` with the cached board (tab icons, pane marks) and inbox items
+ * (✓N close proposals, under the focus state like the inbox list).
+ */
+function renderChrome(ws) {
+  const groupsEl = $('groups');
+  renderGroupChrome(groupsEl, ws, {
+    board,
+    proposed: closeProposedByTab(inboxItems, focusSync.state),
+    onSelectTab: (group, tab) => selectTab(ws, group, tab),
+    onRefocus: () => {
+      if (!overlayOpen()) applyFocus(current);
+    },
+  });
+  renderSidebar($('sidebar'), ws, { board, onSelect: (g, t, p) => setFocus(g, t, p) });
+}
+
+// Activity icons (plan 261202 탭상태아이콘): board_status() cached here — re-read on
+// `board-changed` (one read at a time; a change meanwhile reads once more after, like refreshEnv),
+// snapshots draw with what is cached. Only the marks are redrawn: no layout, fit or focus.
+let board = null;
+let boardPending = false;
+let boardAgain = false;
+const boardEntryOf = (id) => boardEntry(board, id);
+function refreshBoard() {
+  if (boardPending) {
+    boardAgain = true;
+    return;
+  }
+  boardPending = true;
+  boardAgain = false;
+  api
+    .boardStatus()
+    .then((b) => {
+      board = b && typeof b === 'object' ? b : null;
+      renderMarks();
+    })
+    .catch(() => {}) // keep the last board (an older backend without it: none, role panes stay ◌)
+    .finally(() => {
+      boardPending = false;
+      if (boardAgain) refreshBoard();
+    });
+}
+function renderMarks() {
+  if (!current) return;
+  const ws = current.workspace;
+  for (const id of Object.keys(ws.panes)) refreshHeader(id, boardEntryOf(id));
+  renderChrome(ws);
+}
+
+// ✓N close proposals (plan 261202 탭상태아이콘 ③): open inbox items cached here — re-read on
+// `inbox-changed` the same way (one read at a time, once more after); only the tab bars redraw.
+let inboxItems = [];
+let proposalsPending = false;
+let proposalsAgain = false;
+function refreshProposals() {
+  if (proposalsPending) {
+    proposalsAgain = true;
+    return;
+  }
+  proposalsPending = true;
+  proposalsAgain = false;
+  api
+    .inboxList(false)
+    .then((r) => {
+      inboxItems = r && Array.isArray(r.items) ? r.items : [];
+      if (current) renderChrome(current.workspace);
+    })
+    .catch(() => {}) // the inbox applet reports inbox errors; the marks just stay
+    .finally(() => {
+      proposalsPending = false;
+      if (proposalsAgain) refreshProposals();
+    });
 }
 
 function selectTab(ws, group, tab) {
@@ -474,6 +769,13 @@ function renderStatus(snap) {
   renderAttentionList($('status').querySelector('.status-attn'), snap);
   const flags = $('status').querySelector('.status-flags');
   flags.replaceChildren();
+  if (api.isRemote()) {
+    const rc = connectionFlag(remoteConn);
+    if (rc) flags.appendChild(flag(rc, 'remote-conn', '이 PC 와의 연결이 끊겨 다시 연결하는 중입니다'));
+  } else {
+    const rf = remoteFlags(remoteStatus, Date.now()); // null while off/unknown: nothing, as before
+    if (rf) flags.appendChild(flag(rf.text, rf.input ? 'remote-on remote-input' : 'remote-on', rf.title));
+  }
   const fm = focusFlag(focusSync.state);
   if (fm) flags.appendChild(flag(fm.text, 'focus-mode', fm.title));
   if (s.sync) flags.appendChild(flag('[SYNC]', 'sync', '입력 동기화: 이 탭의 모든 실행 중 창에 입력이 전달됩니다'));
@@ -488,6 +790,7 @@ function renderStatus(snap) {
   }
   const env = envStatusFlag(envItems);
   if (env) flags.appendChild(flag(env.text, env.highlight ? 'env env-error' : 'env', env.title));
+  renderStatusButtons();
 }
 
 // 집중근무 / 전달 멈춤 (focus-mode spec): the backend owns the mode; the status bar flag, the
@@ -497,7 +800,10 @@ const focusSync = makeFocusSync({
   apply: (state) => {
     setInboxFocus(state);
     setDashboardFocus(state);
-    if (current) renderStatus(current);
+    if (current) {
+      renderStatus(current);
+      renderChrome(current.workspace); // ✓N follows the inbox list's focus rule
+    }
   },
 });
 
@@ -528,29 +834,36 @@ function refreshEnv() {
 }
 
 /**
- * `⚠ billing(사유…), api`: ⚠ tabs whose tab bar is off screen (spec §5-1). Text only via
- * textContent (reasons come from agents); a click focuses that tab's attention pane, which
- * clears its ⚠. Alt+a (pane.nextAttention) reaches the same panes.
+ * `⚠ billing(사유…), api  ? ops(질문…)`: attention tabs whose tab bar is off screen (spec §5-1),
+ * under the head symbol their tab icon shows — ⚠ (확인 필요) first, then ? (질문 대기). Text only
+ * via textContent (reasons come from agents); a click focuses that tab's attention pane, which
+ * clears it. Alt+a (pane.nextAttention) reaches the same panes.
  */
 function renderAttentionList(el, snap) {
   if (!el) return;
-  const entries = hiddenAttentionTabs(snap);
+  const groups = attentionGroups(hiddenAttentionTabs(snap));
   el.replaceChildren();
-  el.classList.toggle('hidden', entries.length === 0);
-  if (!entries.length) return;
-  el.appendChild(document.createTextNode('⚠ '));
-  entries.forEach((en, i) => {
-    if (i > 0) el.appendChild(document.createTextNode(', '));
-    const a = document.createElement('span');
-    a.className = 'attn-tab';
-    a.textContent = statusEntryText(en);
-    a.title = en.reason ? `${en.name}: ${en.reason}` : `${en.name}: 주의가 필요한 창이 있습니다`;
-    a.addEventListener('mousedown', (e) => {
-      e.preventDefault();
-      if (overlayOpen()) return;
-      enqueue(() => execute([{ type: 'setFocus', group: en.group, tab: en.tab, pane: en.pane }]));
+  el.classList.toggle('hidden', groups.length === 0);
+  groups.forEach((g, gi) => {
+    if (gi > 0) el.appendChild(document.createTextNode('  '));
+    const head = document.createElement('span');
+    head.className = `attn-sym ${g.cls}`;
+    head.textContent = g.sym;
+    el.append(head, document.createTextNode(' '));
+    g.entries.forEach((en, i) => {
+      if (i > 0) el.appendChild(document.createTextNode(', '));
+      const a = document.createElement('span');
+      a.className = 'attn-tab';
+      a.textContent = statusEntryText(en);
+      const none = en.kind === 'question' ? '답을 기다리는 창이 있습니다' : '주의가 필요한 창이 있습니다';
+      a.title = `${en.name}: ${en.reason || none}`;
+      a.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        if (overlayOpen()) return;
+        enqueue(() => execute([{ type: 'setFocus', group: en.group, tab: en.tab, pane: en.pane }]));
+      });
+      el.appendChild(a);
     });
-    el.appendChild(a);
   });
 }
 
@@ -617,7 +930,8 @@ configurePanes({
   // Applet panes (Task 10): the inbox view replaces the xterm. Its keys are handled on the
   // applet element (bubble phase), so the router's app chords always win.
   // Document tabs (Task 14) mount the markdown viewer the same way; the memo (below the inbox)
-  // renders MEMO.md's body with the same pipeline; the "작업 상태" tab is the dashboard.
+  // renders MEMO.md's body with the same pipeline; the "작업 상태" tab is the dashboard; the todo
+  // cards (between the inbox and the memo) are view-only.
   mountApplet: (kind, paneId, model) =>
     kind === 'inbox'
       ? mountInbox()
@@ -625,13 +939,31 @@ configurePanes({
         ? mountDoc(paneId, model)
         : kind === 'memo'
           ? mountMemo(paneId)
-          : kind === 'dashboard' ? mountDashboard(paneId) : null,
+          : kind === 'dashboard' ? mountDashboard(paneId) : kind === 'todo' ? mountTodo(paneId) : null,
 });
-configureInbox({ toast, confirm, promptText, choose, onOpenFile: openDoc });
+configureInbox({ toast, confirm, promptText, choose, onOpenFile: openDoc, pickFiles });
 configureDocView({ toast, prompt, choose });
-configureMemo({ render: renderMarkdown, loadImages, confirm, toast });
+configureMemo({ render: renderMarkdown, loadImages, confirm, toast, choose });
 // Enter / double-click on a dashboard row focuses that pane (a user action, queued like keys)
 configureDashboard({ jump: (cmd) => enqueue(() => execute([cmd])), toast });
+// Enter on a todo card: focus the inbox applet of that tab and open the item there (a user
+// action, queued like keys — the no-auto-focus rule holds)
+configureTodo({
+  openItem: (itemId, fromPane) =>
+    enqueue(async () => {
+      const cmd = current && inboxJumpCommand(current.workspace, fromPane);
+      if (!cmd) {
+        toast('인박스 창이 없습니다');
+        return;
+      }
+      if ((await execute([cmd])) && !revealInboxItem(itemId)) {
+        toast('인박스 목록에 보이지 않는 항목입니다(완료 숨김 h · 집중근무)', 'info');
+      }
+    }),
+  openUrl: (url) => api.docOpenUrl(url).catch(showError),
+  toast,
+  confirm,
+});
 // Tab drag & drop (spec 6.6). Errors from MoveTab/SplitGroupWith are toasted by sendCmd.
 installDnd($('groups'), {
   getWs: () => (current ? current.workspace : null),
@@ -644,8 +976,29 @@ api.onWorkspaceChanged((snap) => {
   render(snap);
   refreshEnv();
 });
+// Remote (spec §6.5): events missed while disconnected — after a reconnect (same app run) re-read
+// the model and let every view re-read its data; pane.js re-attaches the terminals itself.
+if (api.isRemote()) {
+  api.onReconnect(() => {
+    api.snapshot().then(render, showError);
+    for (const [name, payload] of reconnectEvents(current && current.workspace)) api.emitLocal(name, payload);
+  });
+  api.onConnection((s) => {
+    remoteConn = s;
+    if (current) renderStatus(current);
+  });
+} else {
+  // This PC (spec §9.2): remote access state for the palette and the status bar flag. A backend
+  // without remote_* (older build) rejects: stay unknown → no entries, no flag.
+  api.on('remote-status', setRemote);
+  api.remoteGet().then(setRemote, () => {});
+}
 api.on('env-changed', refreshEnv);
 refreshEnv();
+api.on('board-changed', refreshBoard);
+refreshBoard();
+api.on('inbox-changed', refreshProposals);
+refreshProposals();
 // 집중근무 / 전달 멈춤: re-read on every change (palette or the dispatcher's MCP focus_set)
 api.on('focus-changed', () => focusSync.refresh());
 focusSync.refresh();

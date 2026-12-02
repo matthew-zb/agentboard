@@ -21,7 +21,10 @@ pub mod proctree;
 pub mod profiles;
 pub mod roles;
 pub mod teams;
+pub mod todo;
+pub mod todo_ops;
 pub mod workspace;
+pub mod remote;
 pub mod pty;
 pub mod ring;
 pub mod webview;
@@ -76,6 +79,9 @@ pub trait Ui: Send + Sync {
     /// Emit `focus-changed` with the new `{mode, since}` (palette or the dispatcher's
     /// `focus_set`).
     fn focus_changed(&self, _status: &focus::FocusStatus) {}
+
+    /// Emit `todo-changed` (`{"version": n}`) after a 할일 change (leaf, no app lock).
+    fn todo_changed(&self, _version: u64) {}
 }
 
 /// Lock order: see the module docs of `launcher`.
@@ -118,6 +124,8 @@ pub struct AppState {
     /// Inbox store (`<workspaceRoot>/.agentboard/inbox`); its lock is a leaf (+ its own emit
     /// lock), see `inbox` module docs.
     pub inbox: inbox::Inbox,
+    /// 할일 목록 (`<workspaceRoot>/.agentboard/todo.json`); leaf lock (+ its emit lock), see `todo` module docs.
+    pub todos: todo::TodoStore,
     /// App → session messages (Task 7): session registrations + per-pane queues; leaf locks.
     pub bridge: bridge::Bridge,
     /// Last real keystroke per pane (`pty_write`, R4). Leaf lock. Task 11 reads it too.
@@ -146,6 +154,10 @@ impl AppState {
         let emit_ui = ui.clone();
         let (inbox, inbox_errors) = inbox::Inbox::load(inbox_dir, Arc::new(move |v| emit_ui.inbox_changed(v)));
         startup_errors.extend(inbox_errors);
+        let todo_path = loaded.settings.workspace_root.join(todo::TODO_FILE);
+        let todo_ui = ui.clone();
+        let (todos, todo_errors) = todo::TodoStore::load(todo_path, Arc::new(move |v| todo_ui.todo_changed(v)));
+        startup_errors.extend(todo_errors);
         let hooks = control::HookRouter::new();
         bridge::register_hooks(&hooks);
         attention::register_hooks(&hooks); // after the bridge: wraps its SessionStart
@@ -171,6 +183,7 @@ impl AppState {
             hooks,
             nightly: nightly::Runtime::new(),
             inbox,
+            todos,
             bridge: bridge::Bridge::new(),
             last_input: Mutex::new(HashMap::new()),
             trust: Mutex::new(HashMap::new()),
@@ -237,9 +250,13 @@ impl<C> ChannelMap<C> {
 /// Delivers PTY output to the attached frontend channel as raw binary and forwards
 /// output/exit to the launcher. The single ring buffer lives in PtyManager, which snapshots
 /// and runs the registration under its flush lock (see `PtyManager::attach_with`).
+/// Remote (spec §3, §8): every Ui event and PTY output also goes to `hub`, right after the
+/// local window — the hub returns at once while no remote client is connected. The hub never
+/// calls the remote status listener from these paths (`event`/`output`/`drop_pane*`).
 pub struct AppSink {
     app: AppHandle,
     channels: ChannelMap<Channel<InvokeResponseBody>>,
+    hub: Arc<remote::hub::RemoteHub>,
 }
 
 #[derive(Clone, Serialize)]
@@ -250,42 +267,58 @@ struct ExitPayload {
 }
 
 impl AppSink {
-    fn new(app: AppHandle) -> Self {
-        AppSink { app, channels: ChannelMap::default() }
+    fn new(app: AppHandle, hub: Arc<remote::hub::RemoteHub>) -> Self {
+        AppSink { app, channels: ChannelMap::default(), hub }
     }
 }
 
 impl Ui for AppSink {
     fn workspace_changed(&self, snap: &Snapshot) {
         let _ = self.app.emit(launcher::WORKSPACE_CHANGED, snap);
+        self.hub.event(launcher::WORKSPACE_CHANGED, snap);
     }
 
     fn drop_channel(&self, id: &str) {
         self.channels.remove(id);
+        self.hub.drop_pane(id);
     }
 
     fn inbox_changed(&self, version: u64) {
-        let _ = self.app.emit(inbox::INBOX_CHANGED, inbox::InboxChanged { version });
+        let p = inbox::InboxChanged { version };
+        let _ = self.app.emit(inbox::INBOX_CHANGED, &p);
+        self.hub.event(inbox::INBOX_CHANGED, &p);
+    }
+
+    fn todo_changed(&self, version: u64) {
+        let p = todo::TodoChanged { version };
+        let _ = self.app.emit(todo::TODO_CHANGED, &p);
+        self.hub.event(todo::TODO_CHANGED, &p);
     }
 
     fn doc_changed(&self, pane: &str) {
-        let _ = self.app.emit(docs::DOC_CHANGED, DocChanged { pane_id: pane.to_string() });
+        let p = DocChanged { pane_id: pane.to_string() };
+        let _ = self.app.emit(docs::DOC_CHANGED, &p);
+        self.hub.event(docs::DOC_CHANGED, &p);
     }
 
     fn env_changed(&self) {
         let _ = self.app.emit(ENV_CHANGED, ());
+        self.hub.event(ENV_CHANGED, &());
     }
 
     fn config_reloaded(&self) {
         let _ = self.app.emit(CONFIG_RELOADED, ());
+        self.hub.event(CONFIG_RELOADED, &());
     }
 
     fn board_changed(&self) {
         let _ = self.app.emit(board::BOARD_CHANGED, ());
+        self.hub.event(board::BOARD_CHANGED, &());
     }
 
     fn focus_changed(&self, status: &focus::FocusStatus) {
         let _ = self.app.emit(FOCUS_CHANGED, status);
+        self.hub.event(FOCUS_CHANGED, status);
     }
 }
 
@@ -314,6 +347,7 @@ impl PtySink for AppSink {
             }
         }
         self.channels.deliver(id, |ch| ch.send(InvokeResponseBody::Raw(bytes.to_vec())).is_ok());
+        self.hub.output(id, bytes); // flush_lock -> hub (spec §6.4)
     }
 
     // Runs on the pane's waiter thread with no PTY lock held.
@@ -325,7 +359,11 @@ impl PtySink for AppSink {
         // Re-checked under the channel lock: a restart may have registered (and attached) a
         // newer generation since `on_exited` released `ws`.
         if self.channels.remove_if_current(id, gen, &state.pty) {
-            let _ = self.app.emit("pty-exit", ExitPayload { id: id.to_string(), gen, code });
+            // the remote subscribers too — re-checked under the hub lock (a respawn keeps its own)
+            self.hub.drop_pane_if_current(id, gen, &state.pty);
+            let p = ExitPayload { id: id.to_string(), gen, code };
+            let _ = self.app.emit(remote::hub::PTY_EXIT, &p);
+            self.hub.event(remote::hub::PTY_EXIT, &p);
         }
     }
 }
@@ -353,14 +391,14 @@ fn pty_attach(
 pub const RAW_WRITE_MAX: usize = 64 * 1024;
 
 /// User keystrokes / paste: counts as input (R4 — bridge PTY fallback, nightly quiet check).
-fn write_user(state: &AppState, pane: &str, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_user(state: &AppState, pane: &str, bytes: &[u8]) -> Result<(), String> {
     bridge::note_input(state, pane);
     state.pty.write(pane, bytes)
 }
 
 /// Terminal replies (CPR, DA, focus, mouse reports) and xterm binary data: written as-is,
 /// never counted as input.
-fn write_raw(state: &AppState, pane: &str, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_raw(state: &AppState, pane: &str, bytes: &[u8]) -> Result<(), String> {
     if bytes.len() > RAW_WRITE_MAX {
         return Err(format!("입력이 너무 깁니다: {}바이트(최대 {RAW_WRITE_MAX})", bytes.len()));
     }
@@ -381,9 +419,18 @@ fn pty_write_raw(state: State<'_, AppState>, pane: String, bytes: Vec<u8>) -> Re
     write_raw(&state, &pane, &bytes)
 }
 
+/// The PTY size follows this PC's window; remote clients are told (`pty-size`) and draw at it.
 #[tauri::command]
-fn pty_resize(state: State<'_, AppState>, pane: String, cols: u16, rows: u16) -> Result<(), String> {
-    state.pty.resize(&pane, cols, rows)
+fn pty_resize(
+    state: State<'_, AppState>,
+    sink: State<'_, Arc<AppSink>>,
+    pane: String,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
+    state.pty.resize(&pane, cols, rows)?;
+    sink.hub.event(remote::hub::PTY_SIZE, &remote::hub::PtySize { pane: &pane, cols, rows });
+    Ok(())
 }
 
 /// Apply a model command (`launcher::execute`); spawn/kill effects run on the launcher worker
@@ -433,8 +480,12 @@ fn focus_get(state: State<'_, AppState>) -> focus::FocusStatus {
 /// `focus_set` (`mode`: normal | hold | focus).
 #[tauri::command]
 fn focus_set(state: State<'_, AppState>, mode: String) -> Result<focus::FocusStatus, String> {
-    let m = focus::FocusMode::parse(&mode).ok_or_else(|| format!("알 수 없는 모드입니다: {mode}"))?;
-    focus::set(&state, m)
+    focus_set_in(&state, &mode)
+}
+
+pub(crate) fn focus_set_in(state: &AppState, mode: &str) -> Result<focus::FocusStatus, String> {
+    let m = focus::FocusMode::parse(mode).ok_or_else(|| format!("알 수 없는 모드입니다: {mode}"))?;
+    focus::set(state, m)
 }
 
 #[tauri::command]
@@ -444,7 +495,11 @@ fn get_keybindings(state: State<'_, AppState>) -> BTreeMap<String, String> {
 
 #[tauri::command]
 fn get_passthrough(state: State<'_, AppState>, pane: String) -> Vec<String> {
-    let Some(p) = state.ws.lock().unwrap().pane_by_id(&pane).cloned() else { return Vec::new() };
+    passthrough_in(&state, &pane)
+}
+
+pub(crate) fn passthrough_in(state: &AppState, pane: &str) -> Vec<String> {
+    let Some(p) = state.ws.lock().unwrap().pane_by_id(pane).cloned() else { return Vec::new() };
     if p.kind.is_applet() {
         return Vec::new(); // no terminal, no profile
     }
@@ -455,6 +510,10 @@ fn get_passthrough(state: State<'_, AppState>, pane: String) -> Vec<String> {
 /// Directories directly under `workspaceRoot`, excluding names starting with `.`, sorted.
 #[tauri::command]
 fn list_workspace_dirs(state: State<'_, AppState>) -> Vec<String> {
+    list_workspace_dirs_in(&state)
+}
+
+pub(crate) fn list_workspace_dirs_in(state: &AppState) -> Vec<String> {
     let root = state.loaded.read().unwrap().settings.workspace_root.clone();
     let Ok(rd) = std::fs::read_dir(&root) else { return Vec::new() };
     let mut v: Vec<String> = rd
@@ -469,9 +528,13 @@ fn list_workspace_dirs(state: State<'_, AppState>) -> Vec<String> {
 
 #[tauri::command]
 fn create_workspace_dir(state: State<'_, AppState>, name: String) -> Result<(), String> {
-    launcher::check_dir_name(&name)?;
+    create_workspace_dir_in(&state, &name)
+}
+
+pub(crate) fn create_workspace_dir_in(state: &AppState, name: &str) -> Result<(), String> {
+    launcher::check_dir_name(name)?;
     let root = state.loaded.read().unwrap().settings.workspace_root.clone();
-    let path = root.join(&name);
+    let path = root.join(name);
     if path.exists() {
         return Err(format!("이미 있는 폴더입니다: {name}"));
     }
@@ -532,7 +595,7 @@ fn inbox_list(state: State<'_, AppState>, show_done: bool) -> inbox::InboxList {
 
 /// `inbox_list` plus the owners that have no tab any more (R29, review #9). `ws` is read and
 /// released before the inbox is called.
-fn inbox_list_with_owners(state: &AppState, show_done: bool) -> inbox::InboxList {
+pub(crate) fn inbox_list_with_owners(state: &AppState, show_done: bool) -> inbox::InboxList {
     let known: std::collections::BTreeSet<String> = {
         let ws = state.ws.lock().unwrap();
         ws.tabs.values().filter(|t| bridge::owner_session_in(&ws, &t.name).is_some()).map(|t| t.name.clone()).collect()
@@ -554,19 +617,56 @@ fn inbox_mark_read(state: State<'_, AppState>, id: String) -> Result<(), String>
     state.inbox.mark_read(&id)
 }
 
-/// The user confirms a proposed close (`close_proposed` → `done`) and the owner Manager is told
+/// 읽음 off (inbox Space / 「안 읽음으로」 on a read item).
+#[tauri::command]
+fn inbox_mark_unread(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.inbox.mark_unread(&id)
+}
+
+/// The user closes an item (any open state → `done`, 12-02) and the owner Manager is told
 /// via the dispatcher. Returns a Korean warning when that notice could not be queued.
 #[tauri::command]
 fn inbox_confirm_done(state: State<'_, AppState>, id: String) -> Result<Option<String>, String> {
     bridge::confirm_done(&state, &id)
 }
 
-/// The user's instruction for an item: recorded (state → in_progress) and relayed to the
-/// dispatcher, which passes it to the owner Manager. Err (Korean) when the dispatcher is not
-/// running, the text is empty/too long, or the item is done.
+/// The user deletes an item from the inbox applet (2026-11-30): its record removed for good
+/// (12-02, no archive copy), its todos out, the
+/// owner Manager told when it was not done. Returns Korean warnings (the deletion stands).
 #[tauri::command]
-fn inbox_instruct(state: State<'_, AppState>, id: String, text: String) -> Result<(), String> {
-    bridge::relay_instruct(&state, &id, &text)
+fn inbox_delete(state: State<'_, AppState>, id: String) -> Result<Vec<String>, String> {
+    inbox_delete_in(&state, &id)
+}
+
+pub(crate) fn inbox_delete_in(state: &AppState, id: &str) -> Result<Vec<String>, String> {
+    let r = todo_ops::delete_item(state, id)?;
+    Ok(r["warnings"].as_array().map(|a| a.iter().filter_map(|w| w.as_str().map(String::from)).collect()).unwrap_or_default())
+}
+
+/// The 할일 applet's list: `{version, todos}` (array order = priority, done ones included).
+#[tauri::command]
+fn todo_list(state: State<'_, AppState>) -> todo::TodoList {
+    state.todos.list()
+}
+
+/// The user starts (대기 → 진행, 보류 → 재개) / holds / finishes a todo from the 할일 applet
+/// (`action` = `start`|`hold`|`done`, 2026-12-02) — the dispatcher's todo_* rules and notices.
+/// Returns a Korean warning when the owner Manager could not be told (the change stands).
+#[tauri::command]
+fn todo_change(state: State<'_, AppState>, id: String, action: String) -> Result<Option<String>, String> {
+    todo_change_in(&state, &id, &action)
+}
+
+pub(crate) fn todo_change_in(state: &AppState, id: &str, action: &str) -> Result<Option<String>, String> {
+    let v = todo_ops::user_change(state, id, action)?;
+    Ok(v["warning"].as_str().map(String::from))
+}
+
+/// 인박스 「할일로 (i)」: record 「할일 추가 요청」 and ask the dispatcher to `todo_add`
+/// (`title` empty = the item's title; `text` may be empty).
+#[tauri::command]
+fn inbox_todo_request(state: State<'_, AppState>, id: String, title: String, text: String) -> Result<(), String> {
+    todo_ops::request(&state, &id, &title, &text)
 }
 
 /// Ask (via the dispatcher) the owner Manager to create an issue for the item.
@@ -616,7 +716,7 @@ async fn inbox_add_files(
 
 // ───────── document tabs (Task 14) ─────────
 
-fn workspace_root(state: &AppState) -> std::path::PathBuf {
+pub(crate) fn workspace_root(state: &AppState) -> std::path::PathBuf {
     state.loaded.read().unwrap().settings.workspace_root.clone()
 }
 
@@ -635,12 +735,12 @@ struct MemoText {
 }
 
 /// `loaded` is read (released) before the memo lock is taken.
-fn memo_read_in(state: &AppState) -> Result<MemoText, String> {
+pub(crate) fn memo_read_in(state: &AppState) -> Result<MemoText, String> {
     let (path, text) = memo::read(&workspace_root(state), &state.memo)?;
     Ok(MemoText { path, text })
 }
 
-fn memo_save_in(state: &AppState, text: &str) -> Result<(), String> {
+pub(crate) fn memo_save_in(state: &AppState, text: &str) -> Result<(), String> {
     memo::save(&workspace_root(state), &state.memo, text)
 }
 
@@ -693,9 +793,9 @@ async fn doc_list_md(app: AppHandle, query: Option<String>) -> Result<Vec<String
     .map_err(|e| format!("문서 목록 작업이 중단되었습니다 — {e}"))?
 }
 
-/// Watch the document a document pane shows (replaces its previous one). The watcher thread
-/// polls mtimes every second and emits `doc-changed {paneId}`. Runs on a blocking thread
-/// (canonicalize can be slow on a network share — review #12).
+/// Watch the document a document pane shows, or the memo applet's MEMO.md (replaces the pane's
+/// previous one). The watcher thread polls mtimes every second and emits `doc-changed {paneId}`.
+/// Runs on a blocking thread (canonicalize can be slow on a network share — review #12).
 #[tauri::command]
 async fn doc_watch(app: AppHandle, pane_id: String, path: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -706,10 +806,11 @@ async fn doc_watch(app: AppHandle, pane_id: String, path: String) -> Result<(), 
     .map_err(|e| format!("문서 감시 작업이 중단되었습니다 — {e}"))?
 }
 
-fn doc_watch_blocking(state: &AppState, pane_id: String, path: String) -> Result<(), String> {
+pub(crate) fn doc_watch_blocking(state: &AppState, pane_id: String, path: String) -> Result<(), String> {
     // ws taken and released; then loaded(read), released; then the watch map (leaf)
-    let is_doc = state.ws.lock().unwrap().pane_by_id(&pane_id).is_some_and(|p| p.kind.is_doc());
-    if !is_doc {
+    // a document pane or the memo applet (memo.js watches MEMO.md); terminals and other applets ✗
+    let watches = state.ws.lock().unwrap().pane_by_id(&pane_id).is_some_and(|p| p.kind.watches_file());
+    if !watches {
         return Err(format!("문서 창이 아닙니다: {pane_id}"));
     }
     // a document missing right now is still watched (inside the root), so it reloads once created
@@ -784,13 +885,17 @@ pub fn run_open_url(url: &str) -> i32 {
 async fn inbox_issue_files(app: AppHandle, id: String) -> Result<docs::IssueFiles, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.try_state::<AppState>().ok_or("앱 상태가 아직 준비되지 않았습니다")?;
-        let item = state.inbox.get(&id).ok_or_else(|| format!("인박스 항목을 찾을 수 없습니다: {id}"))?;
-        let Some(issue) = item.issue else { return Ok(docs::IssueFiles::default()) };
-        let workspace = mcp_tools::owner_workspace(&state, &item.owner_name)?;
-        docs::issue_files(&issues::resolve(&workspace, &issue)?)
+        inbox_issue_files_in(&state, &id)
     })
     .await
     .map_err(|e| format!("이슈 파일 목록 작업이 중단되었습니다 — {e}"))?
+}
+
+pub(crate) fn inbox_issue_files_in(state: &AppState, id: &str) -> Result<docs::IssueFiles, String> {
+    let item = state.inbox.get(id).ok_or_else(|| format!("인박스 항목을 찾을 수 없습니다: {id}"))?;
+    let Some(issue) = item.issue else { return Ok(docs::IssueFiles::default()) };
+    let workspace = mcp_tools::owner_workspace(state, &item.owner_name)?;
+    docs::issue_files(&issues::resolve(&workspace, &issue)?)
 }
 
 /// The document watcher thread: one `poll` per second; changed panes get `doc-changed`.
@@ -845,6 +950,49 @@ async fn create_manager_tab(app: AppHandle, name: String, dir: String) -> Result
     .map_err(|e| format!("탭을 만드는 작업이 중단되었습니다 — {e}"))?
 }
 
+// ───────── remote access (remote spec §9) — this PC's window only, never remote RPC ─────────
+
+/// Event (this PC's window only, never sent to remote clients): `RemoteStatus` after the remote
+/// server was turned on/off, a client came or went, the token changed, or a remote change arrived.
+pub const REMOTE_STATUS: &str = "remote-status";
+
+/// The frontend files the remote server serves (`TauriAssets`, built once in setup).
+struct RemoteAssets(Arc<dyn remote::server::Assets>);
+
+#[tauri::command]
+fn remote_get(srv: State<'_, remote::server::RemoteServer>) -> remote::server::RemoteStatus {
+    srv.status()
+}
+
+/// Turn the remote server on (reads/creates `remote.json`, binds 127.0.0.1:<port>) or off.
+/// A failure to start is in the returned status's `error` (`on: false`).
+#[tauri::command]
+async fn remote_set(app: AppHandle, on: bool) -> Result<remote::server::RemoteStatus, String> {
+    let srv = app.try_state::<remote::server::RemoteServer>().ok_or("앱 상태가 아직 준비되지 않았습니다")?;
+    let st = if on {
+        let assets = app.try_state::<RemoteAssets>().ok_or("앱 상태가 아직 준비되지 않았습니다")?.0.clone();
+        srv.start(app.clone(), assets).await
+    } else {
+        srv.stop()
+    };
+    let _ = app.emit(REMOTE_STATUS, &st);
+    Ok(st)
+}
+
+/// The app token, shown in this PC's 「원격 접속 정보」 only.
+#[tauri::command]
+fn remote_token(srv: State<'_, remote::server::RemoteServer>) -> Result<String, String> {
+    srv.token()
+}
+
+/// A new token: every remote session and connection ends.
+#[tauri::command]
+fn remote_token_reset(app: AppHandle, srv: State<'_, remote::server::RemoteServer>) -> Result<String, String> {
+    let t = srv.reset_token()?;
+    let _ = app.emit(REMOTE_STATUS, srv.status());
+    Ok(t)
+}
+
 /// Restore a loaded workspace.json (spec §9 rules, `persist::restore_plan`; config role tabs
 /// that could not be added become startup errors). A plan that does not validate (e.g. a
 /// hand-edited file) falls back to a fresh start from config with a startup error; the file is
@@ -887,6 +1035,10 @@ fn restore_or_fresh(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let context = tauri::generate_context!();
+    // the embedded frontend's file names, for the remote server (TauriAssets: no SPA fallback)
+    let asset_keys: Arc<std::collections::HashSet<String>> =
+        Arc::new(context.assets().iter().map(|(k, _)| k.into_owned()).collect());
     tauri::Builder::default()
         // R30 / final review #4: registered first — a second launch (autostart + shortcut,
         // installer relaunch) hands over to the running instance, which shows and focuses its
@@ -926,10 +1078,14 @@ pub fn run() {
             inbox_list,
             inbox_get,
             inbox_mark_read,
+            inbox_mark_unread,
             inbox_confirm_done,
+            inbox_delete,
             inbox_add_files,
-            inbox_instruct,
+            inbox_todo_request,
             inbox_request_issue,
+            todo_list,
+            todo_change,
             inbox_issue_files,
             doc_read,
             doc_list_md,
@@ -944,8 +1100,12 @@ pub fn run() {
             autostart_get,
             autostart_set,
             create_manager_tab,
+            remote_get,
+            remote_set,
+            remote_token,
+            remote_token_reset,
         ])
-        .setup(|app| {
+        .setup(move |app| {
             // load_all = load_settings + ensure_dotdir (incl. powershell profile) + load
             let appdata = appdata_dir();
             let loaded = config::load_all(&appdata);
@@ -985,7 +1145,21 @@ pub fn run() {
                 persist::Saver::disabled()
             };
 
-            let sink = Arc::new(AppSink::new(app.handle().clone()));
+            // remote access: off at start (spec §9.1); the hub only fans out while clients exist
+            let hub = Arc::new(remote::hub::RemoteHub::new());
+            app.manage(remote::server::RemoteServer::new(hub.clone(), appdata.clone()));
+            app.manage(RemoteAssets(Arc::new(remote::server::TauriAssets { app: app.handle().clone(), keys: asset_keys.clone() })));
+            {
+                // called by the hub outside its lock, never from event/output paths (hub docs):
+                // this PC's window hears `remote-status`; remote clients never do
+                let h = app.handle().clone();
+                hub.set_status_listener(Arc::new(move || {
+                    if let Some(srv) = h.try_state::<remote::server::RemoteServer>() {
+                        let _ = h.emit(REMOTE_STATUS, srv.status());
+                    }
+                }));
+            }
+            let sink = Arc::new(AppSink::new(app.handle().clone(), hub));
             let pty = PtyManager::new(sink.clone());
             let (tx, rx) = mpsc::channel();
             app.manage(sink.clone()); // pty_attach registers output channels on it
@@ -1043,7 +1217,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building AgentBoard")
         .run(|app, event| {
             // Flush the pending save on every way out (Task 17 may veto the exit; an extra save is harmless).
@@ -1089,6 +1263,17 @@ mod tests {
 
     #[test]
     fn it_builds() {}
+
+    /// The Tauri command list has the four local-only remote commands (front F6 calls them).
+    #[test]
+    fn remote_commands_are_registered() {
+        let lib = include_str!("lib.rs");
+        let start = lib.find("generate_handler![").unwrap();
+        let list = &lib[start..start + lib[start..].find(']').unwrap()];
+        for n in ["remote_get,", "remote_set,", "remote_token,", "remote_token_reset,"] {
+            assert!(list.contains(n), "{n}");
+        }
+    }
 
     /// R29 legacy migration: the stored name wins; a tab id is trusted only in a restored
     /// layout (a fresh start renumbers ids); otherwise the owner stays unknown.
@@ -1211,6 +1396,14 @@ mod tests {
         memo_save_in(&f.state, "x").unwrap();
         assert_eq!(std::fs::read_to_string(root.join("MEMO.md")).unwrap(), "x");
         assert_eq!(std::fs::read_to_string(root.join(".agentboard/memo.bak")).unwrap(), memo::DEFAULT_MEMO);
+    }
+
+    /// IPC contract of the 할일 applet: `todo_list` → `{version, todos}` (empty at first).
+    #[test]
+    fn todo_commands_read_the_store() {
+        let f = write_fx();
+        let l = serde_json::to_value(f.state.todos.list()).unwrap();
+        assert_eq!(l, serde_json::json!({"version": 0, "todos": []}));
     }
 
     /// The exit (flush up to 5 s, kill all) runs off the UI thread now, so the window stays
