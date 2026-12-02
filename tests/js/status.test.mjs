@@ -1,7 +1,14 @@
 // Tab / pane activity icons (plan 261202 탭상태아이콘 F1): status-logic.js, pure.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { paneActivity, tabActivity, paneLabel } from '../../src/status-logic.js';
+import { renderTabBar } from '../../src/tabs.js';
+import { paneHeader, paneMark, statusSymbol } from '../../src/pane.js';
+import { sidebarTree } from '../../src/groups.js';
+import { hiddenAttentionTabs, attentionGroups } from '../../src/attention-logic.js';
+import { dashboardRows } from '../../src/dashboard-logic.js';
+import { buildDashboard } from '../../src/dashboard.js';
 
 const NOW = Date.parse('2026-12-02T18:00:00+09:00');
 const MIN = 60000;
@@ -144,4 +151,240 @@ test('remote / older snapshot: JSON without attentionKind, asking, error — the
   const a = tabActivity({ id: 't', name: 'ops', layout: split('mgr', 'm1') }, ws.panes, board, NOW);
   assert.equal(a.sym, '⚠', 'attention without a kind counts as ⚠ (what the tab showed before)');
   assert.deepEqual(a.lines, ['Manager  ⚠ 확인 필요 — 권한 승인 대기', '팀원(x) m1  ○ 대기 · 1분']);
+});
+
+// ---- F2: where the icons are drawn — tab bar, pane header, sidebar, status bar ⚠/?, dashboard,
+// theme tokens, the app.js board cache
+
+/** Minimal document: elements keep children, classes, text, title, listeners. */
+function fakeDocument() {
+  const mk = (tag) => {
+    const classes = new Set();
+    return {
+      tagName: String(tag).toUpperCase(),
+      children: [],
+      dataset: {},
+      title: '',
+      _text: '',
+      listeners: {},
+      get className() {
+        return [...classes].join(' ');
+      },
+      set className(v) {
+        classes.clear();
+        String(v).split(/\s+/).filter(Boolean).forEach((c) => classes.add(c));
+      },
+      classList: {
+        add: (...c) => c.forEach((x) => classes.add(x)),
+        remove: (...c) => c.forEach((x) => classes.delete(x)),
+        toggle: (c, on) => ((on === undefined ? !classes.has(c) : on) ? classes.add(c) : classes.delete(c)),
+        contains: (c) => classes.has(c),
+      },
+      set textContent(v) {
+        this._text = String(v);
+        this.children = [];
+      },
+      get textContent() {
+        return this._text + this.children.map((c) => c.textContent).join('');
+      },
+      append(...c) {
+        c.forEach((x) => this.children.push(typeof x === 'string' ? { textContent: x, children: [] } : x));
+      },
+      appendChild(c) {
+        this.children.push(c);
+        return c;
+      },
+      addEventListener(t, f) {
+        (this.listeners[t] ||= []).push(f);
+      },
+    };
+  };
+  return { createElement: mk, createTextNode: (t) => ({ textContent: String(t), children: [] }) };
+}
+const withDoc = (fn) => {
+  globalThis.document = fakeDocument();
+  try {
+    return fn();
+  } finally {
+    delete globalThis.document;
+  }
+};
+const tree = (el) => [el, ...(el.children || []).flatMap(tree)];
+const byCls = (el, c) => tree(el).filter((e) => e.classList && e.classList.contains(c));
+
+test('statusSymbol (process only, shells): running has no mark, exited ✕ code, starting ◌, failed ✕ 실패', () => {
+  assert.deepEqual(statusSymbol({ status: { state: 'running' } }), { symbol: '', label: '', title: '실행 중', cls: 'running' });
+  assert.deepEqual(statusSymbol({ status: { state: 'exited', code: 3 } }), { symbol: '✕', label: '✕ 3', title: '종료됨 (코드 3)', cls: 'exited' });
+  assert.equal(statusSymbol({ status: { state: 'starting' } }).label, '◌');
+  assert.equal(statusSymbol({ status: { state: 'failed' } }).label, '✕ 실패');
+});
+
+test('paneMark: the activity for agent panes (✕ keeps its code), the process state for shells and applets', () => {
+  assert.deepEqual(paneMark(role('manager'), busy({ lastPrompt: '빌드' }), NOW), { symbol: '●', label: '●', title: '● 동작 중 · ▶ 빌드', cls: 'act st-busy' });
+  assert.deepEqual(paneMark(role('member', { status: { state: 'exited', code: 1 } }), idle(), NOW), { symbol: '✕', label: '✕ 1', title: '✕ 꺼짐 (코드 1)', cls: 'act st-off' });
+  assert.equal(paneMark(role('member', { status: { state: 'failed' } }), undefined, NOW).label, '✕ 실패');
+  assert.deepEqual(paneMark(shell(), undefined, NOW), { symbol: '', label: '', title: '실행 중', cls: 'running' });
+  assert.equal(paneMark(shell({ status: { state: 'exited', code: 0 } }), undefined, NOW).label, '✕ 0');
+  assert.equal(paneMark({ ...shell(), kind: { type: 'applet', kind: 'inbox' } }, undefined, NOW).label, '');
+});
+
+test('pane header: the mark first; the separate ⚠ only for a prompt warning (no second ⚠ for attention)', () => {
+  withDoc(() => {
+    const head = (p, e) => {
+      const h = paneHeader(p, e, NOW);
+      const st = byCls(h, 'pane-status')[0];
+      const warn = byCls(h, 'pane-warn')[0];
+      return { text: st.textContent, cls: st.className, title: st.title, warn: warn ? warn.title : null };
+    };
+    assert.deepEqual(head(role('manager'), busy({ lastPrompt: '빌드' })), { text: '●', cls: 'pane-status act st-busy', title: '● 동작 중 · ▶ 빌드', warn: null });
+    const perm = head(role('manager', { attention: true, attentionKind: 'permission', attentionReason: '권한 승인 대기' }), busy());
+    assert.deepEqual(perm, { text: '⚠', cls: 'pane-status act st-attn', title: '⚠ 확인 필요 — 권한 승인 대기', warn: null });
+    const pw = head(role('manager', { promptWarning: true, attention: true, attentionKind: 'bell' }), busy());
+    assert.equal(pw.text, '⚠');
+    assert.match(pw.warn, /^프롬프트 경고/);
+    assert.ok(!pw.warn.includes('주의'), 'the attention is in the mark already');
+    assert.deepEqual(head(shell(), undefined), { text: '', cls: 'pane-status running', title: '실행 중', warn: null });
+    assert.equal(head(shell({ status: { state: 'exited', code: 0 } }), undefined).text, '✕ 0');
+    assert.deepEqual(head(shell({ attention: true }), undefined).warn, null, 'a shell bell: ⚠ in the mark only');
+    assert.match(head(shell({ promptWarning: true }), undefined).warn, /^프롬프트 경고/);
+  });
+});
+
+test('tab bar: the activity icon before the name (after ◆), the pane lines in the tab tooltip; no ⚠ badge any more', () => {
+  const panes = {
+    mgr: role('manager', { id: 'mgr', name: 'billing' }),
+    memo: { id: 'memo', name: 'memo', kind: { type: 'applet', kind: 'memo' }, status: run, attention: false },
+    d: role('dispatcher', { id: 'd', name: 'dispatcher' }),
+    sh: shell({ id: 'sh' }),
+    pw: shell({ id: 'pw', promptWarning: true }),
+    bell: shell({ id: 'bell', attention: true }),
+  };
+  const tabs = [
+    { id: 't1', name: 'billing', dir: 'C:\\w\\billing', layout: split('mgr', 'memo') },
+    { id: 't2', name: 'dispatcher', isDispatcher: true, layout: leaf('d') },
+    { id: 't3', name: 'sh', layout: leaf('sh') },
+    { id: 't4', name: 'pw', layout: leaf('pw') },
+    { id: 't5', name: 'bell', layout: leaf('bell') },
+  ];
+  const board = { panes: { mgr: busy({ lastPrompt: '정산' }), d: idle({ updatedAt: 0 }) } };
+  withDoc(() => {
+    const bar = renderTabBar({ id: 'g', name: 'work', activeTabId: 't1' }, tabs, true, { panes, board, nowMs: NOW });
+    const tabEls = bar.children.filter((c) => c.classList.contains('tab'));
+    const parts = (t) => t.children.map((c) => [c.className, c.textContent]);
+    assert.deepEqual(parts(tabEls[0]), [['tab-act act st-busy', '●'], ['tab-name', 'billing']]);
+    assert.equal(tabEls[0].title, 'billing — C:\\w\\billing\nManager  ● 동작 중 · ▶ 정산');
+    assert.deepEqual(parts(tabEls[1]), [['tab-icon', '◆'], ['tab-act act st-idle', '○'], ['tab-name', 'dispatcher']]);
+    assert.equal(tabEls[1].title, 'dispatcher\ndispatcher  ○ 대기');
+    assert.deepEqual(parts(tabEls[2]), [['tab-name', 'sh']], 'a shell: no icon');
+    assert.equal(tabEls[2].title, 'sh');
+    assert.deepEqual(parts(tabEls[3]), [['tab-name', 'pw']], 'a prompt warning stays in the pane header only');
+    assert.deepEqual(parts(tabEls[4])[0], ['tab-act act st-attn', '⚠'], 'a shell bell still marks its tab');
+    assert.equal(byCls(bar, 'tab-badge').length, 0);
+    // no board yet: role panes are ◌
+    const early = renderTabBar({ id: 'g', name: 'work', activeTabId: 't1' }, tabs.slice(0, 1), true, { panes, nowMs: NOW });
+    assert.equal(byCls(early, 'tab-act')[0].textContent, '◌');
+  });
+});
+
+test('sidebar: the same marks as the headers (activity for agent panes, nothing for a running shell)', () => {
+  const ws = {
+    groupLayout: leaf('g'),
+    groups: { g: { id: 'g', name: 'work', tabIds: ['t'], activeTabId: 't' } },
+    tabs: { t: { id: 't', name: 'billing', layout: split('mgr', 'sh', 'old') } },
+    panes: { mgr: role('manager', { id: 'mgr' }), sh: shell({ id: 'sh' }), old: shell({ id: 'old', name: 'old', status: { state: 'exited', code: 2 } }) },
+    focus: { groupId: 'g' },
+  };
+  const marks = (board) => sidebarTree(ws, board)[0].tabs[0].panes.map((p) => p.symbol);
+  assert.deepEqual(marks({ panes: { mgr: busy() } }), ['●', '', '✕']);
+  assert.deepEqual(marks(null), ['◌', '', '✕'], 'before board_status answers');
+  assert.deepEqual(marks(undefined), ['◌', '', '✕']);
+});
+
+test('status bar list: ⚠ and ? entries apart (kind from attentionKind), ⚠ first', () => {
+  const pane = (id, extra = {}) => ({ id, name: id, attention: false, promptWarning: false, ...extra });
+  const ws = {
+    groupLayout: { split: 'horizontal', sizes: [50, 50], children: [leaf('g1'), leaf('g2')] },
+    groups: { g1: { id: 'g1', name: 'main', tabIds: ['t1'], activeTabId: 't1' }, g2: { id: 'g2', name: 'side', tabIds: ['t2', 't3', 't4'], activeTabId: 't2' } },
+    tabs: {
+      t1: { id: 't1', name: 'd', layout: leaf('p1') },
+      t2: { id: 't2', name: 'api', layout: leaf('p2') },
+      t3: { id: 't3', name: 'ops', layout: split('p3', 'p4') },
+      t4: { id: 't4', name: 'web', layout: leaf('p5') },
+    },
+    panes: {
+      p1: pane('p1'),
+      p2: pane('p2', { attention: true, attentionKind: 'question', attentionReason: '배포할까요' }),
+      p3: pane('p3', { attention: true, attentionKind: 'question', attentionReason: '질문' }),
+      p4: pane('p4', { attention: true, attentionKind: 'permission', attentionReason: '권한 승인 대기' }),
+      p5: pane('p5', { attention: true }),
+    },
+    focus: { groupId: 'g1' },
+    groupMaximized: 'g1',
+  };
+  const entries = hiddenAttentionTabs(ws);
+  assert.deepEqual(entries.map((e) => [e.name, e.kind]), [['api', 'question'], ['ops', 'attention'], ['web', 'attention']]);
+  assert.equal(entries[1].pane, 'p4', 'the jump goes to the ⚠ pane of a mixed tab');
+  assert.equal(entries[1].reason, '권한 승인 대기');
+  const g = attentionGroups(entries);
+  assert.deepEqual(g.map((x) => [x.sym, x.cls, x.entries.map((e) => e.name)]), [['⚠', 'st-attn', ['ops', 'web']], ['?', 'st-ask', ['api']]]);
+  assert.deepEqual(attentionGroups([]), []);
+  assert.deepEqual(attentionGroups(entries.slice(0, 1)).map((x) => x.sym), ['?']);
+});
+
+test('dashboard rows: the same mark as the pane header (activity), ✕ with its code; a question reason with ?', () => {
+  const snap = {
+    workspace: {
+      groupLayout: leaf('g'),
+      groups: { g: { id: 'g', name: 'work', tabIds: ['t'], activeTabId: 't' } },
+      tabs: { t: { id: 't', name: 'billing', role: 'manager', layout: split('m', 'l', 'x') } },
+      panes: {
+        m: role('manager', { id: 'm', tab: 't', name: 'billing' }),
+        l: role('lead', { id: 'l', tab: 't', name: 'billing-a-lead', team: 'a', attention: true, attentionKind: 'question', attentionReason: '결정' }),
+        x: role('member', { id: 'x', tab: 't', name: 'billing-a-m1', team: 'a', status: { state: 'exited', code: 1 } }),
+      },
+    },
+  };
+  const board = { panes: { m: busy(), l: idle({ asking: '결정' }) } };
+  const rows = dashboardRows(snap, { board })[0].rows;
+  assert.deepEqual(rows.map((r) => r.activity && r.activity.sym), ['●', '?', '✕']);
+  withDoc(() => {
+    const el = buildDashboard(document, dashboardRows(snap, { board }));
+    assert.deepEqual(byCls(el, 'dash-status').map((s) => [s.textContent, s.className]), [
+      ['●', 'dash-status act st-busy'],
+      ['?', 'dash-status act st-ask'],
+      ['✕ 1', 'dash-status act st-off'],
+    ]);
+    assert.deepEqual(byCls(el, 'dash-warn').map((s) => s.textContent), ['? 결정']);
+  });
+});
+
+test('style.css: activity colours are theme tokens (dark and light), one class per state; the old tab badge is gone', () => {
+  const css = readFileSync(new URL('../../src/style.css', import.meta.url), 'utf8');
+  const block = (sel) => {
+    const at = css.indexOf(`${sel} {`);
+    assert.ok(at >= 0, sel);
+    return css.slice(at, css.indexOf('}', at));
+  };
+  for (const t of ['--st-attn', '--st-ask', '--st-off', '--st-wait', '--st-busy']) {
+    assert.match(block(':root'), new RegExp(`${t}:`), `dark ${t}`);
+    assert.match(block(':root[data-theme="light"]'), new RegExp(`${t}:`), `light ${t}`);
+  }
+  for (const [cls, tok] of [['attn', 'attn'], ['ask', 'ask'], ['off', 'off'], ['starting', 'wait'], ['busy', 'busy'], ['idle', 'wait']]) {
+    assert.match(css, new RegExp(`\\.st-${cls}[^{]*\\{[^}]*var\\(--st-${tok}\\)`), `.st-${cls}`);
+  }
+  assert.ok(!css.includes('.tab-badge'), 'the old tab ⚠ badge rule is gone');
+});
+
+test('app.js: one board cache — board-changed → board_status (once more after, if asked meanwhile); headers, tab bars and sidebar get it', () => {
+  const src = readFileSync(new URL('../../src/app.js', import.meta.url), 'utf8');
+  assert.match(src, /api\.on\('board-changed', refreshBoard\)/);
+  const at = src.indexOf('function refreshBoard()');
+  assert.ok(at > 0, 'refreshBoard');
+  const body = src.slice(at, src.indexOf('\n}\n', at));
+  assert.match(body, /\.boardStatus\(\)/);
+  assert.match(body, /boardAgain = true/, 'a request while one is in flight runs once more after');
+  assert.match(body, /renderMarks\(\)/);
+  assert.match(src, /syncPane\(pane, \{[^}]*entry: boardEntryOf\(pane\.id\)/);
+  assert.match(src, /renderGroupChrome\(groupsEl, ws, \{[^}]*\bboard\b/);
+  assert.match(src, /renderSidebar\(\$\('sidebar'\), ws, \{[^}]*\bboard\b/);
 });

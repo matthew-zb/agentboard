@@ -105,11 +105,12 @@ export function paneLabel(pane) {
   }
 }
 
-const entryOf = (board, id) => {
+/** The board_status() entry of a pane, or null (no board yet, no hook seen for it). */
+export function boardEntry(board, id) {
   const panes = board && typeof board === 'object' ? board.panes : null;
   const e = panes && typeof panes === 'object' ? panes[id] : null;
   return e && typeof e === 'object' ? e : null;
-};
+}
 
 /**
  * The tab's icon: the most urgent activity among its panes (Manager, lead, members, claude
@@ -123,7 +124,7 @@ export function tabActivity(tab, panes, board, nowMs = Date.now()) {
   const lines = [];
   for (const id of leafIds(tab.layout)) {
     const p = panes && panes[id];
-    const a = paneActivity(p, entryOf(board, id), nowMs);
+    const a = paneActivity(p, boardEntry(board, id), nowMs);
     if (!a) continue;
     lines.push(`${paneLabel(p)}  ${a.title}`);
     if (!top || a.rank < top.rank) top = a;

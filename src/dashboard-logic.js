@@ -4,6 +4,7 @@
 // No DOM, no Tauri: unit-tested in Node. The view (not built yet) draws these rows.
 import { leafIds } from './layout.js';
 import { inboxFocusView } from './focus-logic.js';
+import { paneActivity } from './status-logic.js';
 
 /** Context size above this is shown as too large (the cap the psmux session board used). */
 export const CONTEXT_CAP = 400000;
@@ -106,10 +107,11 @@ function orderedPanes(ws, t, board) {
  * `board_status()`: one entry per role tab — dispatcher, handover, then Manager tabs in reading
  * order (groups → tabs) — `{tab, group, name, role, inbox: counts, rows, hidden: 0}`; a row per
  * agent pane `{pane, tab, group, name, role, team, sessionName, depth (0 standing · 1 lead ·
- * 2 member), status, attention, reason, idle, lastPrompt, lastReply, context, model, updatedAt}`.
+ * 2 member), status, attention, reason, activity, idle, lastPrompt, lastReply, context, model,
+ * updatedAt}` (`activity` = status-logic paneActivity: the mark the pane's header and tab show).
  * Plain tabs (role 'plain') come last and only when a pane of theirs has a board entry (D3b).
  */
-export function dashboardRows(snapshot, { inbox = [], board = null, focus = null } = {}) {
+export function dashboardRows(snapshot, { inbox = [], board = null, focus = null, nowMs = Date.now() } = {}) {
   const ws = snapshot && (snapshot.workspace || snapshot);
   if (!ws || !ws.groups || !ws.groupLayout || !ws.tabs || !ws.panes) return [];
   const counts = inboxOpenCounts(inbox, focus);
@@ -132,6 +134,7 @@ export function dashboardRows(snapshot, { inbox = [], board = null, focus = null
         status: p.status || {},
         attention: !!p.attention,
         reason: p.attentionReason || null,
+        activity: paneActivity(p, boardEntry(board, p.id), nowMs),
         ...boardFields(board, p.id),
       }));
       if (role === 'plain' && !rows.length) continue; // no claude session there

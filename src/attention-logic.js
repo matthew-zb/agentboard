@@ -9,8 +9,10 @@ export const REASON_SHOW = 20;
 /**
  * Tabs with an attention pane whose tab bar is off screen (their group is hidden, e.g. by a
  * group maximize), in reading order (groups → tabs). Accepts a Snapshot or a bare Workspace.
- * Returns `{group, tab, name, pane, reason?}[]`: `pane` = the tab's first attention pane (the
- * click / jump target), `reason` = the first attention reason in the tab, if any.
+ * Returns `{group, tab, name, pane, kind, reason?}[]`: `kind` = 'question' when every attention
+ * pane of the tab waits for an answer (attentionKind 'question'), else 'attention' (permission ·
+ * trust · bell · no kind); `pane` = the first attention pane of that kind (the click / jump
+ * target), `reason` = the first attention reason among them, if any.
  * Prompt warnings are not "needs the user" and are not listed.
  */
 export function hiddenAttentionTabs(snapshot) {
@@ -28,8 +30,10 @@ export function hiddenAttentionTabs(snapshot) {
         .map((id) => ws.panes[id])
         .filter((p) => p && p.attention);
       if (!flagged.length) continue;
-      const entry = { group: gid, tab: tid, name: t.name, pane: flagged[0].id };
-      const withReason = flagged.find((p) => p.attentionReason);
+      const held = flagged.filter((p) => p.attentionKind !== 'question');
+      const pick = held.length ? held : flagged;
+      const entry = { group: gid, tab: tid, name: t.name, pane: pick[0].id, kind: held.length ? 'attention' : 'question' };
+      const withReason = pick.find((p) => p.attentionReason);
       if (withReason) entry.reason = withReason.attentionReason;
       out.push(entry);
     }
@@ -43,4 +47,16 @@ export function statusEntryText(entry) {
   const chars = [...entry.reason];
   const r = chars.length > REASON_SHOW ? `${chars.slice(0, REASON_SHOW).join('')}…` : entry.reason;
   return `${entry.name}(${r})`;
+}
+
+/**
+ * The status bar list split by head symbol, like the tab icons: `{sym, cls, entries}[]` — ⚠
+ * (kind 'attention') first, then ? (kind 'question'); empty groups left out.
+ */
+export function attentionGroups(entries) {
+  const list = Array.isArray(entries) ? entries : [];
+  return [
+    { sym: '⚠', cls: 'st-attn', entries: list.filter((e) => e.kind !== 'question') },
+    { sym: '?', cls: 'st-ask', entries: list.filter((e) => e.kind === 'question') },
+  ].filter((g) => g.entries.length);
 }
