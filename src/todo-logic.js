@@ -4,6 +4,7 @@
 // Enter 대상·완료 확인 정책.
 // 상태(2026-12-01 개편): 등록 = 대기, 진행·보류·완료는 사용자 말(dispatcher)로만.
 // No DOM, no Tauri: unit-tested in Node. todo.js draws.
+import { stateLabel } from './inbox-logic.js';
 
 const MIN = 60000;
 const ms = (iso) => {
@@ -150,6 +151,33 @@ export function prUrlOf(todo, item, since = todo && todo.started) {
   const note = latestNote(item, since);
   const link = note && prSegments(note.text).find((s) => s.pr != null);
   return link ? link.url : null;
+}
+
+const TODO_STATE = { waiting: '대기', active: '진행', held: '보류', done: '완료' };
+/** Korean label of a todo state (any other state counts as 대기, as todoCards groups it). */
+export const todoStateLabel = (state) => TODO_STATE[state] || TODO_STATE.waiting;
+
+export const DETAIL_NO_TEXT = '없음 — 인박스 항목을 보세요';
+
+/**
+ * What the selected list line shows when it opens (K5): `지시` (the whole text, its lines kept),
+ * `담당`, `상태`, `등록` (time only today), `시작` (once started), `인박스` (title · state; the item
+ * gone → 찾을 수 없음(삭제됨), the inbox not read yet → 읽는 중…), and the item's newest progress
+ * note at any time (since = null: also before the start — the same note whose PR `p` opens).
+ */
+export function todoDetail(todo, item, { today = '', itemsReady = true } = {}) {
+  const text = String(todo.text ?? '').replace(/\s+$/, '');
+  const lines = [
+    { label: '지시', text: text.trim() ? text : DETAIL_NO_TEXT },
+    { label: '담당', text: String(todo.owner ?? '') },
+    { label: '상태', text: todoStateLabel(todo.state) },
+    { label: '등록', text: clockText(todo.added, today) || '—' },
+  ];
+  const started = clockText(todo.started, today);
+  if (started) lines.push({ label: '시작', text: started });
+  const where = item ? `${item.title ?? ''} · ${stateLabel(item.state)}` : itemsReady ? '찾을 수 없음(삭제됨)' : '읽는 중…';
+  lines.push({ label: '인박스', text: where });
+  return { lines, note: item ? latestNote(item, null) : null };
 }
 
 // j/k move in the list, h/l (←/→) pick the card or the list, Tab swaps them, p opens the PR; nothing

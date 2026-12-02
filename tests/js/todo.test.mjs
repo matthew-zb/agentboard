@@ -1036,3 +1036,121 @@ test('mounted p: the card / the selected line opens its PR; none → a toast; th
     teardownTodo(t, v);
   }
 });
+
+// ---- K5 (brief 12-02 12:17): the selected list line opens in place
+import { todoDetail } from '../../src/todo-logic.js';
+
+const noteAt = (at, text, who = 'billing') => ({ at, who, kind: { type: 'note' }, text });
+const pairs = (d) => d.lines.map((l) => [l.label, l.text]);
+
+test('todoDetail: waiting with an instruction — 지시 in full, 담당, 상태, 등록 (today: time only), 인박스, the latest note', () => {
+  const t = { id: 'w1', title: '6. Keep-alive 점검', text: '로그 3일치 확인\n  - 끊김 시각 정리', owner: 'RTCmod', item: 'i4', state: 'waiting', added: '2026-11-30T08:00:00+09:00', started: null };
+  const item = { title: 'Keep-alive 끊김', state: 'new', timeline: [noteAt('2026-11-29T18:00:00+09:00', '먼저 쓴 노트', 'RTCmod'), noteAt('2026-11-30T10:30:00+09:00', '대기 중에\n쓴 노트', 'RTCmod')] };
+  const d = todoDetail(t, item, { nowMs: Date.parse('2026-11-30T11:00:00+09:00'), today: '2026-11-30' });
+  assert.deepEqual(pairs(d), [
+    ['지시', '로그 3일치 확인\n  - 끊김 시각 정리'],
+    ['담당', 'RTCmod'],
+    ['상태', '대기'],
+    ['등록', '08:00'],
+    ['인박스', 'Keep-alive 끊김 · 새 항목'],
+  ]);
+  assert.deepEqual(d.note, { at: '2026-11-30T10:30:00+09:00', text: '대기 중에 쓴 노트' }, 'a note from before any start shows');
+});
+
+test('todoDetail: active — empty instruction points at the inbox item, 등록 on another day, 시작', () => {
+  const t = { id: 't1', title: '정산 재실행', text: '  ', owner: 'billing', item: 'i1', state: 'active', added: '2026-11-29T16:40:00+09:00', started: '2026-11-30T09:00:00+09:00' };
+  const item = { title: '정산', state: 'in_progress', timeline: [noteAt('2026-11-30T10:30:00+09:00', 'PR https://github.com/a/b/pull/12 올림')] };
+  const d = todoDetail(t, item, { nowMs: Date.parse('2026-11-30T11:00:00+09:00'), today: '2026-11-30' });
+  assert.deepEqual(pairs(d), [
+    ['지시', '없음 — 인박스 항목을 보세요'],
+    ['담당', 'billing'],
+    ['상태', '진행'],
+    ['등록', '11-29 16:40'],
+    ['시작', '09:00'],
+    ['인박스', '정산 · 진행 중'],
+  ]);
+  assert.equal(d.note.text, 'PR https://github.com/a/b/pull/12 올림');
+});
+
+test('todoDetail: the item is gone (deleted) / not read yet; 보류 · 완료 labels; unreadable 등록', () => {
+  const t = { id: 't2', title: '배포', text: 'x', owner: 'ops', item: 'gone', state: 'held', added: 'x', started: '2026-11-30T09:00:00+09:00' };
+  const d = todoDetail(t, undefined, { nowMs: Date.parse('2026-11-30T11:00:00+09:00'), today: '2026-11-30' });
+  assert.deepEqual(pairs(d).map((p) => p[0]), ['지시', '담당', '상태', '등록', '시작', '인박스']);
+  assert.equal(d.lines[2].text, '보류');
+  assert.equal(d.lines[3].text, '—');
+  assert.equal(d.lines[5].text, '찾을 수 없음(삭제됨)');
+  assert.equal(d.note, null);
+  const loading = todoDetail(t, undefined, { nowMs: 0, today: '', itemsReady: false });
+  assert.equal(loading.lines[5].text, '읽는 중…', 'before inbox_list answers: not 「삭제됨」');
+  assert.equal(todoDetail({ ...t, state: 'done' }, undefined, { nowMs: 0, today: '' }).lines[2].text, '완료');
+});
+
+const K5_TODOS = (() => {
+  const base = { heldMs: 0, heldSince: null, ended: null, added: '2026-11-30T08:00:00+09:00' };
+  return [
+    { ...base, id: 't1', title: '23) 정산 재실행', text: '', owner: 'billing', item: 'i1', state: 'active', started: '2026-11-30T09:00:00+09:00' },
+    { ...base, id: 't2', title: '배포 확인', text: '보류 사유 확인', owner: 'ops', item: 'i2', state: 'held', started: '2026-11-30T09:00:00+09:00', heldSince: '2026-11-30T10:10:00+09:00' },
+    { ...base, id: 't3', title: '6. Keep-alive 점검', text: '첫 줄\n둘째 줄', owner: 'RTCmod', item: 'i4', state: 'waiting', started: null },
+  ];
+})();
+const K5_ITEMS = {
+  i1: { title: '정산', state: 'in_progress', timeline: [noteAt('2026-11-30T10:30:00+09:00', 'PR https://github.com/a/b/pull/12 올림')] },
+  i4: { title: 'Keep-alive', state: 'new', timeline: [] },
+};
+const K5_AT = { nowMs: Date.parse('2026-11-30T11:00:00+09:00'), today: '2026-11-30' };
+
+test('view: focus on the list → only the selected line opens (line kept, detail below); the card side → none', () => {
+  const root = buildTodo(fakeDoc(), { todos: K5_TODOS, items: K5_ITEMS, selected: 't3', focus: 'list', ...K5_AT });
+  const rows = rowsOf(root);
+  assert.deepEqual(rows.map((r) => byClass(r, 'todo-detail').length), [0, 0, 1]);
+  assert.deepEqual(rows.map((r) => r.classList.contains('open')), [false, false, true]);
+  const open = rows[2];
+  assert.equal(byClass(open, 'todo-line')[0].textContent, '○ 6번 Keep-alive 점검 · RTCmod · 등록 오늘', 'the one line stays on top');
+  const detail = byClass(open, 'todo-detail')[0];
+  assert.deepEqual(byClass(detail, 'todo-dlabel').map((e) => e.textContent), ['지시', '담당', '상태', '등록', '인박스']);
+  assert.equal(byClass(detail, 'todo-dtext')[0].textContent, '첫 줄\n둘째 줄', 'the instruction in full, lines kept');
+  assert.equal(byClass(detail, 'todo-note').length, 0, 'no note on the item → no ↳ line');
+  const card = buildTodo(fakeDoc(), { todos: K5_TODOS, items: K5_ITEMS, selected: 't3', focus: 'card', ...K5_AT });
+  assert.equal(byClass(card, 'todo-detail').length, 0);
+  const none = buildTodo(fakeDoc(), { todos: K5_TODOS, items: K5_ITEMS, selected: 't3', ...K5_AT });
+  assert.equal(byClass(none, 'todo-detail').length, 0, 'no focus (not mounted / unfocused) → none');
+});
+
+test('view: the opened line shows the same PR in its ↳ note that p opens (since = null)', () => {
+  const root = buildTodo(fakeDoc(), { todos: K5_TODOS, items: K5_ITEMS, selected: 't1', focus: 'list', ...K5_AT });
+  const detail = byClass(rowsOf(root)[0], 'todo-detail')[0];
+  const note = byClass(detail, 'todo-note')[0];
+  assert.ok(note.textContent.startsWith('↳ 10:30 '), note.textContent);
+  const a = byClass(note, 'todo-pr')[0];
+  assert.equal(a.textContent, 'PR #12');
+  assert.equal(a.dataset.url, prUrlOf(K5_TODOS[0], K5_ITEMS.i1, null));
+  assert.match(a.title, /\(p\)$/);
+});
+
+test('mounted: the opened line follows j/k on the list, closes on the card side; p opens the PR it shows; a click = the keys', async () => {
+  const t = setupTodo();
+  const v = mountTodo('todo-pane');
+  try {
+    await settle();
+    const root = v.el;
+    const opened = () => rowsOfList(root).filter((r) => byClass(r, 'todo-detail').length).map((r) => r.dataset.id);
+    assert.deepEqual(opened(), [], 'the card side has the keys first');
+    press(root, 'KeyL');
+    assert.deepEqual(opened(), ['t1']);
+    press(root, 'KeyJ');
+    assert.deepEqual(opened(), ['t2']);
+    press(root, 'KeyK');
+    assert.deepEqual(opened(), ['t1']);
+    const shown = byClass(byClass(root, 'todo-detail')[0], 'todo-pr')[0];
+    press(root, 'KeyP');
+    assert.deepEqual(t.urls, [shown.dataset.url]);
+    press(root, 'KeyH');
+    assert.deepEqual(opened(), []);
+    mouse(root, rowsOfList(root)[1]);
+    assert.deepEqual(opened(), ['t2']);
+    press(root, 'Enter');
+    assert.deepEqual(t.opened, [['i2', 'todo-pane']], 'Enter still opens the inbox item');
+  } finally {
+    teardownTodo(t, v);
+  }
+});

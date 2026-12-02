@@ -24,6 +24,7 @@ import {
   latestNote,
   prSegments,
   prUrlOf,
+  todoDetail,
   todoKeyAction,
   msToNextMinute,
 } from './todo-logic.js';
@@ -84,22 +85,37 @@ function runningCard(doc, todo, { items, nowMs, today }) {
   card.append(head, title, time);
   // ↳ 10:30 the owner Manager's latest progress note since the todo started (PR links shortened)
   const note = latestNote(item, todo.started);
-  if (note) {
-    const line = el(doc, 'div', 'todo-note');
-    line.appendChild(doc.createTextNode(`↳ ${clockText(note.at, today)} `));
-    for (const s of prSegments(note.text)) {
-      if (s.pr == null) {
-        line.appendChild(el(doc, 'span', '', s.text));
-        continue;
-      }
-      const a = el(doc, 'a', 'todo-pr', `PR #${s.pr}`);
-      a.dataset.url = s.url; // no href: the WebView never navigates, mousedown opens the browser
-      a.title = `${s.url} (p)`;
-      line.appendChild(a);
-    }
-    card.appendChild(line);
-  }
+  if (note) card.appendChild(noteLine(doc, note, today));
   return card;
+}
+
+/** `↳ 10:30 text` with PR links shortened to `PR #n` (mousedown or p opens the browser). */
+function noteLine(doc, note, today) {
+  const line = el(doc, 'div', 'todo-note');
+  line.appendChild(doc.createTextNode(`↳ ${clockText(note.at, today)} `));
+  for (const s of prSegments(note.text)) {
+    if (s.pr == null) {
+      line.appendChild(el(doc, 'span', '', s.text));
+      continue;
+    }
+    const a = el(doc, 'a', 'todo-pr', `PR #${s.pr}`);
+    a.dataset.url = s.url; // no href: the WebView never navigates, mousedown opens the browser
+    a.title = `${s.url} (p)`;
+    line.appendChild(a);
+  }
+  return line;
+}
+
+/** The opened line's details (K5): label · value lines, then the ↳ note. */
+function detailBox(doc, detail, today) {
+  const box = el(doc, 'div', 'todo-detail');
+  for (const l of detail.lines) {
+    const r = el(doc, 'div', 'todo-dl');
+    r.append(el(doc, 'span', 'todo-dlabel', l.label), el(doc, 'span', 'todo-dtext', l.text));
+    box.appendChild(r);
+  }
+  if (detail.note) box.appendChild(noteLine(doc, detail.note, today));
+  return box;
 }
 
 const ROW_ICON = { active: '▶', held: '⏸', waiting: '○', done: '✅' };
@@ -120,9 +136,10 @@ function rowTail(todo, kind, { nowMs, today }) {
  * One list line: `▶ 6번 제목 · 담당` · `⏸ … · 담당 · 보류` · `○ … · 담당 · 등록 오늘|N일` (dimmed) ·
  * `✅ … · 담당 · 걸린 시간 … · 10:40 끝`; an unfinished one whose inbox item is close_proposed gets
  * ` · 종료 제안` (warn, like the card) before the owner. No note, no timer; hover = the line with the
- * whole title.
+ * whole title. The selected line while the list has the keys opens in place (K5, `open`): the line
+ * in `.todo-line`, then `.todo-detail` ({@link todoDetail}).
  */
-function listRow(doc, todo, { items, selected, nowMs, today }) {
+function listRow(doc, todo, { items, selected, nowMs, today, focus, itemsReady }) {
   const kind = Object.hasOwn(ROW_ICON, todo.state) ? todo.state : 'waiting'; // as todoCards groups
   const row = el(doc, 'div', `todo-row ${kind}`);
   row.classList.toggle('sel', todo.id === selected);
@@ -132,8 +149,18 @@ function listRow(doc, todo, { items, selected, nowMs, today }) {
   const item = items && items[todo.item];
   const proposed = kind !== 'done' && !!item && item.state === 'close_proposed';
   const mark = proposed ? [' · ', el(doc, 'span', 'todo-close', '종료 제안')] : [];
-  row.append(`${ROW_ICON[kind]} `, ...numberSpan(doc, no), `${no == null ? '' : ' '}${rest}`, ...mark, tail);
-  row.title = `${ROW_ICON[kind]} ${todo.title ?? ''}${proposed ? ' · 종료 제안' : ''}${tail}`;
+  const parts = [`${ROW_ICON[kind]} `, ...numberSpan(doc, no), `${no == null ? '' : ' '}${rest}`, ...mark, tail];
+  const hover = `${ROW_ICON[kind]} ${todo.title ?? ''}${proposed ? ' · 종료 제안' : ''}${tail}`;
+  if (focus !== 'list' || todo.id !== selected) {
+    row.append(...parts);
+    row.title = hover;
+    return row;
+  }
+  row.classList.add('open');
+  const line = el(doc, 'div', 'todo-line');
+  line.append(...parts);
+  line.title = hover;
+  row.append(line, detailBox(doc, todoDetail(todo, item, { today, itemsReady }), today));
   return row;
 }
 
@@ -146,7 +173,7 @@ function listRow(doc, todo, { items, selected, nowMs, today }) {
  * and — when `showDone` — the done lines, newest end first. Rows carry `data-id` and
  * `active|held|waiting|done` + `sel`; the side named by `focus` gets `focus`.
  */
-export function buildTodo(doc, { todos = [], items = {}, selected = null, showDone = false, nowMs = Date.now(), today = '', error = null, focus = null } = {}) {
+export function buildTodo(doc, { todos = [], items = {}, selected = null, showDone = false, nowMs = Date.now(), today = '', error = null, focus = null, itemsReady = true } = {}) {
   const root = el(doc, 'div', 'todo');
   const { current, open, done, counts } = todoCards(todos);
   const head = todoHeadline(counts);
@@ -157,7 +184,7 @@ export function buildTodo(doc, { todos = [], items = {}, selected = null, showDo
     root.appendChild(el(doc, 'div', 'todo-empty', TODO_EMPTY));
     return root;
   }
-  const ctx = { items, selected, nowMs, today };
+  const ctx = { items, selected, nowMs, today, focus, itemsReady };
   const cardSide = el(doc, 'div', 'todo-side todo-cardside');
   cardSide.appendChild(current ? runningCard(doc, current, ctx) : el(doc, 'div', 'todo-card-empty', TODO_CARD_EMPTY));
   const listSide = el(doc, 'div', 'todo-side todo-listside');
@@ -244,6 +271,7 @@ export function mountTodo(paneId) {
       today: st.today,
       error: st.error,
       focus: st.side,
+      itemsReady: st.itemsVersion >= 0, // before inbox_list answers: 「읽는 중…」, not 「삭제됨」
     });
     root.replaceChildren(view);
     [root, ...SCROLLERS.map((q) => root.querySelector(q))].forEach((n, i) => n && (n.scrollTop = scrolls[i]));

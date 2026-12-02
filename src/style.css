@@ -413,6 +413,13 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .todo-row.sel { background: var(--chrome-2); }
 .todo-side.focus .todo-row.sel { background: var(--sel); opacity: 1; }
 .todo-done-toggle { flex: none; color: var(--muted); cursor: pointer; padding: 2px 6px; }
+/* K5: the selected line (list has the keys) opens in place — the one line on top, the details below */
+.todo-row.open { white-space: normal; opacity: 1; }
+.todo-row.open .todo-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.todo-detail { margin: 3px 0 2px 14px; padding: 3px 8px; display: flex; flex-direction: column; gap: 1px; background: var(--bg); color: var(--text); border-left: 2px solid var(--accent); border-radius: 0 3px 3px 0; cursor: default; }
+.todo-dl { display: flex; gap: 8px; min-width: 0; }
+.todo-dlabel { flex: 0 0 3em; color: var(--muted); }
+.todo-dtext { flex: 1; min-width: 0; white-space: pre-wrap; word-break: break-word; }
 .todo-empty, .todo-error { color: var(--muted); padding: 8px; }
 @container todo (width < 520px) {
   .todo-split { flex-direction: column; }
