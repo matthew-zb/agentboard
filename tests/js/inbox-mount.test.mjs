@@ -2,7 +2,7 @@
 // (or the 「읽음」 button) toggles read / unread, and none of it moves the item in the list.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mountInbox } from '../../src/inbox.js';
+import { mountInbox, configureInbox } from '../../src/inbox.js';
 
 /** A small DOM: elements with classes, data-*, children, events and `.a.b` / `tag.a[data-x]` selectors. */
 function fakeDocument() {
@@ -215,6 +215,63 @@ test('opening an item never marks it read; Space and the 읽음 button toggle it
   await settle();
   assert.deepEqual(order(m), ['d', 'a', 'b', 'c']);
   m.dispose();
+  delete globalThis.document;
+  delete globalThis.__TAURI__;
+});
+
+test('c (종료) on any open item (12-02): a new item asks with 「종료 제안 전」 and closes; a done one says 이미 완료', async () => {
+  const t = setup([item('a', '12:00', 'new', true), item('b', '11:00', 'done', true)]);
+  const asked = [];
+  const toasts = [];
+  configureInbox({
+    confirm: async (msg, opts) => (asked.push([msg, opts]), true),
+    toast: (msg) => toasts.push(msg),
+  });
+  const m = mountInbox();
+  await settle();
+  assert.deepEqual(order(m), ['a'], 'done hidden by default');
+  press(m, 'KeyC');
+  await settle();
+  assert.equal(asked.length, 1);
+  assert.ok(asked[0][0].includes('\n종료 제안 전입니다 — 그래도 종료합니다.\n'), asked[0][0]);
+  assert.equal(asked[0][1].enterYes, false, 'Enter is not yes — Y only');
+  assert.deepEqual(t.calls.filter((c) => c[0] === 'inbox_confirm_done').map((c) => c[1].id), ['a']);
+  assert.ok(toasts.includes('완료로 바꿨습니다'), toasts.join(' / '));
+  // a done item: refused in the applet with the same words as the backend, nothing asked
+  press(m, 'KeyH');
+  await settle();
+  press(m, 'KeyJ');
+  await settle();
+  press(m, 'KeyC');
+  await settle();
+  assert.equal(asked.length, 1);
+  assert.equal(toasts.at(-1), '이미 완료된 항목입니다');
+  assert.equal(t.calls.filter((c) => c[0] === 'inbox_confirm_done').length, 1);
+  m.dispose();
+  configureInbox({ confirm: async () => false, toast: (msg) => console.error('[agentboard]', msg) });
+  delete globalThis.document;
+  delete globalThis.__TAURI__;
+});
+
+test('d (삭제): the dialog says it cannot be undone (Y only), then 「삭제했습니다」 (12-02)', async () => {
+  const t = setup([item('a', '12:00', 'new', true)]);
+  const asked = [];
+  const toasts = [];
+  configureInbox({
+    confirm: async (msg, opts) => (asked.push([msg, opts]), true),
+    toast: (msg) => toasts.push(msg),
+  });
+  const m = mountInbox();
+  await settle();
+  press(m, 'KeyD');
+  await settle();
+  assert.equal(asked.length, 1);
+  assert.ok(asked[0][0].includes('되돌릴 수 없습니다') && !asked[0][0].includes('보관'), asked[0][0]);
+  assert.equal(asked[0][1].enterYes, false, 'Enter is not yes — Y only');
+  assert.deepEqual(t.calls.filter((c) => c[0] === 'inbox_delete').map((c) => c[1].id), ['a']);
+  assert.deepEqual(toasts, ['삭제했습니다']);
+  m.dispose();
+  configureInbox({ confirm: async () => false, toast: (msg) => console.error('[agentboard]', msg) });
   delete globalThis.document;
   delete globalThis.__TAURI__;
 });

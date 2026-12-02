@@ -55,16 +55,16 @@ export function keyAction(e) {
 }
 
 /**
- * Whether `action` is available for `item`: `close` (종료 확인) only for close_proposed;
- * todo (할일로) / save / issue for any item that is not done (`issue` also needs no linked issue);
- * delete (삭제) and read (읽음 on / off, Space) for any item.
+ * Whether `action` is available for `item`: `close` (종료 — 직접 종료, 12-02: no close proposal
+ * needed), todo (할일로) / save / issue for any item that is not done (`issue` also needs no
+ * linked issue); delete (삭제) and read (읽음 on / off, Space) for any item.
  */
 export function canDo(action, item) {
   if (!item) return false;
   const open = item.state !== 'done';
   switch (action) {
     case 'close':
-      return item.state === 'close_proposed';
+      return open;
     case 'todo':
       return open && !item.ownerMissing;
     case 'save':
@@ -181,12 +181,25 @@ export function splitTodoInput(raw, itemTitle) {
 }
 
 /**
- * 「종료 확인 (c)」 dialog. `endedTodos` = the item's unfinished todos the confirm also ends
- * (todo-logic todosEndedByConfirm — 0 when the policy is off, null when todo_list was unreadable).
+ * 「종료 (c)」 dialog. `endedTodos` = the item's unfinished todos the close also ends (todo-logic
+ * todosEndedByConfirm — 0 when the policy is off, null when todo_list was unreadable). `state` =
+ * the item's state: before a close proposal (new / in_progress) the second line says so (12-02).
  */
-export function closeConfirmText(title, endedTodos) {
+export function closeConfirmText(title, endedTodos, state) {
   const n = Number(endedTodos) || 0;
-  return `'${title}' 항목을 완료로 바꿀까요?\n${n > 0 ? `끝나지 않은 할일 ${n}건도 완료됩니다.\n` : ''}담당 Manager에게 알립니다.`;
+  const early = state === 'new' || state === 'in_progress' ? '종료 제안 전입니다 — 그래도 종료합니다.\n' : '';
+  return `'${title}' 항목을 완료로 바꿀까요?\n${early}${n > 0 ? `끝나지 않은 할일 ${n}건도 완료됩니다.\n` : ''}담당 Manager에게 알립니다.`;
+}
+
+/**
+ * 「삭제 (d)」 dialog (12-02: the record goes for good, no archive copy). `open` = the item is not
+ * done — its todos leave too and the owner Manager is told.
+ */
+export function deleteConfirmText(title, open) {
+  return (
+    `'${title}' 항목을 삭제할까요?\n기록이 완전히 지워지고 되돌릴 수 없습니다.` +
+    (open ? '\n연결된 할일도 함께 빠지고 담당 Manager에게 알립니다.' : '')
+  );
 }
 
 /** 경로: how the item reached its owner. */

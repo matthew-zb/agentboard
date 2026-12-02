@@ -601,7 +601,7 @@ pub fn first_message(t: &Todo) -> String {
 /// underway (진행·보류) todos that went with it — waiting ones were never sent.
 pub fn item_deleted_message(it: &crate::inbox::InboxItem, cancelled: &[Todo]) -> String {
     let mut m = format!(
-        "[AgentBoard] 인박스 항목 삭제 — 항목 {} ({}): {}\n사용자가 이 항목을 삭제했다(보관). 이 항목 일은 멈춘다.",
+        "[AgentBoard] 인박스 항목 삭제 — 항목 {} ({}): {}\n사용자가 이 항목을 삭제했다(기록 삭제). 이 항목 일은 멈춘다.",
         it.id,
         one_line(&it.owner_name),
         one_line(&it.title)

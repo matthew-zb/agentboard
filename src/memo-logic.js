@@ -53,12 +53,14 @@ const READ_KEYS = {
   KeyG: 'top',
   Home: 'top',
   End: 'bottom',
+  KeyF: 'links',
 };
 const SCROLLS = new Set(['scrollDown', 'scrollUp']);
 
 /**
  * Memo action for a keydown (by `KeyboardEvent.code`), or null. `mode`: 'read' | 'edit'.
- * read: e edit, r reload, j/k/↑↓ scroll, g/G top/bottom (Shift only for G). edit: Ctrl+Enter
+ * read: e edit, r reload, j/k/↑↓ scroll, g/G top/bottom (Shift only for G), f pick a link
+ * (12-02). edit: Ctrl+Enter
  * save, Esc cancel; every other key is typing (null). IME composition and Alt/Meta chords (app
  * shortcuts, taken by the key router first) are never memo keys; a held key repeats only scrolling.
  */

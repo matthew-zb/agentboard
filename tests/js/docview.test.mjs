@@ -22,6 +22,8 @@ import {
   imgAltText,
   mermaidId,
   rewriteMermaidRefs,
+  linkChoices,
+  docLinks,
 } from '../../src/docview-logic.js';
 import { docChoices, paletteItems } from '../../src/overlay-logic.js';
 
@@ -395,4 +397,58 @@ test('watchMermaidTheme: one observer on data-theme; fires only when the mermaid
   set(undefined); // back to dark
   assert.equal(calls, 2);
   assert.equal(watchMermaidTheme(root, () => {}, undefined), null, 'no MutationObserver (Node) → nothing');
+});
+
+test('f = 링크 고르기 (12-02, audit A2): plain f only, never repeated', () => {
+  assert.equal(docKeyAction(key('KeyF')), 'links');
+  assert.equal(docKeyAction(key('KeyF', { shiftKey: true })), null);
+  assert.equal(docKeyAction(key('KeyF', { ctrlKey: true })), null);
+  assert.equal(docKeyAction(key('KeyF', { altKey: true })), null);
+  assert.equal(docKeyAction(key('KeyF', { isComposing: true })), null);
+  assert.equal(docKeyAction(key('KeyF', { repeat: true })), null, 'a held f opens the list once');
+});
+
+test('linkChoices: label = link text (else href), hint/value = href; duplicates and empty hrefs out', () => {
+  const out = linkChoices([
+    { text: '설치', href: '01-install.md' },
+    { text: '', href: 'https://x' },
+    { text: '설치', href: '01-install.md' },
+    { text: 'a', href: '' },
+  ]);
+  assert.deepEqual(out, [
+    { label: '설치', hint: '01-install.md', value: '01-install.md' },
+    { label: 'https://x', hint: 'https://x', value: 'https://x' },
+  ]);
+  // anchors stay (same-document jumps); the same href with other words is another row;
+  // whitespace in the text is folded; document order kept
+  assert.deepEqual(
+    linkChoices([{ text: ' 맨\n 위 ', href: '#top' }, { text: '설치 안내', href: '01-install.md' }, { text: '설치', href: '01-install.md' }]).map((c) => c.label),
+    ['맨 위', '설치 안내', '설치'],
+  );
+  assert.deepEqual(linkChoices([{ text: 'x', href: '   ' }, null, { href: 'b.md' }]), [{ label: 'b.md', hint: 'b.md', value: 'b.md' }]);
+  assert.deepEqual(linkChoices(null), []);
+});
+
+test('docLinks: every link of the rendered content in order, mermaid diagram refs left out; xlink:href read too', () => {
+  const link = (text, attrs, inMermaid = false) => ({
+    textContent: text,
+    getAttribute: (k) => attrs[k] ?? null,
+    getAttributeNS: (ns, k) => (ns === 'http://www.w3.org/1999/xlink' ? attrs[`xlink:${k}`] ?? null : null),
+    closest: (sel) => (sel === '.mermaid' && inMermaid ? {} : null),
+  });
+  const items = [
+    link('설치', { href: '01-install.md' }),
+    link('', { 'xlink:href': '#arrowhead' }, true),
+    link('도식 밖 svg', { 'xlink:href': '#sec' }),
+    link('PR', { href: 'https://github.com/x/y/pull/1' }),
+  ];
+  let asked = null;
+  const root = { querySelectorAll: (sel) => ((asked = sel), items) };
+  assert.deepEqual(docLinks(root), [
+    { text: '설치', href: '01-install.md' },
+    { text: '도식 밖 svg', href: '#sec' },
+    { text: 'PR', href: 'https://github.com/x/y/pull/1' },
+  ]);
+  assert.equal(asked, LINK_SELECTOR, 'the same elements a click treats as links');
+  assert.deepEqual(docLinks(null), []);
 });

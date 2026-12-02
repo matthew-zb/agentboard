@@ -22,6 +22,7 @@ import {
   markUnknownOwners,
   splitTodoInput,
   closeConfirmText,
+  deleteConfirmText,
 } from './inbox-logic.js';
 import { fileModeKey } from './docview-logic.js';
 import { CONFIRM_ENDS_TODOS, todosEndedByConfirm } from './todo-logic.js';
@@ -83,7 +84,7 @@ const ACTIONS = [
   ['todo', '할일로 (i)'],
   ['save', '자료 저장 (s)'],
   ['issue', '이슈 등록 (u)'],
-  ['close', '종료 확인 (c)'],
+  ['close', '종료 (c)'],
   ['delete', '삭제 (d)'],
 ];
 
@@ -533,14 +534,14 @@ export function mountInbox() {
         }),
       ),
     close: () =>
-      withItem('close', '종료 제안된 항목만 종료 확인할 수 있습니다', (item) =>
+      withItem('close', '이미 완료된 항목입니다', (item) =>
         flow(async () => {
           // the confirm also ends the item's unfinished todos (policy ②): say how many — read
           // fresh (todo_list, remote rpc too); unreadable → the dialog without that line
           const ended = CONFIRM_ENDS_TODOS
             ? await api.todoList().then((r) => todosEndedByConfirm(r && r.todos, item.id), () => null)
             : 0;
-          const ok = await deps.confirm(closeConfirmText(item.title, ended), { enterYes: false });
+          const ok = await deps.confirm(closeConfirmText(item.title, ended, item.state), { enterYes: false });
           if (!ok) return;
           const warning = await api.inboxConfirmDone(item.id);
           deps.toast('완료로 바꿨습니다', 'info');
@@ -550,13 +551,10 @@ export function mountInbox() {
     delete: () =>
       withItem('delete', '', (item) =>
         flow(async () => {
-          const open = item.state !== 'done';
-          const msg =
-            `'${item.title}' 항목을 삭제할까요?\n보관 폴더(.agentboard\\inbox\\archive)로 옮겨 목록에서 빠집니다(파일을 되돌리면 복구).` +
-            (open ? '\n연결된 할일도 함께 빠지고 담당 Manager에게 알립니다.' : '');
+          const msg = deleteConfirmText(item.title, item.state !== 'done');
           if (!(await deps.confirm(msg, { enterYes: false }))) return;
           const warnings = await api.inboxDelete(item.id);
-          deps.toast('삭제했습니다(보관)', 'info');
+          deps.toast('삭제했습니다', 'info');
           for (const w of warnings || []) deps.toast(w);
         }),
       ),

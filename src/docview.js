@@ -13,8 +13,8 @@
 // navigation away from the app and every new window).
 //
 // Keys (document pane focused; app shortcuts are handled first by the key router): j/k line,
-// Space/Shift+Space page, g/G top/bottom, / search (n/N), o table of contents, [ ] back/forward,
-// r reload. The file is polled by the backend (1 s); a change reloads keeping the scroll position.
+// Space/Shift+Space page, g/G top/bottom, / search (n/N), o table of contents, f pick a link (the
+// same path as a click), [ ] back/forward, r reload. The file is polled by the backend (1 s); a change reloads keeping the scroll position.
 // No top-level DOM access (Node-importable); the engine is imported on first use.
 import * as api from './api.js';
 import {
@@ -32,6 +32,9 @@ import {
   headingId,
   imgAltText,
   LINK_SELECTOR,
+  linkHref,
+  docLinks,
+  linkChoices,
   MERMAID_SANITIZE_CONFIG,
   mermaidAttrAllowed,
   stripCssUrls,
@@ -438,7 +441,7 @@ export function mountDoc(paneId, model) {
   const pathEl = el('span', 'doc-path', (model && model.name) || '');
   const stateEl = el('span', 'doc-state');
   const findEl = el('span', 'doc-find hidden');
-  const hint = el('span', 'doc-hint', '/ 검색 · o 목차 · [ ] 뒤/앞 · r 새로고침');
+  const hint = el('span', 'doc-hint', '/ 검색 · o 목차 · f 링크 · [ ] 뒤/앞 · r 새로고침');
   bar.append(pathEl, stateEl, findEl, hint);
   const body = el('div', 'doc-body');
   const content = el('div', 'doc-content markdown-body');
@@ -642,6 +645,16 @@ export function mountDoc(paneId, model) {
         const id = await deps.choose(`목차 — ${docTitle(st.rel)}`, st.toc.map((t) => ({ label: t.label, value: t.id })));
         if (id != null) scrollToId(id);
       }),
+    links: () =>
+      flow(async () => {
+        const choices = linkChoices(docLinks(content));
+        if (!choices.length) {
+          deps.toast('이 문서에는 링크가 없습니다', 'info');
+          return;
+        }
+        const href = await deps.choose('링크 열기 — ↑↓ · Enter · Esc', choices);
+        if (href != null && !st.disposed) followLink(href);
+      }),
     back: () => {
       if (!st.hist) return;
       const e = st.hist.back(body.scrollTop);
@@ -683,13 +696,17 @@ export function mountDoc(paneId, model) {
     e.preventDefault(); // the WebView itself never navigates (the backend refuses it as well)
     if (e.type !== 'click' || e.button !== 0) return;
     if (!content.contains(a)) return;
-    const href = a.getAttribute('href') ?? a.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
+    followLink(linkHref(a));
+  };
+
+  /** A link chosen by a click or by f: same-document jump, another .md here, http(s) outside. */
+  function followLink(href) {
     const r = resolveDocLink(st.rel || '', href);
     if (r.type === 'anchor') scrollToId(r.id);
     else if (r.type === 'doc') load(r.rel, { mode: 'push', hash: r.hash });
     else if (r.type === 'external') api.docOpenUrl(r.url).catch((err) => deps.toast(err));
     else deps.toast('이 링크는 열지 않습니다 (작업 폴더 안의 .md 와 http/https 링크만 엽니다)', 'info');
-  };
+  }
   const onDrag = (e) => e.preventDefault(); // no dragging links/images out of (or into) the view
 
   root.addEventListener('keydown', onKey);

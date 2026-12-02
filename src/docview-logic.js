@@ -64,6 +64,48 @@ function localPath(raw) {
 /** Elements whose activation could navigate: links, image-map areas, anything with an href (SVG xlink:href too). */
 export const LINK_SELECTOR = 'a, area, [href], [*|href]';
 
+const XLINK_NS = 'http://www.w3.org/1999/xlink';
+
+/** The target of link element `a`: `href`, else SVG `xlink:href`; null when it has none. */
+export function linkHref(a) {
+  if (!a) return null;
+  return a.getAttribute('href') ?? (a.getAttributeNS ? a.getAttributeNS(XLINK_NS, 'href') : null);
+}
+
+/**
+ * The links of rendered content `root` (a document body or the memo), in document order, as
+ * `[{text, href}]` for {@link linkChoices} (f = 링크 고르기, 12-02): the elements a click treats
+ * as links ({@link LINK_SELECTOR}) except inside a mermaid diagram, whose SVG keeps only `#id`
+ * references of its own (markers, gradients — {@link mermaidAttrAllowed}), never links to
+ * follow. Takes the element (no global DOM access).
+ */
+export function docLinks(root) {
+  if (!root || typeof root.querySelectorAll !== 'function') return [];
+  return [...root.querySelectorAll(LINK_SELECTOR)]
+    .filter((a) => !(a.closest && a.closest('.mermaid')))
+    .map((a) => ({ text: String(a.textContent ?? ''), href: linkHref(a) }));
+}
+
+/**
+ * The 「링크 열기」 list (`choose` options) of `links` (`[{text, href}]`, document order):
+ * label = the link text (whitespace folded; empty → the href), hint = value = the href. The same
+ * href with the same text once; anchors (`#x`, a jump in the same document) stay; empty hrefs out.
+ */
+export function linkChoices(links) {
+  const seen = new Set();
+  const out = [];
+  for (const l of Array.isArray(links) ? links : []) {
+    const href = String((l && l.href) ?? '').trim();
+    if (!href) continue;
+    const text = String((l && l.text) ?? '').replace(/\s+/g, ' ').trim();
+    const key = `${href}\n${text}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ label: text || href, hint: href, value: href });
+  }
+  return out;
+}
+
 /**
  * What a click on a link in document `currentRel` does:
  * - `{type:'anchor', id}` — `#id` in this document;
@@ -436,6 +478,7 @@ const KEYS = {
   Slash: 'search',
   KeyN: 'next',
   KeyO: 'toc',
+  KeyF: 'links',
   BracketLeft: 'back',
   BracketRight: 'forward',
   KeyR: 'reload',

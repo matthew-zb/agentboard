@@ -156,12 +156,13 @@ pub fn clear(state: &AppState) -> Result<Value, String> {
     Ok(json!({"removed": all.len(), "cancelled": underway.len(), "warnings": warnings}))
 }
 
-/// 인박스 항목 삭제 (`inbox_delete` tool / Tauri command, 2026-11-30): archive the item, take
+/// 인박스 항목 삭제 (`inbox_delete` tool / Tauri command, 2026-11-30; since 12-02 the record is
+/// removed for good, no archive copy): delete the item, take
 /// its todos out and — when the item was not done or underway todos went with it — tell the
 /// owner Manager once (`cancelled` = the underway ones). The deletion stands even when the todo
 /// list or the notice fails (warnings).
-pub fn delete_item(state: &AppState, id: &str, who: &str) -> Result<Value, String> {
-    let it = state.inbox.delete(id, who)?;
+pub fn delete_item(state: &AppState, id: &str) -> Result<Value, String> {
+    let it = state.inbox.delete(id)?;
     let mut warnings = Vec::new();
     let removed = state.todos.remove_item(id).unwrap_or_else(|e| {
         warnings.push(format!("항목은 삭제했지만 연결된 할일을 지우지 못했습니다 — {e}"));

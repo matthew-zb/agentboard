@@ -273,7 +273,7 @@ export function inboxConfirmDone(id) {
   return invoke('inbox_confirm_done', { id });
 }
 
-/** Delete (archive) an item; resolves to Korean warnings (string[]) — the deletion stands. */
+/** Delete an item (its record removed for good, 12-02); resolves to Korean warnings (string[]) — the deletion stands. */
 export function inboxDelete(id) {
   return invoke('inbox_delete', { id });
 }
