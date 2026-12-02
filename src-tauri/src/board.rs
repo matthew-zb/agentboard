@@ -969,6 +969,53 @@ mod tests {
         assert_eq!((e.asking.as_deref(), e.error.as_deref()), (None, None));
     }
 
+    /// need_user and an MCP server's input request (1e8d C3): asking without the question
+    /// window — need_user's survives the turn's end (asked, then Stop) until an answer comes
+    /// (the user's prompt or a peer/app message); the MCP one is an icon only and ends with
+    /// its dialog or the turn.
+    #[test]
+    fn need_user_and_mcp_input_ask_until_answered() {
+        let f = fixture();
+        f.spawn();
+        f.hook("UserPromptSubmit", json!({"prompt": "일 해"}));
+        crate::mcp_tools::call(&f.state, &f.caller(), "need_user", json!({"reason": "배포 승인\n필요"})).unwrap();
+        assert_eq!(f.entry().asking.as_deref(), Some("배포 승인 필요"), "the cleaned reason");
+        let att = |f: &Fx| {
+            let ws = f.state.ws.lock().unwrap();
+            let p = ws.pane_by_id(&f.pane).unwrap();
+            (p.attention, p.attention_kind)
+        };
+        assert_eq!(att(&f), (true, Some(crate::workspace::AttentionKind::Question)));
+        f.hook("Stop", json!({"last_assistant_message": "승인해 주세요"}));
+        f.hook("PostToolUse", json!({"tool_name": "AskUserQuestion"}));
+        assert_eq!(f.entry().asking.as_deref(), Some("배포 승인 필요"), "not the question window's: it stays");
+        f.hook("UserPromptSubmit", json!({"prompt": "<cross-session-message from-name=\"agentboard\">\n승인\n</cross-session-message>"}));
+        assert_eq!(f.entry().asking, None);
+        // an MCP server asks for input: asking, no attention
+        launcher_off(&f);
+        let n = |t: &str| json!({"hook_event_name": "Notification", "message": "m", "notification_type": t});
+        f.hook("Notification", n("elicitation_dialog"));
+        assert_eq!(f.entry().asking.as_deref(), Some(MCP_INPUT_LABEL));
+        assert_eq!(att(&f), (false, None), "an icon only");
+        f.hook("Notification", n("elicitation_complete"));
+        assert_eq!(f.entry().asking, None);
+        f.hook("Notification", n("elicitation_url_dialog"));
+        f.hook("Stop", json!({}));
+        assert_eq!(f.entry().asking, None, "the turn's end closes it");
+        f.hook("Notification", n("elicitation_dialog"));
+        f.hook("Notification", n("elicitation_response"));
+        assert_eq!(f.entry().asking, None);
+        // other notifications leave the board alone
+        let before = f.board_events();
+        f.hook("Notification", n("idle_prompt"));
+        assert_eq!(f.board_events(), before);
+    }
+
+    fn launcher_off(f: &Fx) {
+        let cmd = crate::workspace::WsCommand::SetAttention { pane: f.pane.clone(), on: false, reason: None, kind: None };
+        crate::launcher::execute(&f.state, cmd).unwrap();
+    }
+
     // ---- BC2: context size, nightly phase, board_status, board-changed ----
 
     fn assistant(input: u64, read: u64, created: u64) -> String {

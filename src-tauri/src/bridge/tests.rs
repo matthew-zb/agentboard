@@ -375,7 +375,7 @@ fn hooks_are_registered_on_the_router() {
         // the dashboard board wraps SessionStart/Stop/UserPromptSubmit last (each calls the
         // handler it replaces first: attention → bridge, bridge)
         ("SessionStart", crate::board::on_session_start as crate::control::HookHandler),
-        ("Notification", crate::attention::on_notification),
+        ("Notification", crate::board::on_notification), // wraps attention's (1e8d C3)
         ("Stop", crate::board::on_stop),
         ("UserPromptSubmit", crate::board::on_prompt_submit),
         // tab status (1e8d C2): board only, after the debug logger

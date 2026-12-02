@@ -2563,7 +2563,7 @@ mod tests {
         let api = tab(&ws, "api").id.clone();
         let coder = pane(&ws, "api", "coder");
         let set = |ws: &mut Workspace, on: bool, reason: Option<&str>| {
-            ws.apply(WsCommand::SetAttention { pane: coder.clone(), on, reason: reason.map(str::to_string) }, &l).unwrap();
+            ws.apply(WsCommand::SetAttention { pane: coder.clone(), on, reason: reason.map(str::to_string), kind: None }, &l).unwrap();
         };
         set(&mut ws, true, Some("  배포\n승인\u{7}  필요\u{202E} "));
         assert!(ws.panes[&coder].attention);
@@ -2585,13 +2585,66 @@ mod tests {
         assert!(ws.panes[&coder].attention_reason.is_none());
         // wire shape: camelCase, and an old command / pane without the field still parses
         let c: WsCommand = serde_json::from_str(r#"{"type":"setAttention","pane":"p1","on":true}"#).unwrap();
-        assert_eq!(c, WsCommand::SetAttention { pane: "p1".into(), on: true, reason: None });
+        assert_eq!(c, WsCommand::SetAttention { pane: "p1".into(), on: true, reason: None, kind: None });
         let v = serde_json::to_value(&ws.panes[&coder]).unwrap();
         assert!(v.as_object().unwrap().contains_key("attentionReason"));
         let mut old = v.clone();
         old.as_object_mut().unwrap().remove("attentionReason");
         let p: Pane = serde_json::from_value(old).unwrap();
         assert_eq!(p.attention_reason, None);
+    }
+
+    /// Tab status (1e8d C3): what the attention is for. A bell (the weakest) never hides a
+    /// pending kind; every path that clears attention clears the kind; absent on the wire
+    /// while off; the front's bell command parses.
+    #[test]
+    fn attention_kind_lifecycle() {
+        use AttentionKind::*;
+        let l = loaded_fixture();
+        let mut ws = Workspace::from_config(&l);
+        let g = ws.focus.group_id.clone();
+        let api = tab(&ws, "api").id.clone();
+        let coder = pane(&ws, "api", "coder");
+        let set = |ws: &mut Workspace, on: bool, kind: Option<AttentionKind>| {
+            ws.apply(WsCommand::SetAttention { pane: coder.clone(), on, reason: None, kind }, &l).unwrap();
+        };
+        let kind = |ws: &Workspace| ws.panes[&coder].attention_kind;
+        set(&mut ws, true, Some(Permission));
+        assert_eq!(kind(&ws), Some(Permission));
+        set(&mut ws, true, Some(Question));
+        assert_eq!(kind(&ws), Some(Question), "a newer kind replaces it");
+        set(&mut ws, true, Some(Bell));
+        assert_eq!(kind(&ws), Some(Question), "a bell does not hide a pending question");
+        set(&mut ws, true, None);
+        assert_eq!(kind(&ws), Some(Question), "a sender without kind keeps it");
+        set(&mut ws, false, None);
+        assert_eq!((ws.panes[&coder].attention, kind(&ws)), (false, None));
+        set(&mut ws, true, Some(Bell));
+        assert_eq!(kind(&ws), Some(Bell), "a bell on a quiet pane");
+        set(&mut ws, true, Some(Permission));
+        assert_eq!(kind(&ws), Some(Permission));
+        // focus, restart and a restored workspace clear it with the attention
+        ws.apply(WsCommand::SetFocus { group: g.clone(), tab: Some(api.clone()), pane: Some(coder.clone()) }, &l).unwrap();
+        assert_eq!(kind(&ws), None);
+        set(&mut ws, true, Some(Trust));
+        ws.apply(WsCommand::RestartPane { pane: coder.clone() }, &l).unwrap();
+        assert_eq!(kind(&ws), None);
+        set(&mut ws, true, Some(Trust));
+        ws.reset_runtime_state();
+        assert_eq!(kind(&ws), None);
+        // wire: the front's bell, lowercase values, `attentionKind` only while on
+        let c: WsCommand = serde_json::from_str(r#"{"type":"setAttention","pane":"p1","on":true,"kind":"bell"}"#).unwrap();
+        assert_eq!(c, WsCommand::SetAttention { pane: "p1".into(), on: true, reason: None, kind: Some(Bell) });
+        for (k, name) in [(Permission, "permission"), (Trust, "trust"), (Question, "question"), (Bell, "bell")] {
+            assert_eq!(serde_json::to_value(k).unwrap(), name);
+        }
+        set(&mut ws, true, Some(Permission));
+        assert_eq!(serde_json::to_value(&ws.panes[&coder]).unwrap()["attentionKind"], "permission");
+        set(&mut ws, false, None);
+        let v = serde_json::to_value(&ws.panes[&coder]).unwrap();
+        assert!(v.get("attentionKind").is_none());
+        let p: Pane = serde_json::from_value(v).unwrap();
+        assert_eq!(p.attention_kind, None, "a workspace.json without the field loads");
     }
 
     #[test]
@@ -2614,7 +2667,7 @@ mod tests {
         let d = tab(&ws, "dispatcher").id.clone();
         let api = tab(&ws, "api").id.clone();
         let coder = pane(&ws, "api", "coder");
-        ws.apply(WsCommand::SetAttention { pane: coder.clone(), on: true, reason: None }, &l).unwrap();
+        ws.apply(WsCommand::SetAttention { pane: coder.clone(), on: true, reason: None, kind: None }, &l).unwrap();
         assert!(ws.panes[&coder].attention);
         ws.apply(WsCommand::SetFocus { group: g.clone(), tab: Some(api.clone()), pane: Some(coder.clone()) }, &l).unwrap();
         assert!(!ws.panes[&coder].attention);
@@ -2628,7 +2681,7 @@ mod tests {
         assert_eq!(ws.last_location, Some(Location { group_id: g.clone(), tab_id: d.clone() }));
         // switching tabs clears attention of that tab's last focused pane
         let dp = ws.tabs[&d].last_focused_pane_id.clone();
-        ws.apply(WsCommand::SetAttention { pane: dp.clone(), on: true, reason: None }, &l).unwrap();
+        ws.apply(WsCommand::SetAttention { pane: dp.clone(), on: true, reason: None, kind: None }, &l).unwrap();
         ws.apply(WsCommand::SetFocus { group: g.clone(), tab: Some(d.clone()), pane: None }, &l).unwrap();
         assert!(!ws.panes[&dp].attention);
         assert_eq!(ws.last_location, Some(Location { group_id: g.clone(), tab_id: api.clone() }));
@@ -2742,7 +2795,7 @@ mod tests {
         let l = loaded_fixture();
         let mut ws = Workspace::from_config(&l);
         let p = pane(&ws, "api", "coder");
-        ws.apply(WsCommand::SetAttention { pane: p.clone(), on: true, reason: None }, &l).unwrap();
+        ws.apply(WsCommand::SetAttention { pane: p.clone(), on: true, reason: None, kind: None }, &l).unwrap();
         ws.set_prompt_warning(&p, true);
         ws.apply(WsCommand::RestartPane { pane: p.clone() }, &l).unwrap();
         assert!(!ws.panes[&p].attention);

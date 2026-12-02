@@ -203,7 +203,7 @@ mod tests {
     use crate::config::{ensure_dotdir, load_all};
     use crate::pty::{PtyManager, PtySink, SpawnSpec};
     use crate::roles::Role;
-    use crate::workspace::{Pane, PaneKind};
+    use crate::workspace::{AttentionKind, Pane, PaneKind};
     use crate::{Snapshot, Ui};
     use serde_json::json;
     use std::sync::{mpsc, Arc};
@@ -286,6 +286,14 @@ mod tests {
             let p = &ws.panes[pane];
             (p.attention, p.attention_reason.clone())
         }
+        fn kind(&self, pane: &str) -> Option<AttentionKind> {
+            self.state.ws.lock().unwrap().panes[pane].attention_kind
+        }
+        /// A hook through the router (the board's handlers included), as the control server.
+        fn hook(&self, event: &str, stdin: Value) {
+            let h = self.state.hooks.get(event).unwrap();
+            h(&self.state, &self.caller(), &json!({"event": event, "stdin": stdin, "socket": null, "msgToken": null, "cwd": "."}));
+        }
         fn notify(&self, kind: &str) {
             let body = json!({"event":"Notification","stdin":{"hook_event_name":"Notification","message":"m","notification_type":kind},
                               "socket":null,"msgToken":null,"cwd":"."});
@@ -321,6 +329,30 @@ mod tests {
         assert_eq!(f.att(&f.pane), (false, None));
         f.notify("permission_prompt");
         assert_eq!(f.att(&f.pane), (true, Some(PERMISSION_REASON.into())));
+        assert_eq!(f.kind(&f.pane), Some(AttentionKind::Permission));
+    }
+
+    /// ㉮ + manual check 2-a/2-b: the question window brings a `permission_prompt` ~6 s later,
+    /// word for word the permission window's. While the window is open it stays a question
+    /// (board asking, icon only) — no ⚠. Answered, or an older generation's window: a real one.
+    #[test]
+    fn permission_prompt_during_the_question_window_is_not_attention() {
+        let f = fixture();
+        f.spawn(&f.pane);
+        f.hook("UserPromptSubmit", json!({"prompt": "골라 줘"}));
+        f.hook("PreToolUse", json!({"tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": "A or B?"}]}}));
+        f.notify("permission_prompt");
+        assert_eq!((f.att(&f.pane), f.kind(&f.pane)), ((false, None), None));
+        assert_eq!(f.state.board.get(&f.pane).unwrap().asking.as_deref(), Some("선택지 질문: A or B?"));
+        f.hook("PostToolUse", json!({"tool_name": "AskUserQuestion"}));
+        f.notify("permission_prompt");
+        assert_eq!((f.att(&f.pane), f.kind(&f.pane)), ((true, Some(PERMISSION_REASON.into())), Some(AttentionKind::Permission)));
+        // a question window of the previous process does not hide the new one's prompt
+        launcher::execute(&f.state, WsCommand::SetAttention { pane: f.pane.clone(), on: false, reason: None, kind: None }).unwrap();
+        f.hook("PreToolUse", json!({"tool_name": "AskUserQuestion"}));
+        f.spawn(&f.pane);
+        f.notify("permission_prompt");
+        assert_eq!(f.kind(&f.pane), Some(AttentionKind::Permission));
     }
 
     #[test]
@@ -343,6 +375,7 @@ mod tests {
         let r = call(json!({"reason": "배포 승인\u{1b}[2J 필요\n어느 쪽?"})).unwrap();
         assert!(r.as_str().is_some_and(|s| !s.is_empty()));
         assert_eq!(f.att(&f.pane), (true, Some("배포 승인[2J 필요 어느 쪽?".into())));
+        assert_eq!(f.kind(&f.pane), Some(AttentionKind::Question));
         // long reasons are cut
         call(json!({"reason": "가".repeat(500)})).unwrap();
         assert_eq!(f.att(&f.pane).1.unwrap().chars().count(), crate::workspace::ATTENTION_REASON_MAX);
@@ -350,9 +383,9 @@ mod tests {
         for role in [Role::Dispatcher, Role::Handover, Role::Manager, Role::Lead, Role::Member] {
             assert!(crate::mcp_tools::list(role).iter().any(|t| t.name == "need_user"), "{role:?}");
         }
-        // focusing the pane clears attention and reason
+        // focusing the pane clears attention, reason and kind
         f.focus(&f.pane);
-        assert_eq!(f.att(&f.pane), (false, None));
+        assert_eq!((f.att(&f.pane), f.kind(&f.pane)), ((false, None), None));
     }
 
     #[test]
@@ -365,6 +398,7 @@ mod tests {
         assert_eq!(f.att(&f.pane), (false, None));
         assert_eq!(poll_trust(&f.state, t0 + TRUST_TIMEOUT), 1);
         assert_eq!(f.att(&f.pane), (true, Some(TRUST_REASON.into())));
+        assert_eq!(f.kind(&f.pane), Some(AttentionKind::Trust));
         assert!(trust_timed_out(&f.state, &f.pane), "the env check sees the timeout");
         assert_eq!(poll_trust(&f.state, t0 + TRUST_TIMEOUT * 3), 0, "flagged once");
         // focusing the pane clears the ⚠ but not the env item (trust still unanswered)
