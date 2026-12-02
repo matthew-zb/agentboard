@@ -86,3 +86,40 @@ test('QR payload: Tailscale URL + token fragment, none without tsUrl', () => {
   assert.equal(qrPayload({ tsUrl: 'https://pc.tn.ts.net' }, ''), null);
   assert.equal(qrPayload(null, t), null);
 });
+
+// ---- status bar buttons (plan/261202_상태바버튼 Task 3): remote font = fit + (pref − 14)
+import { remoteFontSize } from '../../src/remote-logic.js';
+
+test('remoteFontSize: the fitted size shifted by (pref − 14), kept in 6..32', () => {
+  // fits at 9 (phone) → pref 15 draws 10 (scrolls sideways)
+  assert.equal(remoteFontSize({ fontSize: 14, screenWidth: 1400, hostWidth: 360, pref: 15 }), 10);
+  // wide browser: fit = base 14 → pref 14 keeps 14, pref 12 draws 12
+  assert.equal(remoteFontSize({ fontSize: 14, screenWidth: 800, hostWidth: 1200, pref: 14 }), 14);
+  assert.equal(remoteFontSize({ fontSize: 14, screenWidth: 800, hostWidth: 1200, pref: 12 }), 12);
+  // the current font is already shifted: the fitted part is measured from it, not stacked again
+  assert.equal(remoteFontSize({ fontSize: 10, screenWidth: 1000, hostWidth: 360, pref: 15 }), 10);
+  assert.equal(remoteFontSize({ fontSize: 14, screenWidth: 0, hostWidth: 0, pref: 30 }), 30);
+});
+
+test('remoteFontSize: repeated measuring (fitRemote) settles on fit + shift and stays there', () => {
+  // the drawn screen is 100px wide per 1px of font (120 cols ≈ 1400px at 14px)
+  const settle = (hostWidth, pref, start = 14) => {
+    const seen = [];
+    let cur = start;
+    for (let i = 0; i < 6; i++) {
+      cur = remoteFontSize({ fontSize: cur, screenWidth: 100 * cur, hostWidth, pref });
+      seen.push(cur);
+    }
+    return seen;
+  };
+  // fit 12 (not clamped): pref 13 → 11, pref 16 → 14, every step the same value
+  assert.deepEqual(settle(1200, 13), [11, 11, 11, 11, 11, 11]);
+  assert.deepEqual(settle(1200, 16), [14, 14, 14, 14, 14, 14]);
+  // from an already shifted size (after A+ / A−) the result does not drift
+  assert.deepEqual(settle(1200, 13, 15), [11, 11, 11, 11, 11, 11]);
+  // phone (fit clamped at 9): pref 15 → 10; pref 8 → 6 floor
+  assert.deepEqual(settle(360, 15), [10, 10, 10, 10, 10, 10]);
+  assert.deepEqual(settle(360, 8), [6, 6, 6, 6, 6, 6]);
+  // not measured yet: base 14 + shift, whatever is drawn now
+  assert.equal(remoteFontSize({ fontSize: 30, screenWidth: 0, hostWidth: 500, pref: 30 }), 30);
+});

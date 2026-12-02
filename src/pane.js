@@ -7,7 +7,8 @@ import { Unicode11Addon } from './vendor/addon-unicode11.mjs';
 import { SearchAddon } from './vendor/addon-search.mjs';
 import { WebglAddon } from './vendor/addon-webgl.mjs';
 import * as api from './api.js';
-import { fitFontSize } from './remote-logic.js';
+import { remoteFontSize } from './remote-logic.js';
+import { FONT_DEFAULT, terminalColors } from './ui-prefs-logic.js';
 
 // ---------------------------------------------------------------- pure helpers
 
@@ -182,6 +183,26 @@ export function routeBinary(sourceId, data, io) {
 // ---------------------------------------------------------------- runtime
 
 const entries = new Map();
+
+/** Status bar settings (plan/261202_상태바버튼): terminal font px and xterm colors for every pane. */
+let termFont = FONT_DEFAULT;
+let termColors = terminalColors('dark');
+
+/** Terminal font for every pane (this PC: refit → pty_resize when cols/rows change; remote: refit). */
+export function setTermFontSize(px) {
+  termFont = px;
+  for (const e of entries.values()) {
+    if (!e.term) continue;
+    if (!api.isRemote()) e.term.options.fontSize = px;
+    if (e.visible) scheduleFit(e);
+  }
+}
+
+/** xterm colors for every pane (decision ①: stays dark unless TERMINAL_FOLLOWS_THEME). */
+export function setTermColors(colors) {
+  termColors = colors;
+  for (const e of entries.values()) if (e.term) e.term.options.theme = colors;
+}
 let hooks = {
   send: (cmd) => api.send(cmd),
   onFocus: () => {},
@@ -340,9 +361,9 @@ function createEntry(id) {
   const term = new Terminal({
     scrollback: 10000,
     fontFamily: 'Consolas, "Cascadia Mono", "Malgun Gothic", monospace',
-    fontSize: 14,
+    fontSize: termFont, // remote: the starting size, fitRemote then draws fit + (termFont − 14)
     allowProposedApi: true,
-    theme: { background: '#1e1e1e' },
+    theme: termColors,
   });
   const fitAddon = new FitAddon();
   const search = new SearchAddon();
@@ -642,7 +663,8 @@ function applyRemoteSize(e) {
 
 /**
  * Remote: draw at the host PTY size and shrink the font (down to 9px) until the columns fit the
- * pane; what still does not fit scrolls (`.remote .term-host`). spec §10.1.
+ * pane; what still does not fit scrolls (`.remote .term-host`). spec §10.1. The status bar font
+ * setting shifts that fit by (termFont − 14) (remoteFontSize): A+ on a phone scrolls sideways.
  */
 function fitRemote(e) {
   if (!e.remoteSize || !e.visible || !e.el.isConnected) return;
@@ -653,10 +675,11 @@ function fitRemote(e) {
   // Shrinking always applies; growing only by ≥0.5px, so the size does not flicker.
   for (let i = 0; i < 3; i++) {
     const cur = e.term.options.fontSize;
-    const next = fitFontSize({
+    const next = remoteFontSize({
       fontSize: cur,
       screenWidth: screen ? screen.getBoundingClientRect().width : 0,
       hostWidth: inner ? inner.clientWidth : e.host.clientWidth,
+      pref: termFont,
     });
     if (next === cur || (next > cur && next - cur < 0.5)) break;
     e.term.options.fontSize = next;
