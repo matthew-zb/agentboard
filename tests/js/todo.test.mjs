@@ -170,8 +170,8 @@ test('keys: h/← card, l/→ list, Tab swaps; chords (Alt+h/l = app pane focus,
   for (const mod of ['altKey', 'ctrlKey', 'shiftKey', 'metaKey']) {
     for (const code of ['KeyH', 'KeyL', 'ArrowLeft', 'ArrowRight', 'Tab']) assert.equal(todoKeyAction(k(code, { [mod]: true })), null, `${mod}+${code}`);
   }
-  // no key changes a todo's state: start / hold / done stay with the dispatcher (p only opens the PR, K4)
-  for (const code of ['KeyS', 'KeyC', 'KeyD', 'KeyX', 'Space', 'Delete', 'Backspace']) assert.equal(todoKeyAction(k(code)), null, code);
+  // s/b/c change a todo's state (plan 261202 B1, tested below); no delete / edit keys (remove stays the dispatcher's)
+  for (const code of ['KeyD', 'KeyX', 'Space', 'Delete', 'Backspace']) assert.equal(todoKeyAction(k(code)), null, code);
 });
 
 test('minute timer fires on the minute', () => {
@@ -778,8 +778,8 @@ test('mounted keys: Enter on the card opens the running todo; on the list j/k pi
     // a key the router already took is not handled again
     press(root, 'KeyK', { defaultPrevented: true });
     assert.deepEqual(selOf(root), ['t0']);
-    // no start / status keys: the pane is view-only (status changes only through the dispatcher; p = PR, K4)
-    for (const code of ['KeyS', 'KeyC', 'KeyD', 'KeyX', 'Space', 'Delete']) assert.equal(press(root, code).defaultPrevented, false, code);
+    // no delete / edit keys (s/b/c/o: plan 261202 B2 tests; p = PR, K4)
+    for (const code of ['KeyD', 'KeyX', 'Space', 'Delete']) assert.equal(press(root, code).defaultPrevented, false, code);
     assert.equal(t.calls.filter((c) => !['todo_list', 'inbox_list'].includes(c[0])).length, 0, 'no command but the two reads');
   } finally {
     teardownTodo(t, v);
@@ -995,14 +995,15 @@ test('keys: p = pr; with a modifier, IME or held it is not ours', () => {
   assert.equal(todoKeyAction(k('KeyP', { repeat: true })), null, 'a held p does not open tabs over and over');
 });
 
-test('keys: the todo pane keys stay one action each (j k h l ← → ↑ ↓ Tab Enter z p)', () => {
+test('keys: the todo pane keys stay one action each (j k h l ← → ↑ ↓ Tab Enter z p s b c o)', () => {
   const want = {
     KeyJ: 'down', ArrowDown: 'down', KeyK: 'up', ArrowUp: 'up', KeyH: 'card', ArrowLeft: 'card',
     KeyL: 'list', ArrowRight: 'list', Tab: 'swap', Enter: 'open', NumpadEnter: 'open', KeyZ: 'toggleDone', KeyP: 'pr',
+    KeyS: 'start', KeyB: 'hold', KeyC: 'done', KeyO: 'inbox',
   };
   for (const [code, a] of Object.entries(want)) assert.equal(todoKeyAction({ code }), a, code);
-  // nothing else is taken (the pane stays view-only: no edit / state keys)
-  for (const code of ['KeyE', 'KeyD', 'KeyC', 'KeyS', 'KeyR', 'Space', 'Escape', 'Delete']) assert.equal(todoKeyAction({ code }), null, code);
+  // nothing else is taken (no edit / delete keys: remove · move · add stay the dispatcher's)
+  for (const code of ['KeyE', 'KeyD', 'KeyR', 'Space', 'Escape', 'Delete']) assert.equal(todoKeyAction({ code }), null, code);
 });
 
 test('prUrlOf: the first PR link of the note that is shown (card: since started, list: the latest)', () => {
@@ -1184,4 +1185,115 @@ test('narrow (stacked) pane: with the keys on the list the card keeps its head l
   assert.match(rule[1], /overflow:\s*hidden/, 'no scrollbar in the shrunk card');
   assert.match(narrow, /\.todo-cardside \{ flex: 0 1 auto; max-height: 60%; \}/, 'the card-focused narrow layout is unchanged');
   assert.equal(css.split('.todo-listside.focus').length - 1, 1, 'nowhere else (the wide layout is untouched)');
+});
+
+// ---- 할일 칸에서 상태 바꾸기 (plan 261202 할일목록_상태변경 B1): s/b/c/o, 거르기, 확인 문구, 버튼, 안내, 들어오기
+import {
+  todoActionCheck, todoConfirmText, todoButtons, todoKeysHint, entersFromOtherPane, DONE_TOAST,
+} from '../../src/todo-logic.js';
+
+test('keys: s 진행 · b 보류 · c 완료 · o 인박스; modifiers, IME and held ones are not ours', () => {
+  const k = (code, extra = {}) => ({ code, ...extra });
+  const want = { KeyS: 'start', KeyB: 'hold', KeyC: 'done', KeyO: 'inbox' };
+  for (const [code, a] of Object.entries(want)) {
+    assert.equal(todoKeyAction(k(code)), a, code);
+    for (const mod of ['altKey', 'ctrlKey', 'shiftKey', 'metaKey', 'isComposing']) assert.equal(todoKeyAction(k(code, { [mod]: true })), null, `${mod}+${code}`);
+    assert.equal(todoKeyAction(k(code, { repeat: true })), null, `held ${code}: one dialog, not many`);
+  }
+  assert.equal(todoKeyAction(k('Enter')), 'open', 'Enter keeps its action name (todo.js gives it the new meaning)');
+  assert.equal(todoKeyAction(k('NumpadEnter')), 'open');
+});
+
+const S = (() => {
+  const base = { text: '', heldMs: 0, heldSince: null, ended: null, added: '2026-12-02T08:00:00+09:00' };
+  return {
+    w: { ...base, id: 'w', title: '6. Keep-alive 점검', owner: 'RTCmod', item: 'iw', state: 'waiting', started: null },
+    w2: { ...base, id: 'w2', title: 'OTA 정리', owner: 'ops', item: 'iw2', state: 'waiting', started: null },
+    a: { ...base, id: 'a', title: '23) 정산 재실행', owner: 'billing', item: 'ia', state: 'active', started: '2026-12-02T09:00:00+09:00' },
+    a2: { ...base, id: 'a2', title: '배포 확인', owner: 'ops', item: 'ia2', state: 'active', started: '2026-12-02T09:00:00+09:00' },
+    h: { ...base, id: 'h', title: '7. 보류 일', owner: 'ops', item: 'ih', state: 'held', started: '2026-12-02T09:00:00+09:00', heldSince: '2026-12-02T10:00:00+09:00' },
+    d: { ...base, id: 'd', title: '끝난 일', owner: 'ops', item: 'id', state: 'done', started: null, ended: '2026-12-02T10:00:00+09:00' },
+  };
+})();
+
+test('check: s — 대기 → start, 보류 → resume; already running / another running / done are stopped with a toast', () => {
+  const none = [S.w, S.h, S.d];
+  assert.deepEqual(todoActionCheck(none, S.w, 'start'), { ok: true, call: 'start' });
+  assert.deepEqual(todoActionCheck(none, S.h, 'start'), { ok: true, call: 'resume' });
+  assert.deepEqual(todoActionCheck([S.w, S.a], S.a, 'start'), { ok: false, msg: '이미 진행 중인 할일입니다' });
+  assert.deepEqual(todoActionCheck([S.w, S.a, S.h], S.w, 'start'), { ok: false, msg: '23번이 진행 중입니다 — 먼저 보류(b)하거나 완료(c)하세요' });
+  assert.deepEqual(todoActionCheck([S.w, S.a2, S.h], S.h, 'start'), { ok: false, msg: '『배포 확인』이 진행 중입니다 — 먼저 보류(b)하거나 완료(c)하세요' }, 'no head number: the title');
+  assert.deepEqual(todoActionCheck(none, S.d, 'start'), { ok: false, msg: '이미 완료된 할일입니다' });
+  // any other state counts as 대기 (as todoCards groups it)
+  assert.deepEqual(todoActionCheck([], { ...S.w, state: 'x' }, 'start'), { ok: true, call: 'start' });
+});
+
+test('check: b only on the 진행 one; c on any unfinished one; done → 이미 완료', () => {
+  const list = [S.w, S.a, S.h, S.d];
+  assert.deepEqual(todoActionCheck(list, S.a, 'hold'), { ok: true, call: 'hold' });
+  for (const t of [S.w, S.h]) assert.deepEqual(todoActionCheck(list, t, 'hold'), { ok: false, msg: '진행 중인 할일만 보류할 수 있습니다' }, t.id);
+  for (const t of [S.w, S.a, S.h]) assert.deepEqual(todoActionCheck(list, t, 'done'), { ok: true, call: 'done' }, t.id);
+  for (const a of ['start', 'hold', 'done']) assert.deepEqual(todoActionCheck(list, S.d, a), { ok: false, msg: '이미 완료된 할일입니다' }, a);
+  assert.deepEqual(todoActionCheck([S.w, S.a2], S.w, 'done'), { ok: true, call: 'done' }, 'another running one does not stop c');
+});
+
+test('check: nothing to act on — the card without a 진행 todo, an empty list', () => {
+  for (const a of ['start', 'hold', 'done']) {
+    assert.deepEqual(todoActionCheck([S.w], null, a, { card: true }), { ok: false, msg: '진행 중인 할일이 없습니다 — 목록(l)에서 고르세요' }, a);
+    assert.deepEqual(todoActionCheck([], null, a, { card: false }), { ok: false, msg: '고른 할일이 없습니다' }, a);
+    assert.deepEqual(todoActionCheck([], undefined, a), { ok: false, msg: '고른 할일이 없습니다' }, `${a}: list by default`);
+  }
+  // the card's todo is the 진행 one: s says so, b / c go through
+  assert.deepEqual(todoActionCheck([S.a], S.a, 'start', { card: true }), { ok: false, msg: '이미 진행 중인 할일입니다' });
+  assert.deepEqual(todoActionCheck([S.a], S.a, 'hold', { card: true }), { ok: true, call: 'hold' });
+  assert.deepEqual(todoActionCheck([S.a], S.a, 'done', { card: true }), { ok: true, call: 'done' });
+});
+
+test('confirm texts: 시작 · 재개 · 보류 · 완료 (대기면 한 줄 더), number or title only', () => {
+  assert.equal(todoConfirmText(S.w, 'start'), '6번 『Keep-alive 점검』 — 처리 시작할까요?\n담당 Manager(RTCmod)에게 보냅니다. 인박스 항목이 진행 중으로 바뀝니다.');
+  assert.equal(todoConfirmText(S.h, 'resume'), '7번 『보류 일』 — 다시 진행할까요?\n담당 Manager(ops)에게 알립니다.');
+  assert.equal(todoConfirmText(S.a, 'hold'), '23번 『정산 재실행』 — 보류할까요?\n담당 Manager(billing)에게 알립니다.');
+  const tail = '담당 Manager(billing)에게 알립니다. 인박스 항목은 그대로입니다(항목 종료는 인박스 c).';
+  assert.equal(todoConfirmText(S.a, 'done'), `23번 『정산 재실행』 — 완료할까요?\n${tail}`);
+  assert.equal(todoConfirmText(S.h, 'done'), '7번 『보류 일』 — 완료할까요?\n담당 Manager(ops)에게 알립니다. 인박스 항목은 그대로입니다(항목 종료는 인박스 c).');
+  assert.equal(todoConfirmText(S.w, 'done'), '6번 『Keep-alive 점검』 — 완료할까요?\n시작 전인 할일입니다 — 그래도 완료합니다.\n담당 Manager(RTCmod)에게 알립니다. 인박스 항목은 그대로입니다(항목 종료는 인박스 c).');
+  // no head number: the title alone
+  assert.equal(todoConfirmText(S.w2, 'start'), '『OTA 정리』 — 처리 시작할까요?\n담당 Manager(ops)에게 보냅니다. 인박스 항목이 진행 중으로 바뀝니다.');
+  assert.equal(todoConfirmText(S.a2, 'hold'), '『배포 확인』 — 보류할까요?\n담당 Manager(ops)에게 알립니다.');
+});
+
+test('buttons: by state — 대기/보류 [진행 (s)] [완료 (c)], 진행 [보류 (b)] [완료 (c)], 완료 none', () => {
+  const go = { action: 'start', label: '진행 (s)' };
+  const hold = { action: 'hold', label: '보류 (b)' };
+  const done = { action: 'done', label: '완료 (c)' };
+  assert.deepEqual(todoButtons(S.w), [go, done]);
+  assert.deepEqual(todoButtons(S.h), [go, done]);
+  assert.deepEqual(todoButtons(S.a), [hold, done]);
+  assert.deepEqual(todoButtons(S.d), []);
+  assert.deepEqual(todoButtons({ ...S.w, state: 'x' }), [go, done], 'any other state counts as 대기');
+  assert.deepEqual(todoButtons(null), []);
+});
+
+test('key hints: the card side and the list side (as the README key lines)', () => {
+  assert.equal(todoKeysHint('card'), 'l 목록 · Enter 펼침 · s 진행 · b 보류 · c 완료 · o 인박스 · p PR · z 완료 목록');
+  assert.equal(todoKeysHint('list'), 'h 카드 · j/k 고르기 · Enter 펼침 · s 진행 · b 보류 · c 완료 · o 인박스 · p PR · z 완료 목록');
+  assert.equal(todoKeysHint(null), todoKeysHint('list'), 'no side (not mounted): the list one');
+});
+
+test('entering from another pane: focus in a different .pane → true; body, none, inside the applet, its own pane → false', () => {
+  // fake nodes: closest('.pane') walks to the pane they sit in
+  const node = (pane) => ({ closest: (sel) => (sel === '.pane' ? pane : null) });
+  const own = { id: 'own' };
+  const other = { id: 'other' };
+  const root = node(own);
+  assert.equal(entersFromOtherPane(node(other), root), true, 'from another pane (terminal, inbox, …)');
+  assert.equal(entersFromOtherPane(null, root), false, 'no focus');
+  assert.equal(entersFromOtherPane(node(null), root), false, 'body: a dialog / the palette closed');
+  assert.equal(entersFromOtherPane(node(own), root), false, 'already inside the todo applet (its pane)');
+  assert.equal(entersFromOtherPane({}, root), false, 'a node without closest');
+  assert.equal(entersFromOtherPane(node(other), {}), true, 'a root outside any pane: another pane still counts');
+});
+
+test('success toasts: 시작했습니다 · 다시 진행합니다 · 보류했습니다 · 완료했습니다', () => {
+  assert.deepEqual(DONE_TOAST, { start: '시작했습니다', resume: '다시 진행합니다', hold: '보류했습니다', done: '완료했습니다' });
 });
