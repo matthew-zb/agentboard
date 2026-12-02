@@ -4,7 +4,9 @@
 //! StopFailure (idle, API error) and PreToolUse / PostToolUse of the question window
 //! (`AskUserQuestion`: asking). Hooks reach the app only from role panes, so only they have
 //! entries. The board wraps the bridge/attention handlers of the same events: those run first,
-//! unchanged, then the entry is updated.
+//! unchanged, then the entry is updated. Esc (ending a turn, closing a window) sends no hook:
+//! the session-file poll corrects a role pane's entry from its `~/.claude/sessions` file when
+//! that is newer than the last hook ([`poll_session_files`]).
 //!
 //! **Generations** (as in the bridge): a hook belongs to the pane's current PTY generation (its
 //! token is the latest spawn's); none (no process) = ignored. A hook of a newer generation, or
@@ -39,6 +41,8 @@ pub const UNKNOWN_ERROR: &str = "알 수 없음";
 /// `asking` of an MCP server's input request (Notification `elicitation_dialog` /
 /// `elicitation_url_dialog`).
 pub const MCP_INPUT_LABEL: &str = "MCP 입력 요청";
+/// `asking` from a role pane's session file (`waiting` / `input needed`) when no hook set one.
+pub const INPUT_LABEL: &str = "입력 대기";
 
 /// Where an entry's `asking` came from — which hooks end it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +98,10 @@ pub struct BoardEntry {
     /// prompt or a new session clears it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Epoch milliseconds of the last hook (or need_user) — what a role pane's session file must
+    /// be newer than to correct the entry ([`Board::correct_from_file`]).
+    #[serde(skip)]
+    pub hook_at: u64,
 }
 
 impl BoardEntry {
@@ -112,6 +120,7 @@ impl BoardEntry {
             asking: None,
             asking_from: None,
             error: None,
+            hook_at: 0,
         }
     }
 
@@ -225,6 +234,38 @@ impl Board {
             }
         }
         e.updated_at = now_ms;
+        e.hook_at = now_ms;
+    }
+
+    /// A role pane's session file `f` for generation `gen` (manual checks 1-3): followed only
+    /// when its `statusUpdatedAt` is newer than the entry's last hook, and only for a hook
+    /// entry of that generation. `idle` → idle, the window's / MCP asking ends (Esc sends no
+    /// hook); `busy` → busy, the window's asking ends (answered — the file is busy before
+    /// PostToolUse; approved permission: no hook at all); `waiting` + `input needed` →
+    /// [`INPUT_LABEL`] unless something is asked already; `permission prompt` and anything else
+    /// → nothing (the Notification path). Whether the entry changed.
+    fn correct_from_file(&self, pane: &str, gen: u64, f: &SessionFile) -> bool {
+        let Some(at) = f.status_at else { return false };
+        let mut g = self.inner.lock().unwrap();
+        let Some(e) = g.get_mut(pane).filter(|e| e.gen == gen && !e.polled && at > e.hook_at) else { return false };
+        let before = e.clone();
+        match (f.status.as_deref(), f.waiting_for.as_deref()) {
+            (Some("idle"), _) => {
+                e.idle = true;
+                e.end_asking(&[AskFrom::Window, AskFrom::Mcp]);
+            }
+            (Some("busy"), _) => {
+                e.idle = false;
+                e.end_asking(&[AskFrom::Window]);
+            }
+            (Some("waiting"), Some("input needed")) if e.asking.is_none() => e.ask(AskFrom::Window, INPUT_LABEL.to_string()),
+            _ => {}
+        }
+        if *e == before {
+            return false;
+        }
+        e.updated_at = at;
+        true
     }
 
     /// A plain pane's polled entry: store `next` (or remove the old polled entry for `None`);
@@ -602,6 +643,12 @@ pub(crate) struct SessionFile {
     pub cwd: String,
     /// `status`: `idle` → true, `busy` → false, anything else unknown.
     pub idle: Option<bool>,
+    /// `status` as written (`idle` · `busy` · `waiting`; absent the first ~0.4 s).
+    pub status: Option<String>,
+    /// `waitingFor` while `waiting`: `input needed` (question window) or `permission prompt`.
+    pub waiting_for: Option<String>,
+    /// `statusUpdatedAt`: epoch milliseconds of the last status change.
+    pub status_at: Option<u64>,
     /// `procStart` as text (the process creation FILETIME; a number or a string).
     pub proc_start: Option<String>,
 }
@@ -615,17 +662,20 @@ pub(crate) fn read_session_file(dir: &Path, pid: u32) -> Option<SessionFile> {
     }
     let session_id = v.get("sessionId").and_then(Value::as_str).filter(|s| !s.is_empty())?.to_string();
     let cwd = v.get("cwd").and_then(Value::as_str).unwrap_or_default().to_string();
-    let idle = match v.get("status").and_then(Value::as_str) {
+    let status = v.get("status").and_then(Value::as_str).map(str::to_string);
+    let idle = match status.as_deref() {
         Some("idle") => Some(true),
         Some("busy") => Some(false),
         _ => None,
     };
+    let waiting_for = v.get("waitingFor").and_then(Value::as_str).map(str::to_string);
+    let status_at = v.get("statusUpdatedAt").and_then(|t| t.as_u64().or_else(|| t.as_f64().map(|f| f as u64)));
     let proc_start = match v.get("procStart") {
         Some(Value::String(s)) => Some(s.clone()),
         Some(Value::Number(n)) => Some(n.to_string()),
         _ => None,
     };
-    Some(SessionFile { pid, session_id, cwd, idle, proc_start })
+    Some(SessionFile { pid, session_id, cwd, idle, status, waiting_for, status_at, proc_start })
 }
 
 /// A session's transcript: `<projects>/<slug>/<id>.jsonl`, where the slug is the cwd with every
@@ -650,14 +700,14 @@ pub(crate) fn session_for(dirs: &SessionDirs, pids: &[u32], created: &dyn Fn(u32
     })
 }
 
-/// Running terminal panes without a role, with their generation and PTY child pid (`ws`, then
-/// the PtyManager `panes` map, one at a time).
-fn plain_running_panes(state: &AppState) -> Vec<(PaneId, u64, u32)> {
+/// Running terminal panes without a role (`roles` false) or with one (true), with their
+/// generation and PTY child pid (`ws`, then the PtyManager `panes` map, one at a time).
+fn running_panes(state: &AppState, roles: bool) -> Vec<(PaneId, u64, u32)> {
     let ids: Vec<PaneId> = {
         let ws = state.ws.lock().unwrap();
         ws.panes
             .values()
-            .filter(|p| p.role.is_none() && !p.kind.is_applet() && p.status == crate::workspace::PaneStatus::Running)
+            .filter(|p| p.role.is_some() == roles && !p.kind.is_applet() && p.status == crate::workspace::PaneStatus::Running)
             .map(|p| p.id.clone())
             .collect()
     };
@@ -666,7 +716,9 @@ fn plain_running_panes(state: &AppState) -> Vec<(PaneId, u64, u32)> {
 
 /// One round for the plain panes: each pane's entry follows its session file (none → no entry)
 /// and transcript (cached by mtime/size). Entries of panes that stopped being plain running
-/// panes go too. `board-changed` once if anything changed; returns whether it did.
+/// panes go too. Role panes keep their hook entries; their session file only corrects them
+/// ([`Board::correct_from_file`]: Esc sends no hook). `board-changed` once if anything
+/// changed; returns whether it did.
 /// `tree`/`created`: [`crate::proctree`] in the app, fakes in tests.
 pub fn poll_session_files(
     state: &AppState,
@@ -674,7 +726,7 @@ pub fn poll_session_files(
     tree: &dyn Fn(u32) -> Vec<u32>,
     created: &dyn Fn(u32) -> Option<u64>,
 ) -> bool {
-    let candidates = plain_running_panes(state);
+    let candidates = running_panes(state, false);
     let mut changed = false;
     for (pane, gen, child) in &candidates {
         let next = session_for(dirs, &tree(*child), created).map(|f| {
@@ -694,12 +746,18 @@ pub fn poll_session_files(
                 asking: None,
                 asking_from: None,
                 error: None,
+                hook_at: 0,
             }
         });
         changed |= state.board.set_polled(pane, next, now_ms());
     }
     let keep: std::collections::HashSet<&PaneId> = candidates.iter().map(|(p, _, _)| p).collect();
     changed |= state.board.drop_polled_except(&keep);
+    for (pane, gen, child) in running_panes(state, true) {
+        if let Some(f) = session_for(dirs, &tree(child), created) {
+            changed |= state.board.correct_from_file(&pane, gen, &f);
+        }
+    }
     if changed {
         state.ui.board_changed();
     }
