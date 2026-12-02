@@ -344,6 +344,7 @@ mod tests {
             attention: false,
             prompt_warning: false,
             attention_reason: None,
+            attention_kind: None,
             kind: PaneKind::Terminal,
             role: Some(role),
             team: None,

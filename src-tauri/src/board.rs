@@ -36,6 +36,9 @@ pub const QUESTION_LABEL: &str = "선택지 질문";
 pub const QUESTION_SHOW: usize = 60;
 /// `error` of a StopFailure without a readable `error` value.
 pub const UNKNOWN_ERROR: &str = "알 수 없음";
+/// `asking` of an MCP server's input request (Notification `elicitation_dialog` /
+/// `elicitation_url_dialog`).
+pub const MCP_INPUT_LABEL: &str = "MCP 입력 요청";
 
 /// Where an entry's `asking` came from — which hooks end it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +46,12 @@ pub enum AskFrom {
     /// The question window (`AskUserQuestion` PreToolUse): its PostToolUse, or the end of the
     /// turn (Stop / StopFailure — closing it with Esc sends no hook), ends it.
     Window,
+    /// An MCP server's input dialog (elicitation): its `elicitation_complete` /
+    /// `elicitation_response` Notification, or the end of the turn, ends it.
+    Mcp,
+    /// `need_user(reason)`: usually "ask, then Stop" — only the answer (the next prompt, the
+    /// user's or a peer/app message) ends it.
+    User,
 }
 
 /// One pane's status (wire shape: `{idle, lastPrompt, lastReply, contextTokens, updatedAt,
@@ -75,7 +84,7 @@ pub struct BoardEntry {
     #[serde(skip)]
     pub polled: bool,
     /// What the session waits for the user to answer (tab status ?): the question window's
-    /// "선택지 질문: …". None = not asking.
+    /// "선택지 질문: …", need_user's reason, or [`MCP_INPUT_LABEL`]. None = not asking.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub asking: Option<String>,
     /// Where `asking` came from (set with it).
@@ -132,6 +141,12 @@ pub enum HookKind {
     Ask,
     /// PostToolUse of the question window (answered).
     Answered,
+    /// Notification: an MCP server's input dialog opened.
+    Elicit,
+    /// Notification: that dialog was answered / closed.
+    ElicitDone,
+    /// `need_user` (not a hook: [`ask_user`]); stdin `{"reason": …}`.
+    NeedUser,
 }
 
 /// Entries per pane (`AppState::board`; leaf lock).
@@ -191,16 +206,23 @@ impl Board {
                 if let Some(r) = text("last_assistant_message") {
                     e.last_reply = Some(snippet(r));
                 }
-                e.end_asking(&[AskFrom::Window]);
+                e.end_asking(&[AskFrom::Window, AskFrom::Mcp]);
             }
             HookKind::Failure => {
                 e.idle = true;
                 let err = text("error").map(snippet).filter(|t| !t.is_empty());
                 e.error = Some(err.unwrap_or_else(|| UNKNOWN_ERROR.to_string()));
-                e.end_asking(&[AskFrom::Window]);
+                e.end_asking(&[AskFrom::Window, AskFrom::Mcp]);
             }
             HookKind::Ask => e.ask(AskFrom::Window, question_label(stdin)),
             HookKind::Answered => e.end_asking(&[AskFrom::Window]),
+            HookKind::Elicit => e.ask(AskFrom::Mcp, MCP_INPUT_LABEL.to_string()),
+            HookKind::ElicitDone => e.end_asking(&[AskFrom::Mcp]),
+            HookKind::NeedUser => {
+                if let Some(r) = text("reason").filter(|t| !t.is_empty()) {
+                    e.ask(AskFrom::User, r.to_string());
+                }
+            }
         }
         e.updated_at = now_ms;
     }
@@ -244,6 +266,7 @@ pub fn register_hooks(hooks: &HookRouter) {
     hooks.register("StopFailure", on_stop_failure);
     hooks.register("PreToolUse", on_pre_tool_use);
     hooks.register("PostToolUse", on_post_tool_use);
+    hooks.register("Notification", on_notification);
 }
 
 /// SessionStart: attention (which runs the bridge's) first, then a fresh entry.
@@ -286,6 +309,33 @@ pub fn on_post_tool_use(state: &AppState, caller: &Caller, body: &Value) {
     if is_question_tool(body) {
         note(state, caller, body, HookKind::Answered);
     }
+}
+
+/// Notification: attention's handler first, then an MCP server's input dialog (asking, an
+/// icon only) or its end. Other notifications leave the board alone.
+pub fn on_notification(state: &AppState, caller: &Caller, body: &Value) {
+    crate::attention::on_notification(state, caller, body);
+    let kind = match body.pointer("/stdin/notification_type").and_then(Value::as_str) {
+        Some("elicitation_dialog" | "elicitation_url_dialog") => HookKind::Elicit,
+        Some("elicitation_complete" | "elicitation_response") => HookKind::ElicitDone,
+        _ => return,
+    };
+    note(state, caller, body, kind);
+}
+
+/// need_user's question (`attention::raise_question`): asking = `reason` (already cleaned)
+/// for the pane's current generation. No process: nothing.
+pub fn ask_user(state: &AppState, pane: &str, reason: &str) {
+    let Some(gen) = state.pty.current_gen(pane) else { return };
+    state.board.apply(pane, gen, HookKind::NeedUser, &serde_json::json!({ "reason": reason }), now_ms());
+    state.ui.board_changed();
+}
+
+/// Whether the pane's current session has its question window open (`attention`'s
+/// permission_prompt check). The board lock, then the PtyManager `panes` map, one at a time.
+pub fn question_window_open(state: &AppState, pane: &str) -> bool {
+    let Some(e) = state.board.get(pane) else { return false };
+    e.asking_from == Some(AskFrom::Window) && state.pty.current_gen(pane) == Some(e.gen)
 }
 
 fn is_question_tool(body: &Value) -> bool {

@@ -15,7 +15,7 @@
 
 use crate::control::Caller;
 use crate::roles::Role;
-use crate::workspace::{PaneId, WsCommand};
+use crate::workspace::PaneId;
 use crate::AppState;
 use chrono::{Local, SecondsFormat};
 use serde::{Deserialize, Serialize};
@@ -179,7 +179,7 @@ pub fn set(state: &AppState, mode: FocusMode) -> Result<FocusStatus, String> {
     }
     for (pane, reason) in released {
         // a pane closed meanwhile is simply gone
-        let _ = crate::launcher::execute(state, WsCommand::SetAttention { pane, on: true, reason: Some(reason) });
+        let _ = crate::attention::raise_question(state, &pane, reason);
     }
     state.ui.focus_changed(&st);
     Ok(st)

@@ -114,6 +114,22 @@ impl PaneKind {
     }
 }
 
+/// What a pane's attention is for (tab status: `question` is ?, the others ⚠). The front
+/// tells them apart by this, never by the reason's wording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AttentionKind {
+    /// A permission prompt (Notification `permission_prompt`).
+    Permission,
+    /// The folder-trust warning (no SessionStart in time).
+    Trust,
+    /// `need_user(reason)`.
+    Question,
+    /// The terminal bell (the front's `setAttention`). The weakest: it never replaces a
+    /// pending kind.
+    Bell,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Pane {
@@ -148,6 +164,10 @@ pub struct Pane {
     /// that clears `attention` clears it too. Runtime state like `attention` (reset on load).
     #[serde(default)]
     pub attention_reason: Option<String>,
+    /// What `attention` is for; `None` while it is off (or set by a sender without a kind).
+    /// Runtime state like `attention`: every path that clears it clears this too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention_kind: Option<AttentionKind>,
     /// Document panes (`Applet { kind: "doc" }`, Task 14) only: the document as opened
     /// (`<workspaceRoot>/<rel>`). Never trusted on use — `docs::resolve_doc` re-validates it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -155,10 +175,11 @@ pub struct Pane {
 }
 
 impl Pane {
-    /// Attention off, reason gone (focus, restart, load, `SetAttention{on:false}`).
+    /// Attention off, reason and kind gone (focus, restart, load, `SetAttention{on:false}`).
     pub fn clear_attention(&mut self) {
         self.attention = false;
         self.attention_reason = None;
+        self.attention_kind = None;
     }
 }
 
@@ -342,13 +363,17 @@ pub enum WsCommand {
     SetFocus { group: GroupId, tab: Option<TabId>, pane: Option<PaneId> },
     SetMaximized { tab: TabId, pane: Option<PaneId> },
     SetSyncInput { tab: TabId, on: bool },
-    /// `on: false` also clears the reason; `on: true` with a reason replaces it (cleaned by
-    /// [`clean_reason`]), without one keeps it (a bell does not erase a pending question).
+    /// `on: false` also clears the reason and kind; `on: true` with a reason replaces it
+    /// (cleaned by [`clean_reason`]), without one keeps it (a bell does not erase a pending
+    /// question). `kind` likewise: replaces, except that a bell never replaces another kind;
+    /// none keeps it.
     SetAttention {
         pane: PaneId,
         on: bool,
         #[serde(default)]
         reason: Option<String>,
+        #[serde(default)]
+        kind: Option<AttentionKind>,
     },
     // groups (Task 8)
     /// `index` is the final position after the tab is removed from its old spot; out of range appends.
@@ -989,6 +1014,7 @@ impl Workspace {
                         attention: false,
                         prompt_warning: false,
                         attention_reason: None,
+                        attention_kind: None,
                         kind: PaneKind::Terminal,
                         role: None,
                         team: None,
@@ -1178,13 +1204,17 @@ impl Workspace {
                 self.tab(&tab)?;
                 self.tabs.get_mut(&tab).unwrap().sync_input = on;
             }
-            SetAttention { pane, on, reason } => {
+            SetAttention { pane, on, reason, kind } => {
                 self.pane(&pane)?;
                 let p = self.panes.get_mut(&pane).unwrap();
                 if on {
                     p.attention = true;
                     if let Some(r) = reason.as_deref().and_then(clean_reason) {
                         p.attention_reason = Some(r);
+                    }
+                    match (kind, p.attention_kind) {
+                        (Some(AttentionKind::Bell), Some(_)) | (None, _) => {}
+                        (Some(k), _) => p.attention_kind = Some(k),
                     }
                 } else {
                     p.clear_attention();
@@ -1335,6 +1365,7 @@ impl Workspace {
                 attention: false,
                 prompt_warning: false,
                 attention_reason: None,
+                attention_kind: None,
                 kind: PaneKind::Terminal,
                 role: Some(role),
                 team: Some(team.to_string()),
@@ -1518,6 +1549,7 @@ impl Workspace {
                 attention: false,
                 prompt_warning: false,
                 attention_reason: None,
+                attention_kind: None,
                 kind: PaneKind::Applet { kind: DASHBOARD_APPLET.into() },
                 role: None,
                 team: None,
@@ -1590,6 +1622,7 @@ impl Workspace {
                 attention: false,
                 prompt_warning: false,
                 attention_reason: None,
+                attention_kind: None,
                 kind: PaneKind::Applet { kind: DOC_APPLET.into() },
                 role: None,
                 team: None,
@@ -1743,6 +1776,7 @@ impl Workspace {
                         attention: false,
                         prompt_warning: false,
                         attention_reason: None,
+                        attention_kind: None,
                         kind,
                         role: pane_role,
                         team: None,
