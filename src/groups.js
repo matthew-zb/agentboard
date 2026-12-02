@@ -2,7 +2,8 @@
 // No top-level DOM access: the pure helpers are unit-tested in Node.
 import { renderLayout, leafIds, containsLeaf } from './layout.js';
 import { renderTabBar } from './tabs.js';
-import { statusSymbol } from './pane.js';
+import { paneMark } from './pane.js';
+import { boardEntry } from './status-logic.js';
 
 /** Focus chain: focused group → its active tab → that tab's lastFocusedPaneId. */
 export function focusedPaneId(ws) {
@@ -62,9 +63,10 @@ export function statusParts(snap) {
 }
 
 /**
- * Sidebar model: groups (layout order) > tabs > panes (layout order), with focus marks.
+ * Sidebar model: groups (layout order) > tabs > panes (layout order), with focus marks. A pane's
+ * `symbol` is the one its header shows (paneMark with its `board` entry; '' for a running shell).
  */
-export function sidebarTree(ws) {
+export function sidebarTree(ws, board = null) {
   const fg = ws.focus && ws.focus.groupId;
   return leafIds(ws.groupLayout)
     .filter((gid) => ws.groups[gid])
@@ -84,7 +86,7 @@ export function sidebarTree(ws) {
               active: tid === g.activeTabId,
               panes: leafIds(t.layout)
                 .filter((pid) => ws.panes[pid])
-                .map((pid) => ({ id: pid, name: ws.panes[pid].name, symbol: statusSymbol(ws.panes[pid]).symbol })),
+                .map((pid) => ({ id: pid, name: ws.panes[pid].name, symbol: paneMark(ws.panes[pid], boardEntry(board, pid)).symbol })),
             };
           }),
       };
@@ -126,7 +128,11 @@ function renderGroup(ws, gid, ctx) {
   return el;
 }
 
-/** Refresh tab bars and focused/dim classes of every `.group` under `rootEl`. */
+/**
+ * Refresh tab bars and focused/dim classes of every `.group` under `rootEl`.
+ * ctx: `board` (board_status() or null, for the tab icons), `proposed` (`{[tabName]: n}`, the
+ * ✓N close proposals), `onSelectTab(groupId, tabId)`, `onRefocus()`.
+ */
 export function renderGroupChrome(rootEl, ws, ctx) {
   const fg = ws.focus && ws.focus.groupId;
   for (const el of rootEl.querySelectorAll('.group[data-group]')) {
@@ -136,16 +142,19 @@ export function renderGroupChrome(rootEl, ws, ctx) {
     el.classList.toggle('focused', focused);
     el.classList.toggle('dim', !focused);
     const tabs = g.tabIds.map((t) => ws.tabs[t]).filter(Boolean);
-    const bar = renderTabBar(g, tabs, focused, { panes: ws.panes, onSelect: (tid) => ctx.onSelectTab(g.id, tid), onRefocus: ctx.onRefocus });
+    const bar = renderTabBar(g, tabs, focused, { panes: ws.panes, board: ctx.board ?? null, proposed: ctx.proposed ?? {}, onSelect: (tid) => ctx.onSelectTab(g.id, tid), onRefocus: ctx.onRefocus });
     el.querySelector('.tabbar-slot').replaceChildren(bar);
   }
 }
 
-/** Fill `#sidebar` with the group > tab > pane tree. ctx: `onSelect(groupId, tabId, paneId|null)`. */
+/**
+ * Fill `#sidebar` with the group > tab > pane tree. ctx: `board` (board_status() or null, for the
+ * pane marks), `onSelect(groupId, tabId, paneId|null)`.
+ */
 export function renderSidebar(el, ws, ctx) {
   const ul = document.createElement('ul');
   ul.className = 'tree';
-  for (const g of sidebarTree(ws)) {
+  for (const g of sidebarTree(ws, ctx.board ?? null)) {
     const gl = item(ul, 'tree-group', g.name, g.focused);
     const tul = document.createElement('ul');
     gl.appendChild(tul);
@@ -158,7 +167,7 @@ export function renderSidebar(el, ws, ctx) {
       const pul = document.createElement('ul');
       tl.appendChild(pul);
       for (const p of t.panes) {
-        const pl = item(pul, 'tree-pane', `${p.symbol} ${p.name}`, false);
+        const pl = item(pul, 'tree-pane', p.symbol ? `${p.symbol} ${p.name}` : p.name, false);
         pl.firstChild.addEventListener('mousedown', (e) => {
           e.preventDefault();
           ctx.onSelect(g.id, t.id, p.id);

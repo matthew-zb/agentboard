@@ -617,14 +617,21 @@ fn inbox_mark_read(state: State<'_, AppState>, id: String) -> Result<(), String>
     state.inbox.mark_read(&id)
 }
 
-/// The user confirms a proposed close (`close_proposed` → `done`) and the owner Manager is told
+/// 읽음 off (inbox Space / 「안 읽음으로」 on a read item).
+#[tauri::command]
+fn inbox_mark_unread(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.inbox.mark_unread(&id)
+}
+
+/// The user closes an item (any open state → `done`, 12-02) and the owner Manager is told
 /// via the dispatcher. Returns a Korean warning when that notice could not be queued.
 #[tauri::command]
 fn inbox_confirm_done(state: State<'_, AppState>, id: String) -> Result<Option<String>, String> {
     bridge::confirm_done(&state, &id)
 }
 
-/// The user deletes an item from the inbox applet (2026-11-30): archived, its todos out, the
+/// The user deletes an item from the inbox applet (2026-11-30): its record removed for good
+/// (12-02, no archive copy), its todos out, the
 /// owner Manager told when it was not done. Returns Korean warnings (the deletion stands).
 #[tauri::command]
 fn inbox_delete(state: State<'_, AppState>, id: String) -> Result<Vec<String>, String> {
@@ -632,7 +639,7 @@ fn inbox_delete(state: State<'_, AppState>, id: String) -> Result<Vec<String>, S
 }
 
 pub(crate) fn inbox_delete_in(state: &AppState, id: &str) -> Result<Vec<String>, String> {
-    let r = todo_ops::delete_item(state, id, inbox::WHO_USER)?;
+    let r = todo_ops::delete_item(state, id)?;
     Ok(r["warnings"].as_array().map(|a| a.iter().filter_map(|w| w.as_str().map(String::from)).collect()).unwrap_or_default())
 }
 
@@ -640,6 +647,19 @@ pub(crate) fn inbox_delete_in(state: &AppState, id: &str) -> Result<Vec<String>,
 #[tauri::command]
 fn todo_list(state: State<'_, AppState>) -> todo::TodoList {
     state.todos.list()
+}
+
+/// The user starts (대기 → 진행, 보류 → 재개) / holds / finishes a todo from the 할일 applet
+/// (`action` = `start`|`hold`|`done`, 2026-12-02) — the dispatcher's todo_* rules and notices.
+/// Returns a Korean warning when the owner Manager could not be told (the change stands).
+#[tauri::command]
+fn todo_change(state: State<'_, AppState>, id: String, action: String) -> Result<Option<String>, String> {
+    todo_change_in(&state, &id, &action)
+}
+
+pub(crate) fn todo_change_in(state: &AppState, id: &str, action: &str) -> Result<Option<String>, String> {
+    let v = todo_ops::user_change(state, id, action)?;
+    Ok(v["warning"].as_str().map(String::from))
 }
 
 /// 인박스 「할일로 (i)」: record 「할일 추가 요청」 and ask the dispatcher to `todo_add`
@@ -773,9 +793,9 @@ async fn doc_list_md(app: AppHandle, query: Option<String>) -> Result<Vec<String
     .map_err(|e| format!("문서 목록 작업이 중단되었습니다 — {e}"))?
 }
 
-/// Watch the document a document pane shows (replaces its previous one). The watcher thread
-/// polls mtimes every second and emits `doc-changed {paneId}`. Runs on a blocking thread
-/// (canonicalize can be slow on a network share — review #12).
+/// Watch the document a document pane shows, or the memo applet's MEMO.md (replaces the pane's
+/// previous one). The watcher thread polls mtimes every second and emits `doc-changed {paneId}`.
+/// Runs on a blocking thread (canonicalize can be slow on a network share — review #12).
 #[tauri::command]
 async fn doc_watch(app: AppHandle, pane_id: String, path: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -788,8 +808,9 @@ async fn doc_watch(app: AppHandle, pane_id: String, path: String) -> Result<(), 
 
 pub(crate) fn doc_watch_blocking(state: &AppState, pane_id: String, path: String) -> Result<(), String> {
     // ws taken and released; then loaded(read), released; then the watch map (leaf)
-    let is_doc = state.ws.lock().unwrap().pane_by_id(&pane_id).is_some_and(|p| p.kind.is_doc());
-    if !is_doc {
+    // a document pane or the memo applet (memo.js watches MEMO.md); terminals and other applets ✗
+    let watches = state.ws.lock().unwrap().pane_by_id(&pane_id).is_some_and(|p| p.kind.watches_file());
+    if !watches {
         return Err(format!("문서 창이 아닙니다: {pane_id}"));
     }
     // a document missing right now is still watched (inside the root), so it reloads once created
@@ -1071,12 +1092,14 @@ pub fn run() {
             inbox_list,
             inbox_get,
             inbox_mark_read,
+            inbox_mark_unread,
             inbox_confirm_done,
             inbox_delete,
             inbox_add_files,
             inbox_todo_request,
             inbox_request_issue,
             todo_list,
+            todo_change,
             inbox_issue_files,
             doc_read,
             doc_list_md,

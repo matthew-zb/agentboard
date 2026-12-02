@@ -3,7 +3,7 @@
 //! stopping the installed (single-instance) AgentBoard.
 //!
 //! ```text
-//! cargo run --manifest-path src-tauri/Cargo.toml --example remote_dev -- [--port 47699] [--src <dir>]
+//! cargo run --manifest-path src-tauri/Cargo.toml --example remote_dev -- [--port 47699] [--src <dir>] [--todos]
 //! ```
 //!
 //! - Everything lives in a new temp folder (workspaceRoot, appdata, remote settings): the real
@@ -13,6 +13,8 @@
 //!   Role panes (Dispatcher, Manager) would start a real `claude`: they are not started here and
 //!   say so; every other pane is started by the launcher's own `run_effects`, and the sink keeps
 //!   the model in step (`launcher::on_output` / `on_exited`) like the app's `AppSink`.
+//! - `--todos`: five example todos of that item (one 진행, one 보류, one 완료, two 대기), written
+//!   to the store directly — no Manager is told (role panes are not started here).
 //! - 127.0.0.1 only (`tsHost` empty, no allowed logins). Prints the URL, the token and the temp
 //!   folder. Enter ends it (processes killed); Ctrl+C kills the process, and the per-child job
 //!   objects take the terminals with it (the temp folder then stays — its path is printed).
@@ -91,18 +93,46 @@ impl PtySink for HubSink {
     }
 }
 
-fn args() -> (u16, PathBuf) {
+fn args() -> (u16, PathBuf, bool) {
     let mut port = DEFAULT_PORT;
     let mut src = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../src"));
+    let mut todos = false;
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
             "--port" => port = it.next().and_then(|p| p.parse().ok()).expect("--port <1..65535>"),
             "--src" => src = PathBuf::from(it.next().expect("--src <dir>")),
-            other => panic!("unknown argument {other} (use --port N, --src DIR)"),
+            "--todos" => todos = true,
+            other => panic!("unknown argument {other} (use --port N, --src DIR, --todos)"),
         }
     }
-    (port, src)
+    (port, src, todos)
+}
+
+/// `--todos`: five todos of `item` (owner billing) straight into the store — t1 진행 (25 min),
+/// t2 보류 (started 2 h ago), t5 완료, t3·t4 대기. No Manager notice, no inbox timeline line.
+fn seed_todos(state: &AppState, item: &str) -> Result<String, String> {
+    use app_lib::todo::NewTodo;
+    use chrono::Duration;
+    let examples = [
+        ("1. 정산 배치 재실행", "어제 실패한 정산 배치를 다시 돌리고 결과 건수를 확인한다 (예시)."),
+        ("2. 영수증 OCR 결과 확인", "OCR 인식률이 낮은 영수증 10건을 골라 원본과 대조한다 (예시).\n틀린 항목은 표로 정리."),
+        ("3. 월말 보고서 초안", "11월 정산 요약과 이슈 목록으로 보고서 초안을 쓴다 (예시)."),
+        ("4. 거래처 목록 정리", "중복된 거래처를 합치고 연락처를 최신으로 맞춘다 (예시)."),
+        ("5. 지난주 회의록 공유", "지난주 정산 회의록을 팀 채널에 올린다 (예시)."),
+    ];
+    let now = chrono::Local::now();
+    let mut ids = Vec::new();
+    for (title, text) in examples {
+        let new = NewTodo { title: title.into(), text: text.into(), owner: "billing".into(), item: item.into() };
+        ids.push(state.todos.add(new, false, now - Duration::hours(3))?.0.id);
+    }
+    let (t1, t2, t3, t4, t5) = (&ids[0], &ids[1], &ids[2], &ids[3], &ids[4]);
+    state.todos.start(t2, now - Duration::hours(2), false)?;
+    state.todos.hold(t2, now - Duration::minutes(90))?;
+    state.todos.start(t1, now - Duration::minutes(25), false)?;
+    state.todos.done(t5, now - Duration::minutes(40))?;
+    Ok(format!("진행 {t1}, 보류 {t2}, 완료 {t5}, 대기 {t3}·{t4}"))
 }
 
 fn write(path: PathBuf, text: &str) {
@@ -111,7 +141,7 @@ fn write(path: PathBuf, text: &str) {
 }
 
 fn main() {
-    let (port, src) = args();
+    let (port, src, todos) = args();
     let tmp = tempfile::Builder::new().prefix("agentboard-remote-dev-").tempdir().expect("temp folder");
     let (root, appdata, remote_dir) = (tmp.path().join("workspace"), tmp.path().join("appdata"), tmp.path().join("remote"));
     for d in [&root, &appdata, &remote_dir, &root.join("dev"), &root.join("billing")] {
@@ -205,6 +235,11 @@ fn main() {
     if let Err(e) = &item {
         eprintln!("[remote_dev] 업로드 시험 항목을 만들지 못했습니다: {e}");
     }
+    let seeded = match (&item, todos) {
+        (Ok(id), true) => Some(seed_todos(&state, id)),
+        (Err(_), true) => Some(Err("업로드 시험 항목이 없습니다".into())),
+        _ => None,
+    };
 
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().worker_threads(2).build().unwrap();
     let server = Arc::new(RemoteServer::new(hub.clone(), remote_dir.clone()));
@@ -223,6 +258,11 @@ fn main() {
     println!("[remote_dev] 임시 폴더: {}", tmp.path().display());
     if let Ok(id) = &item {
         println!("[remote_dev] 업로드 시험 항목: {id} (담당 billing, 이슈 연결됨)");
+    }
+    match &seeded {
+        Some(Ok(line)) => println!("[remote_dev] 할일 예시: {line}"),
+        Some(Err(e)) => eprintln!("[remote_dev] 할일 예시를 만들지 못했습니다: {e}"),
+        None => {}
     }
     println!("[remote_dev] Enter 를 누르면 끝냅니다 (Ctrl+C 도 됨).");
 

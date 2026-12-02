@@ -85,6 +85,23 @@ test('focusGet / focusSet invoke focus_get and focus_set { mode }', async () => 
   delete globalThis.__TAURI__;
 });
 
+// ---- 할일 칸에서 직접 바꾸기 (todo-actions A1): todo_change { id, action }, resolves to the warning
+import { todoChange } from '../../src/api.js';
+
+test('todoChange invokes todo_change { id, action } and resolves to its warning', async () => {
+  const calls = [];
+  globalThis.__TAURI__ = { core: { invoke: async (cmd, args) => (calls.push([cmd, args]), args.action === 'hold' ? '경고' : null) } };
+  assert.equal(await todoChange('t1', 'start'), null);
+  assert.equal(await todoChange('t1', 'hold'), '경고');
+  await todoChange('t2', 'done');
+  assert.deepEqual(calls, [
+    ['todo_change', { id: 't1', action: 'start' }],
+    ['todo_change', { id: 't1', action: 'hold' }],
+    ['todo_change', { id: 't2', action: 'done' }],
+  ]);
+  delete globalThis.__TAURI__;
+});
+
 // ---- 원격 접속 (remote F3): Tauri or the WebSocket transport, remote differences
 import * as api from '../../src/api.js';
 
@@ -207,4 +224,59 @@ test('inboxUpload posts the bytes with the item headers', async () => {
 test('wsUrl follows the page scheme', () => {
   assert.equal(api.wsUrl({ protocol: 'https:', host: 'pc.tn.ts.net' }), 'wss://pc.tn.ts.net/ws');
   assert.equal(api.wsUrl({ protocol: 'http:', host: '127.0.0.1:47615' }), 'ws://127.0.0.1:47615/ws');
+});
+
+// ---- status bar ⛶ / F11 (plan/261202_상태바버튼 Task 4): client side only, no RPC
+test('fullscreen on this PC: the Tauri window (isFullscreen → setFullscreen), no invoke', async () => {
+  const saved = globalThis.__TAURI__;
+  const seen = [];
+  let full = false;
+  const win = {
+    isFullscreen: async () => (seen.push(['is']), full),
+    setFullscreen: async (v) => (seen.push(['set', v]), (full = v)),
+  };
+  globalThis.__TAURI__ = { core: { invoke: async (n) => (seen.push(['invoke', n]), null) }, window: { getCurrentWindow: () => win } };
+  try {
+    assert.equal(await api.isFullscreen(), false);
+    assert.equal(await api.fullscreenToggle(), true);
+    assert.equal(await api.isFullscreen(), true);
+    assert.equal(await api.fullscreenToggle(), false);
+    assert.deepEqual(seen, [['is'], ['is'], ['set', true], ['is'], ['is'], ['set', false]]);
+  } finally {
+    restoreGlobal('__TAURI__', saved);
+  }
+});
+
+test('fullscreen in a remote browser: the Fullscreen API, nothing reaches the server', async () => {
+  const saved = globalThis.__TAURI__;
+  const savedDoc = globalThis.document;
+  delete globalThis.__TAURI__;
+  const t = fakeTransport();
+  api._setTransportForTest(t);
+  const seen = [];
+  const doc = {
+    fullscreenElement: null,
+    documentElement: { requestFullscreen: async () => (seen.push('request'), (doc.fullscreenElement = doc.documentElement)) },
+    exitFullscreen: async () => (seen.push('exit'), (doc.fullscreenElement = null)),
+  };
+  globalThis.document = doc;
+  try {
+    assert.equal(await api.isFullscreen(), false);
+    assert.equal(await api.fullscreenToggle(), true);
+    assert.equal(await api.isFullscreen(), true);
+    assert.equal(await api.fullscreenToggle(), false);
+    assert.deepEqual(seen, ['request', 'exit']);
+    // no Fullscreen API (iPhone Safari): a readable error for the toast, state unchanged
+    globalThis.document = { fullscreenElement: null, documentElement: {} };
+    await assert.rejects(api.fullscreenToggle(), (e) => e.message === api.FULLSCREEN_UNSUPPORTED);
+    assert.equal(await api.isFullscreen(), false);
+    // the browser refuses (headless Chrome: "not granted"): a readable error
+    globalThis.document = { fullscreenElement: null, documentElement: { requestFullscreen: () => Promise.reject(new TypeError('not granted')) } };
+    await assert.rejects(api.fullscreenToggle(), (e) => e.message === api.FULLSCREEN_REFUSED);
+    assert.equal(t.calls.length, 0, 'no RPC');
+  } finally {
+    api._setTransportForTest(null);
+    restoreGlobal('__TAURI__', saved);
+    restoreGlobal('document', savedDoc);
+  }
 });

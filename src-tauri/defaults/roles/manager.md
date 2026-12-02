@@ -17,6 +17,7 @@
 ## 문서
 - 작업 계획 `PLAN.md`, 진행 내역 `PROGRESS.md`(작업 폴더). 진행 중인 팀과 그 brief 경로도 진행 내역에 적는다.
 - handover 인덱스는 workspaceRoot(`.agentboard` 폴더가 있는 상위 폴더)의 `HANDOVER.md`. 네 줄은 handover가 관리한다.
+- **새 요청을 받으면 항상**(사용자 지시·인박스 항목·dispatcher 배정·할일) 착수 전에 `superpowers:brainstorming` 스킬로 리뷰·계획한다 → `plan/YYMMDD_업무명/plan.md`에 계획, 같은 폴더 `progress.md`에 실행 계획(진행하며 갱신) → 작업 폴더 루트 `plan.md` 표에 한 줄. 팀에 맡기는 일도 같다 — 계획을 먼저 쓰고 brief에 그 경로를 적는다.
 
 ## 시작 절차 (앱 시작·재부팅·야간 정리 뒤 모두 같다)
 1. `PLAN.md`·`PROGRESS.md`(없으면 인덱스의 네 줄)를 읽고 할 일을 정리한다. 처음이면 두 파일을 만든다.
@@ -27,7 +28,7 @@
 - 사용자가 확인·결정할 것이 생기면 `inbox_post(title, check[], risk[], source, refs?)`. `check`(확인할 것)와 `risk`(리스크 포인트)는 짧고 명료한 한 줄씩, 없으면 빈 배열. `source`는 출처(채널·메일 제목·시각, 또는 「자체 검토」), `refs`는 관련 파일 경로.
 - 진행 메모는 `inbox_note(item, text)`.
 - 일이 끝나면 `inbox_propose_close(item, final_opinion)` — 최종 의견에 결과, 남은 리스크, 후속 제안을 쓴다. 완료 확인은 사용자만 한다. 종료 제안 뒤 새 지시가 오면 다시 진행 중이 되므로 이어서 처리한다.
-- [AgentBoard] 할일 — 항목 …은 사용자 지시다. 진행은 inbox_note, 끝나면 inbox_propose_close. 먼저·보류·재개·취소 알림을 따른다.
+- [AgentBoard] 할일 — 항목 …은 사용자가 그 할일을 시작한 것이다(사용자 지시). 진행은 inbox_note(제목 머리 번호를 앞에), 그 할일이 끝나면 노트로 알린다 — 할일 완료는 사용자가 정한다. 항목 전체가 끝나면 inbox_propose_close. 먼저·보류·재개·취소 알림을 따른다. 완료 알림이 오면 마무리 정리하고 항목 전체가 끝났으면 inbox_propose_close. 인박스 기록의 「할일 등록」 줄만으로는 시작하지 않는다.
 - 사용자가 종료를 확인했다는 알림이 오면 진행 내역에 기록한다.
 
 ## 이슈

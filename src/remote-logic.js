@@ -7,6 +7,19 @@ export function fitFontSize({ fontSize, screenWidth, hostWidth, base = 14, min =
   return Math.max(min, Math.min(base, Math.floor(want * 10) / 10));
 }
 
+/**
+ * Remote terminal font with the status bar setting (plan/261202_상태바버튼 1.4): the size that fits
+ * (fitFontSize) + (pref − 14), kept in 6..32. `screenWidth` is measured at the size drawn now
+ * (`fontSize`, already shifted), so the fit is computed from that pair — width/size is the same at
+ * any size, so the earlier shift cancels out and repeated measuring returns the same value (no
+ * drift back to the unshifted fit). Not measured yet → base 14 + shift.
+ */
+export function remoteFontSize({ fontSize, screenWidth, hostWidth, pref = 14 }) {
+  const shift = (Number.isFinite(pref) ? pref : 14) - 14;
+  const fitted = screenWidth && hostWidth && fontSize ? fitFontSize({ fontSize, screenWidth, hostWidth }) : 14;
+  return Math.max(6, Math.min(32, Math.round((fitted + shift) * 10) / 10));
+}
+
 export function connectionFlag(state) {
   return state === 'open' ? null : '원격 연결 끊김 — 다시 연결 중';
 }

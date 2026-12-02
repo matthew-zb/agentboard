@@ -12,7 +12,7 @@
 // No top-level DOM access (Node-importable).
 import * as api from './api.js';
 import { dashboardRows, visibleGroups, flatRows, dashboardKeyAction, jumpCommand, nightlySummary } from './dashboard-logic.js';
-import { statusSymbol, warnTitle } from './pane.js';
+import { activityMark, warnTitle } from './pane.js';
 import { isFocusTrapKey, keepSelection, moveSelection } from './inbox-logic.js';
 
 const ROLE_LABELS = { dispatcher: 'dispatcher', handover: 'handover', manager: 'Manager', lead: '리드', member: '팀원', plain: '일반 탭' };
@@ -103,13 +103,15 @@ function rowEl(doc, r, selected) {
   row.dataset.pane = r.pane;
   if (r.pane === selected) row.classList.add('sel');
   if (r.context && r.context.over) row.classList.add('ctx-over');
-  const st = statusSymbol({ status: r.status });
+  // the pane header's mark (pane.js activityMark): ⚠ ? ◌ ● ○, ✕ with the exit code
+  const st = activityMark(r.activity, { status: r.status });
   const name = el(doc, 'span', 'dash-name');
   const sym = el(doc, 'span', `dash-status ${st.cls}`, st.label);
   sym.title = st.title;
   name.append(sym, el(doc, 'span', 'dash-pname', r.sessionName || r.name), el(doc, 'span', 'dash-role', ROLE_LABELS[r.role] || r.role));
   if (r.attention) {
-    const w = el(doc, 'span', 'dash-warn', r.reason ? `⚠ ${r.reason}` : '⚠');
+    const head = r.activity && r.activity.cls === 'ask' ? '?' : '⚠';
+    const w = el(doc, 'span', 'dash-warn', r.reason ? `${head} ${r.reason}` : head);
     w.title = warnTitle({ attention: true, attentionReason: r.reason }) || '';
     name.appendChild(w);
   }

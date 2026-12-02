@@ -37,6 +37,12 @@ export function focusPaletteItems(focus) {
 /** The line shown on top of the inbox while 전달 멈춤 holds `n` items. */
 export const FOCUS_HELD_LINE = (n) => `(보류 — ${n}건)`;
 
+/** How the held / hidden items come back: said next to the count (2026-12-01, expense 항목). */
+export const FOCUS_RELEASE_HINT = '해제하면 보입니다';
+
+/** Inbox head note while 집중근무 hides `n` open items (no row is drawn for them). */
+export const FOCUS_HIDDEN_NOTE = (n) => `집중근무 중 ${n}건 — ${FOCUS_RELEASE_HINT}`;
+
 const time = (s) => {
   const t = Date.parse(s);
   return Number.isFinite(t) ? t : NaN;
@@ -49,29 +55,35 @@ const inWindow = (it, from, to) => {
 const RELEASE_ORDER = { close_proposed: 0, new: 1, in_progress: 2 };
 
 /**
- * The inbox under the focus state: `{rest, held, hidden, released}` — `rest` the usual list
- * (visibleItems), `held` the count for the "(보류 — N건)" line (전달 멈춤), `hidden` the open items
- * kept out of sight (집중근무), `released` the group shown first after a release (the window's
- * unread, not done items).
+ * The inbox under the focus state: `{rest, held, hidden, released, doneHidden}` — `rest` the
+ * usual list (visibleItems), `held` the count for the "(보류 — N건)" line (전달 멈춤), `hidden`
+ * the open items kept out of sight (집중근무), `released` the group shown first after a release
+ * (the window's unread, not done items), `doneHidden` the done items that `h` (hideDone) keeps
+ * out of `rest` — so the inbox head can name each reason with its own count. Whether an item
+ * belongs to a mode's window is decided by its `created` time only: an item made before the
+ * mode stays listed when a note or a close proposal is added to it during the mode.
  */
 export function inboxFocusView(items, focus, { hideDone = true } = {}) {
   const all = Array.isArray(items) ? items : [];
   const mode = focus && focus.mode;
+  const doneOf = (list) => (hideDone ? list.filter((it) => it.state === 'done').length : 0);
   if ((mode === 'focus' || mode === 'hold') && Number.isFinite(time(focus.since))) {
     const from = time(focus.since);
     const during = all.filter((it) => inWindow(it, from));
     const open = during.filter((it) => it.state !== 'done').length;
-    const rest = visibleItems(all.filter((it) => !during.includes(it)), { hideDone });
-    return { rest, held: mode === 'hold' ? open : 0, hidden: mode === 'focus' ? open : 0, released: [] };
+    const outside = all.filter((it) => !during.includes(it));
+    const rest = visibleItems(outside, { hideDone });
+    return { rest, held: mode === 'hold' ? open : 0, hidden: mode === 'focus' ? open : 0, released: [], doneHidden: doneOf(outside) };
   }
   const r = focus && focus.released;
   if (r && Number.isFinite(time(r.from)) && Number.isFinite(time(r.to))) {
     const group = all.filter((it) => it.state !== 'done' && !it.read && inWindow(it, time(r.from), time(r.to)));
     const released = sortItems(group).sort((a, b) => (RELEASE_ORDER[a.state] ?? 3) - (RELEASE_ORDER[b.state] ?? 3)); // stable: newest first kept
-    const rest = visibleItems(all.filter((it) => !group.includes(it)), { hideDone });
-    return { rest, held: 0, hidden: 0, released };
+    const others = all.filter((it) => !group.includes(it));
+    const rest = visibleItems(others, { hideDone });
+    return { rest, held: 0, hidden: 0, released, doneHidden: doneOf(others) };
   }
-  return { rest: visibleItems(all, { hideDone }), held: 0, hidden: 0, released: [] };
+  return { rest: visibleItems(all, { hideDone }), held: 0, hidden: 0, released: [], doneHidden: doneOf(all) };
 }
 
 const ON = (m) => m === 'focus' || m === 'hold';

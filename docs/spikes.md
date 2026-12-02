@@ -26,6 +26,7 @@
 | 14 | 2단계 스파이크 P1 / P2 | 입력란에 쓰던 글이 있을 때 파이프 메시지 도착, (선택) 대화형 TUI끼리 SendMessage | 2단계 |
 | 15 | 2단계 Task 9–12·14 | 주의 표시·인박스 애플릿·야간 정리·시작/복원/환경 점검·문서 탭 세부 확인 | 2단계, 아래 각 절 |
 | 16 | 2단계 QA | 아침 시작 → handover 전달 → 인박스 → 지시 → 종료, 팀, 재부팅 재채용, 야간 정리, ⚠ — 처음부터 끝까지 | 2단계, 맨 아래 |
+| 17 | 상태바 버튼·화면 설정 (12-02) | 버튼 4가지·밝은 화면·터미널 글자 크기·전체화면·집중 메뉴·원격 폰, `Ctrl+Alt+i/o/e`, WebView2 확대와 부딪침, PTY resize | 맨 아래 |
 
 ---
 
@@ -684,8 +685,8 @@ control.rs 구현 지침: `server/discover`에는 **정확히 HTTP 200 + JSON-RP
    - 실시 결과 10-26 | 보류(사용자 실시) | 실제 키 라우터·DOM 포커스가 필요
 4. **자료 저장**: 이슈가 없는 항목에서 `s` → "이슈를 먼저 등록" 확인 → `Y`로 이슈 등록 요청이 dispatcher에 가는지. Manager가 `issue_create`로 이슈를 만든 뒤 `s` → 경로 여러 줄(탐색기 "경로로 복사"의 따옴표 포함) → input/output 선택 → 이슈 폴더에 복사되고 dispatcher에 `[AgentBoard] 항목 <id>에 자료 저장: …` 알림이 가는지.
    - 실시 결과 10-26 | 보류(사용자 실시) | 화면 흐름. 자동: `saveStep: no issue → ask for one first; done → nothing`(tests/js/inbox.test.mjs), `parsePaths`(tests/js/inbox.test.mjs)(경로로 복사 따옴표), `add_files_never_overwrites_or_escapes`(src-tauri/src/inbox.rs), 알림 형식 `inbox_issue_request_files_and_done_notices_go_to_dispatcher`(src-tauri/src/bridge/tests.rs)
-5. **종료 확인**: Manager가 `inbox_propose_close`로 종료를 제안하면 목록에서 강조(노란 테두리)되는지. 다른 상태 항목에서 `c`는 안내만 뜨고, 종료 제안 항목에서 `c` → `Y`로 완료가 되며 dispatcher에 종료 확인 알림이 가는지. `h`로 완료 항목 보기/숨기기.
-   - 실시 결과 10-26 | 보류(사용자 실시) | 노란 테두리(CSS)는 화면. 자동: `canDo: c only for close_proposed; nothing but viewing on done items`(tests/js/inbox.test.mjs), `visibleItems hides done items only while hideDone is on`(tests/js/inbox.test.mjs), `state_machine_user_only_done`(src-tauri/src/inbox.rs), 종료 확인 알림 `inbox_issue_request_files_and_done_notices_go_to_dispatcher`(src-tauri/src/bridge/tests.rs)
+5. **종료**: Manager가 `inbox_propose_close`로 종료를 제안하면 목록에서 강조(노란 테두리)되는지. 종료 제안 항목에서 `c` → `Y`로 완료가 되며 dispatcher에 종료 확인 알림이 가는지. (12-02 직접 종료) 새 항목·진행 중 항목에서도 `c`가 확인창 둘째 줄에 「종료 제안 전입니다 — 그래도 종료합니다.」를 보이고 `Y`로 완료되며 알림에 「종료 제안 전」이 붙는지, 완료된 항목에서는 「이미 완료된 항목입니다」만 뜨는지. `h`로 완료 항목 보기/숨기기.
+   - 실시 결과 10-26 | 보류(사용자 실시) | 노란 테두리(CSS)는 화면. 자동: `canDo: c (종료) on any open item (직접 종료, 12-02); nothing but viewing on done items`(tests/js/inbox.test.mjs), `confirm_done_closes_any_open_state`(src-tauri/src/inbox.rs), `visibleItems hides done items only while hideDone is on`(tests/js/inbox.test.mjs), `state_machine_user_only_done`(src-tauri/src/inbox.rs), 종료 확인 알림 `inbox_issue_request_files_and_done_notices_go_to_dispatcher`(src-tauri/src/bridge/tests.rs)
 6. **dispatcher가 꺼져 있을 때**: dispatcher 창 프로세스를 끝낸 상태(○)에서 `i`로 지시하면 "dispatcher 세션이 실행 중이 아닙니다 …" 토스트가 뜨고 타임라인에 아무것도 기록되지 않아야 한다.
    - 실시 결과 10-26 | 통과(자동) | `inbox_relay_refuses_when_dispatcher_is_not_running`(src-tauri/src/bridge/tests.rs)(종료·실패 상태에서 "dispatcher … 실행 중이 아닙니다" 오류, 항목·타임라인·대기열 불변). 토스트는 이 오류 문구를 그대로 보인다
 7. 탭 전환·그룹 최대화·창 분할 후에도 애플릿이 한 번만 그려지고(키 한 번에 한 칸 이동), 애플릿 창을 닫았다 다시 열어도 정상인지.
@@ -848,7 +849,13 @@ control.rs 구현 지침: `server/discover`에는 **정확히 HTTP 200 + JSON-RP
 6. **끝**: Manager가 `inbox_propose_close` → 그 항목의 카드가 `완료한 업무 (N)`으로 가고 걸린 시간이 고정. `z`로 펼치기, `Enter`로 인박스 항목이 펼쳐지는지.
 7. **Manager가 꺼져 있을 때**: `todo_add`가 거부되고 dispatcher가 이유를 전하는지.
 8. **이행**: 이미 쓰던 설치에서 README 절차대로 템플릿·역할 사본·workspace.json을 바꾼 뒤 dispatcher 탭이 인박스/할일/메모 세 칸으로 뜨는지.
-9. **인박스 삭제**: 진행 중 항목(할일 연결)에서 `d` → 확인창 → 목록에서 빠지고 `.agentboard\inboxrchive\<id>.json` 생김, 할일 카드 사라짐, 담당 Manager 창에 `[AgentBoard] 인박스 항목 삭제 — …`(함께 취소된 할일 이름). 완료 항목 삭제는 알림 없음. dispatcher에게 말로 삭제 → `inbox_delete`.
+9. **인박스 삭제(기록 완전 삭제, 12-02)**: 진행 중 항목(할일 연결)에서 `d` → 확인창에 「되돌릴 수 없습니다」(`Enter`는 무시, `Y`만) → 목록에서 빠지고 `.agentboard\inbox\<id>.json`이 사라지는지, `.agentboard\inbox\archive\`에 새 파일이 생기지 않는지(이미 있던 archive 파일은 그대로), 토스트 「삭제했습니다」, 할일 카드 사라짐, 담당 Manager 창에 `[AgentBoard] 인박스 항목 삭제 — …` 「사용자가 이 항목을 삭제했다(기록 삭제).」(함께 취소된 할일 이름). 완료 항목 삭제는 알림 없음. dispatcher에게 말로 「삭제」 → `inbox_delete`(같은 결과).
+10. **인박스 직접 종료(12-02)**: 새 항목·진행 중 항목에서 `c` → 확인창 둘째 줄 「종료 제안 전입니다 — 그래도 종료합니다.」(`Enter`는 무시, `Y`만) → 완료가 되고 타임라인 끝이 `나 · 완료`, 그 항목의 끝나지 않은 할일(대기 포함)도 완료, dispatcher를 거쳐 담당 Manager 창에 「사용자가 종료 처리했다(종료 제안 전)」. 종료 제안된 항목은 둘째 줄 없이 지금처럼 「사용자가 종료를 확인했다」. 완료 항목(`h`로 보기)에서 `c` → 「이미 완료된 항목입니다」. dispatcher에게 말로 「-xxxx 종료」 → `inbox_confirm_done`(제안 전이어도 같은 결과).
+11. **링크를 키보드로 `f`(12-02)**: 문서 탭에서 `f` → 「링크 열기 — ↑↓ · Enter · Esc」 목록(링크 글, 오른쪽에 주소, 글자로 거르기) → `Enter`가 클릭과 같은 곳으로 가는지(`#제목` = 같은 문서 안 이동, 다른 `.md` = 이 탭에서 열리고 `[`로 돌아옴, http(s) = 브라우저). Mermaid 도식 안 참조는 목록에 없음. 링크가 없는 문서는 「이 문서에는 링크가 없습니다」. 메모 읽기 화면에서 `f` → 같은 목록 → http(s)는 브라우저, `.md` 등은 열지 않고 「메모에서는 http/https 링크만 엽니다」, 링크가 없으면 「메모에 링크가 없습니다」, 편집 중 `f`는 그냥 글자.
+12. **할일 PR `p`(12-02)**: 카드에서 `p` → 시작 뒤 진행 메모의 첫 PR 주소가 브라우저로 열리는지, 목록에서 `j`/`k`로 고른 줄에서 `p` → 그 항목의 최근 진행 메모의 첫 PR이 열리는지. PR이 없으면 「이 할일에는 PR 이 없습니다」. `PR #번호` 링크의 툴팁 끝에 `(p)`.
+13. **할일 줄 펼침(12-02)**: 목록에 키가 있을 때(`l`·`Tab`·줄 클릭) 고른 줄이 그 자리에서 펼쳐져 지시 전문(여러 줄 그대로, 비면 「없음 — 인박스 항목을 보세요」)·담당·상태·등록(오늘이면 시각만)·시작·인박스 항목(제목 · 상태, 지운 항목은 「찾을 수 없음(삭제됨)」)·그 항목의 최근 진행 메모(`↳`)가 보이는지. `j`/`k`로 옮기면 펼침이 따라가고 나머지 줄은 한 줄 그대로인지, `h`로 카드에 가면 접히는지, 창 폭이 좁아 카드 위·목록 아래로 쌓였을 때도 펼친 줄의 끝 줄까지 보이는지. 그 인박스 항목으로 가기는 `o`(12-02부터 — `Enter`는 펼침 접기/펴기).
+14. **할일 칸에서 상태 바꾸기(12-02)**: 터미널·인박스에서 `Alt+h/l`로 할일 칸에 들어오면 키가 목록 쪽이고 고른 줄이 펼쳐져 있는지. 대기 줄에서 `s` → 확인창 「N번 『제목』 — 처리 시작할까요?」 + 「담당 Manager(…)에게 보냅니다 …」(`Enter`는 무시, 꾹 누른 `s`로 확인창이 여러 개 뜨지 않음, `N`·`Esc` 아니오) → `Y` → 토스트 「시작했습니다」, 카드에 나타나고 담당 Manager 창에 `[AgentBoard] 할일 — 항목 …`, 인박스 항목이 진행 중·타임라인 끝에 「시작: 제목」. 진행 중에 다른 줄 `s` → 확인창 없이 「N번이 진행 중입니다 — 먼저 보류(b)하거나 완료(c)하세요」. 카드 쪽 `b` → 보류(Manager 「보류」), 보류 줄 `s` → 「다시 진행할까요?」 → 재개. 대기 줄 `c` → 둘째 줄 「시작 전인 할일입니다 — 그래도 완료합니다.」 → 완료, 인박스 항목은 그대로. 완료 줄 `s`·`b`·`c` → 「이미 완료된 할일입니다」. 진행 중이 아닌 줄 `b` → 「진행 중인 할일만 보류할 수 있습니다」. 담당 Manager 창이 꺼져 있으면 `s`가 core 문구로 거부되는지, `b`·`c`는 바뀌고 경고 토스트가 한 줄 더 나오는지. 카드·펼친 줄의 버튼(`진행 (s)`·`보류 (b)`·`완료 (c)`)을 터미널에 포커스가 있을 때 눌러도 같은 확인창이 뜨고 닫힌 뒤 키가 할일 칸에 있는지. 카드 쪽 `Enter` → 목록으로 가서 진행 줄이 펼쳐짐, 목록 쪽 `Enter` → 접기/펴기, `o` → 인박스 항목. 원격 화면에서도 `s`·`b`·`c`가 되는지. dispatcher에게 말로 `todo_start` 등을 시켜도 지금처럼 되는지.
+15. **머리줄 키 안내(12-02)**: 할일 칸 머리줄 오른쪽 안내가 카드 쪽(`l 목록 · Enter 펼침 · s 진행 …`)/목록 쪽(`h 카드 · j/k 고르기 · …`)마다 바뀌는지, 인박스 머리줄 안내가 목록(`j/k 이동 · Enter 열기 · Space 읽음 …`)/상세(`j/k 스크롤 · Esc 목록 …`, 이슈 파일이 있으면 ` · Tab 파일`)/파일 목록(`j/k 이동 · Enter 문서 탭(.md) · Esc/Tab 나가기`)마다 바뀌는지. 좁은 폭에서 안내만 …로 줄고 건수·`h: 완료 보기`는 남는지, 마우스를 올리면 전체가 보이는지, 밝은/어두운 화면 둘 다.
 
 ## 원격 접속 수동 확인 (사용자 확인 필요, 미실시)
 
@@ -873,3 +880,19 @@ Tailscale 확인(10~11 — **형님 승인 뒤** agentboard-tf가 진행):
 
 12. **꺼짐·설정 오류** (holla를 실행하지 않음): `slack` 블록이 없거나 `"enabled": false`면 원격을 켜도 슬랙 토스트가 없는지(기존과 같음). `"enabled": true`에 `holla`를 `.cmd` 경로로 → 원격은 켜지고 `슬랙 알림 설정 오류: holla …` 토스트(오류 색)가 나오는지. `slack` 안 키 이름 오타(`"enable"`)는 켜기 오류(`remote.json:줄:칸`)인지.
 13. **실제 발송** — **형님 승인 뒤** agentboard-tf가 진행(내 DM 채널, 시험 뒤 메시지 삭제 + 「원격 접속 토큰 새로 만들기」): 바른 `slack` 설정 → 원격 켜기 → 켜짐 토스트가 바로 나오고, 잠시 뒤 `슬랙으로 로그인 QR 을 보냈습니다`(info) → 슬랙 DM에 QR 그림과 댓글 `AgentBoard 원격 접속 켜짐 — https://<tsHost> · HH:MM` → 댓글·파일 이름(`agentboard-remote-qr-….png`)에 토큰·`#t=`·폴더 경로(사용자 이름)가 없는지 → 폰으로 QR을 읽으면 바로 로그인되는지 → `%TEMP%`에 `agentboard-remote-qr-*.png`가 남지 않는지 → 이미 켜진 상태에서 다시 켜기를 해도 또 오지 않고, 껐다 켜면 다시 오는지. 실패 시험: `channel`을 없는 id로 → `슬랙 알림 실패: holla 종료 코드 1 — ✗ …`(토큰·경로 없음)이 나오고 원격은 켜진 채인지.
+
+## 상태바 버튼·화면 설정 수동 확인 (12-02, 사용자 확인 필요, 미실시)
+
+예시 환경(remote_dev 예제 + 헤드리스 크롬)에서 버튼·키·저장(새로고침 뒤 유지)·집중 메뉴·폭 393px·원격 글자 크기·`Ctrl+Alt+i/o/e`는 자동으로 확인했다. 아래는 설치한 앱(WebView2)과 실제 기기에서만 볼 수 있는 것이다.
+
+1. **버튼**: 상태 표시줄 오른쪽 끝에 `집중` · `🌙` · `A−` `A+` · `⛶`가 보이고, 마우스로 눌러도 터미널의 키보드 포커스가 남는지(누른 뒤 바로 타이핑이 그 창으로 가는지).
+2. **밝은 화면**(`🌙` 또는 `Ctrl+Alt+t`): 탭 바·인박스·할일·메모·문서는 밝고 터미널은 어두운지. 앱을 다시 켜도 밝은 화면이 유지되고, 켤 때 어두운 화면이 번쩍이지 않는지.
+3. **글자 크기**(`Ctrl+=`/`Ctrl+-`/`Ctrl+0`, `A+`/`A−`): 모든 터미널 창의 글자가 한꺼번에 바뀌고(8~28px, `Ctrl+0` = 14px), Claude Code 화면이 새 크기에 맞춰 다시 그려지는지. 앱을 다시 켜도 크기가 남는지.
+4. **전체화면**(`F11`/`⛶`): 전체화면에서도 탭 바·상태 표시줄이 보이고, 다시 누르면 창 모드로 돌아오는지. `⛶` 강조가 상태를 따르는지. 원격 PC 크롬에서도 같은지(헤드리스 크롬은 Fullscreen API를 거부해 자동 확인하지 못함).
+5. **집중**(`Ctrl+Alt+f`/`집중`): 일반·집중근무·전달 멈춤 셋 중 고르기 → 상태 표시줄 `[집중근무]`·`[전달 멈춤]`과 인박스가 팔레트로 바꿀 때와 같이 바뀌는지. 일반이 아니면 `집중` 버튼이 강조되는지.
+6. **원격(Tailscale) 폰**: 버튼이 손가락으로 눌리고(상태 표시줄 32px), 폰에서 바꾼 글자 크기·화면이 폰에만 남고 이 PC 앱은 그대로인지.
+7. **바로 가기**(`Ctrl+Alt+i`/`o`/`e`): 다른 탭에서 눌러 dispatcher 탭의 인박스·할일·메모로 포커스가 가는지. dispatcher 창을 최대화(`Alt+z`)한 상태에서도 최대화가 풀리고 그 칸으로 가는지.
+8. **WebView2 확대**: `Ctrl+=`/`Ctrl+-`/`Ctrl+0`을 눌러도 터미널 글자만 바뀌고 앱 화면 전체(탭 바·상태 표시줄 글자)가 확대·축소되지 않는지.
+9. **PTY resize**: PowerShell 창에서 `$Host.UI.RawUI.WindowSize`(또는 cmd `mode con`)를 보고, 글자를 키우면 열·행 수가 줄고 줄이면 늘어나는지. Claude Code 창에서 줄이 깨지지 않는지.
+
+결과:

@@ -8,21 +8,15 @@ export function stateLabel(state) {
   return LABELS[state] || String(state);
 }
 
-/** Sort group: close_proposed → new & unread → in_progress → everything else. */
-function group(it) {
-  if (it.state === 'close_proposed') return 0;
-  if (it.state === 'new' && !it.read) return 1;
-  if (it.state === 'in_progress') return 2;
-  return 3;
-}
-
 const cmpDesc = (a, b) => (a < b ? 1 : a > b ? -1 : 0);
 
-/** New array: by group (see `group`), newest first inside a group (created, then id). */
+/**
+ * New array: newest first by created time (then id) — nothing else (2026-12-02, inbox 3f1f: a new
+ * item comes in on top and an item keeps its place: reading it, a note, a close proposal or a
+ * state change never moves it; unread is shown bold, close proposals by their badge and bar).
+ */
 export function sortItems(items) {
-  return [...(items || [])].sort(
-    (a, b) => group(a) - group(b) || cmpDesc(a.created || '', b.created || '') || cmpDesc(a.id || '', b.id || ''),
-  );
+  return [...(items || [])].sort((a, b) => cmpDesc(a.created || '', b.created || '') || cmpDesc(a.id || '', b.id || ''));
 }
 
 /** Items the list shows: done ones dropped while `hideDone`, then sorted. */
@@ -44,6 +38,7 @@ const KEYS = {
   KeyC: 'close',
   KeyD: 'delete',
   KeyH: 'toggleDone',
+  Space: 'read',
 };
 const REPEATS = new Set(['down', 'up']);
 
@@ -60,16 +55,16 @@ export function keyAction(e) {
 }
 
 /**
- * Whether `action` is available for `item`: `close` (종료 확인) only for close_proposed;
- * todo (할일로) / save / issue for any item that is not done (`issue` also needs no linked issue);
- * delete (삭제) for any item.
+ * Whether `action` is available for `item`: `close` (종료 — 직접 종료, 12-02: no close proposal
+ * needed), todo (할일로) / save / issue for any item that is not done (`issue` also needs no
+ * linked issue); delete (삭제) and read (읽음 on / off, Space) for any item.
  */
 export function canDo(action, item) {
   if (!item) return false;
   const open = item.state !== 'done';
   switch (action) {
     case 'close':
-      return item.state === 'close_proposed';
+      return open;
     case 'todo':
       return open && !item.ownerMissing;
     case 'save':
@@ -77,6 +72,7 @@ export function canDo(action, item) {
     case 'issue':
       return open && !item.issue && !item.ownerMissing;
     case 'delete':
+    case 'read':
       return true;
     default:
       return false;
@@ -119,6 +115,19 @@ export function focusLost(hadFocus, active, root, body) {
   if (!hadFocus) return false;
   if (!active || active === body) return true;
   return false;
+}
+
+const KEYS_ITEM = 'Space 읽음 · c 종료 · d 삭제 · i 할일로 · s 자료 · u 이슈';
+
+/**
+ * The head line's key hint (2026-12-02, 「memo 처럼」 like `memo-hint`): what the keys do in the
+ * current view — the list, the detail (「Tab 파일」 only when the item has issue files to step
+ * into) or the issue-file list. Same words as the README key table.
+ */
+export function inboxKeysHint({ view = 'list', fileMode = false, hasFiles = false } = {}) {
+  if (view !== 'detail') return `j/k 이동 · Enter 열기 · ${KEYS_ITEM}`;
+  if (fileMode) return 'j/k 이동 · Enter 문서 탭(.md) · Esc/Tab 나가기';
+  return `j/k 스크롤 · Esc 목록 · ${KEYS_ITEM}${hasFiles ? ' · Tab 파일' : ''}`;
 }
 
 /** `s`: 'save' when the item has an issue folder, 'needIssue' when it must be requested first. */
@@ -182,6 +191,28 @@ export function splitTodoInput(raw, itemTitle) {
   const lines = String(raw ?? '').split(/\r\n|\r|\n/);
   const first = (lines.shift() || '').trim();
   return { title: first || String(itemTitle ?? '').trim(), text: lines.join('\n').trim() };
+}
+
+/**
+ * 「종료 (c)」 dialog. `endedTodos` = the item's unfinished todos the close also ends (todo-logic
+ * todosEndedByConfirm — 0 when the policy is off, null when todo_list was unreadable). `state` =
+ * the item's state: before a close proposal (new / in_progress) the second line says so (12-02).
+ */
+export function closeConfirmText(title, endedTodos, state) {
+  const n = Number(endedTodos) || 0;
+  const early = state === 'new' || state === 'in_progress' ? '종료 제안 전입니다 — 그래도 종료합니다.\n' : '';
+  return `'${title}' 항목을 완료로 바꿀까요?\n${early}${n > 0 ? `끝나지 않은 할일 ${n}건도 완료됩니다.\n` : ''}담당 Manager에게 알립니다.`;
+}
+
+/**
+ * 「삭제 (d)」 dialog (12-02: the record goes for good, no archive copy). `open` = the item is not
+ * done — its todos leave too and the owner Manager is told.
+ */
+export function deleteConfirmText(title, open) {
+  return (
+    `'${title}' 항목을 삭제할까요?\n기록이 완전히 지워지고 되돌릴 수 없습니다.` +
+    (open ? '\n연결된 할일도 함께 빠지고 담당 Manager에게 알립니다.' : '')
+  );
 }
 
 /** 경로: how the item reached its owner. */
