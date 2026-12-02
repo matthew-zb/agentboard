@@ -201,6 +201,40 @@ export async function readClipboardText() {
   return typeof t === 'string' ? t : '';
 }
 
+export const FULLSCREEN_UNSUPPORTED = '이 브라우저에서는 전체화면을 쓸 수 없습니다';
+export const FULLSCREEN_REFUSED = '브라우저가 전체화면을 허락하지 않았습니다';
+
+/** Fullscreen (status bar ⛶ / F11): this PC = the Tauri window, remote = the browser's Fullscreen API. Client side only (no RPC). */
+export async function isFullscreen() {
+  const w = tauri() && tauri().window;
+  if (w) return w.getCurrentWindow().isFullscreen();
+  return !!globalThis.document?.fullscreenElement;
+}
+
+/** Toggle fullscreen; resolves to the state after the change. */
+export async function fullscreenToggle() {
+  const w = tauri() && tauri().window;
+  if (w) {
+    const win = w.getCurrentWindow();
+    const next = !(await win.isFullscreen());
+    await win.setFullscreen(next);
+    return next;
+  }
+  const d = globalThis.document;
+  if (d.fullscreenElement) {
+    await d.exitFullscreen();
+    return false;
+  }
+  // iPhone Safari has no Fullscreen API for pages
+  if (typeof d.documentElement.requestFullscreen !== 'function') throw new Error(FULLSCREEN_UNSUPPORTED);
+  try {
+    await d.documentElement.requestFullscreen();
+  } catch (_) {
+    throw new Error(FULLSCREEN_REFUSED); // the browser's own text ("not granted") says little
+  }
+  return true;
+}
+
 export function runningCount() {
   return invoke('running_count');
 }

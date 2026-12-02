@@ -363,3 +363,14 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .markdown-body .katex-display { overflow-x: auto; overflow-y: hidden; }
 ::highlight(doc-find) { background-color: rgba(245, 197, 66, 0.35); }
 ::highlight(doc-find-cur) { background-color: #f5c542; color: #000; }
+
+/* ---- status bar buttons (plan 261202 상태바버튼) ---- */
+.status-path, .status-attn, .status-flags { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.status-buttons { flex: 0 0 auto; display: flex; gap: 2px; margin-left: 4px; padding-left: 8px; border-left: 1px solid var(--line); }
+.status-btn { min-width: 22px; height: 18px; padding: 0 5px; background: transparent; color: var(--muted); border: 1px solid transparent; border-radius: 3px; font: inherit; line-height: 16px; cursor: pointer; }
+.status-btn:hover { color: var(--text); border-color: var(--line); }
+.status-btn.on { color: var(--accent); border-color: var(--accent); }
+@media (max-width: 600px) {
+  #status { flex-basis: 32px; gap: 6px; }
+  .status-btn { min-width: 32px; height: 28px; font-size: 14px; }
+}

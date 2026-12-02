@@ -76,3 +76,21 @@ test('theme-boot.js reads the same storage key', () => {
   const boot = readFileSync(new URL('../../src/theme-boot.js', import.meta.url), 'utf8');
   assert.ok(boot.includes(`'${THEME_KEY}'`));
 });
+
+// ---- Task 4: the buttons' place, the fullscreen permission, every ui.* key has a handler
+const srcText = (p) => readFileSync(new URL(`../../${p}`, import.meta.url), 'utf8');
+
+test('index.html: #status ends with the .status-buttons box', () => {
+  const html = srcText('src/index.html');
+  assert.match(html, /<div id="status">[^\n]*<span class="status-buttons"><\/span><\/div>/);
+});
+test('capability: the window may set fullscreen (core:default only allows reading it)', () => {
+  const cap = JSON.parse(srcText('src-tauri/capabilities/default.json'));
+  assert.ok(cap.permissions.includes('core:window:allow-set-fullscreen'));
+});
+test('app.js registers every ui.* command of the default key table', () => {
+  const app = srcText('src/app.js');
+  const ids = Object.keys(JSON.parse(srcText('src-tauri/defaults/keybindings.json'))).filter((id) => id.startsWith('ui.'));
+  assert.equal(ids.length, 6);
+  for (const id of ids) assert.ok(app.includes(`registerCommand('${id}'`), id);
+});

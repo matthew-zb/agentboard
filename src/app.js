@@ -12,6 +12,7 @@ import {
   restartPane,
   syncTargets,
   pasteText,
+  setTermFontSize,
 } from './pane.js';
 import {
   renderGroups,
@@ -67,6 +68,7 @@ import { pickCommands, paletteItems, missingDirsFlow, closeFlow, envStatusFlag, 
 import { hiddenAttentionTabs, statusEntryText } from './attention-logic.js';
 import { focusFlag, makeFocusSync } from './focus-logic.js';
 import { connectionFlag, reconnectEvents, remoteFlags, remoteInfoLines, qrPayload, INPUT_SHOW_MS } from './remote-logic.js';
+import { THEME_KEY, FONT_KEY, readPrefs, writePref, nextTheme, stepFont, focusMenuOptions, statusButtons } from './ui-prefs-logic.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -331,6 +333,7 @@ function closeCurrentTab(tabId) {
 function applyKeybindings(b) {
   bindings = b || {};
   router.setKeymap(buildKeymap(bindings));
+  if (current) renderStatus(current); // the status buttons' titles show the keys
 }
 
 function loadKeybindings() {
@@ -448,6 +451,138 @@ registerCommand('pane.paste', async () => {
     showError(err);
   }
 });
+
+// ---------------------------------------------------------------- status bar buttons (plan/261202_상태바버튼)
+// 집중 · ☀/🌙 · A− A+ · ⛶ at the right end of the status bar, and their keys (ui.*). Theme and
+// terminal font are kept per device (localStorage: this PC and each remote browser apart).
+
+/** localStorage, or null where reading it throws (blocked site data): defaults, nothing saved. */
+function safeStorage() {
+  try {
+    return globalThis.localStorage || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+const prefs = readPrefs(safeStorage());
+let fullscreen = false;
+// Task 5 replaces this with theme.js applyTheme (terminal colors, theme-color)
+const applyUiTheme = (t) => {
+  document.documentElement.dataset.theme = t;
+};
+applyUiTheme(prefs.theme);
+setTermFontSize(prefs.termFont); // before the first snapshot: new terminals start at this size
+
+function setFont(px) {
+  if (px === prefs.termFont) return;
+  prefs.termFont = px;
+  writePref(safeStorage(), FONT_KEY, px);
+  setTermFontSize(px);
+  if (current) renderStatus(current);
+}
+
+function setTheme(t) {
+  prefs.theme = t;
+  writePref(safeStorage(), THEME_KEY, t);
+  applyUiTheme(t);
+  if (current) renderStatus(current);
+}
+
+function refreshFullscreen() {
+  api.isFullscreen().then(
+    (v) => {
+      if (v === fullscreen) return;
+      fullscreen = v;
+      if (current) renderStatus(current);
+    },
+    () => {},
+  );
+}
+
+/** ⛶ / F11. Not queued: a remote browser allows requestFullscreen only inside the key/click. */
+function toggleFullscreen() {
+  return api.fullscreenToggle().then((v) => {
+    fullscreen = v;
+    if (current) renderStatus(current);
+  }, showError);
+}
+
+/** 집중 / Ctrl+Alt+f: 일반 · 집중근무 · 전달 멈춤 (the status flag and the inbox follow focus-changed). */
+function openFocusMenu() {
+  const opts = focusMenuOptions(focusSync.state);
+  if (!opts) return toast('집중근무 상태를 읽는 중입니다', 'info');
+  if (overlayOpen()) return undefined;
+  return choose('집중 모드', opts)
+    .then((m) => (m && focusSync.state && m !== focusSync.state.mode ? api.focusSet(m) : undefined))
+    .catch(showError);
+}
+
+function uiAction(id) {
+  switch (id) {
+    case 'focus':
+      return openFocusMenu();
+    case 'theme':
+      return setTheme(nextTheme(prefs.theme));
+    case 'fontSmaller':
+      return setFont(stepFont(prefs.termFont, 'smaller'));
+    case 'fontBigger':
+      return setFont(stepFont(prefs.termFont, 'bigger'));
+    case 'fullscreen':
+      return toggleFullscreen();
+    default:
+      return undefined;
+  }
+}
+
+/** The buttons are built once; later renders change only text, title and `.on` (no hover flicker). */
+let statusButtonEls = null;
+function renderStatusButtons() {
+  const box = $('status').querySelector('.status-buttons');
+  if (!box) return;
+  const model = statusButtons({
+    focusMode: focusSync.state && focusSync.state.mode,
+    theme: prefs.theme,
+    termFont: prefs.termFont,
+    fullscreen,
+    bindings,
+  });
+  if (!statusButtonEls) {
+    statusButtonEls = new Map();
+    for (const b of model) {
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.className = 'status-btn';
+      el.tabIndex = -1;
+      el.dataset.btn = b.id;
+      // like [설정 오류]: the terminal keeps DOM focus; the action runs on click
+      el.addEventListener('mousedown', (e) => e.preventDefault());
+      el.addEventListener('click', () => {
+        if (!overlayOpen()) uiAction(b.id);
+      });
+      box.appendChild(el);
+      statusButtonEls.set(b.id, el);
+    }
+  }
+  for (const b of model) {
+    const el = statusButtonEls.get(b.id);
+    if (el.textContent !== b.text) el.textContent = b.text;
+    el.title = b.title;
+    el.setAttribute('aria-label', b.title);
+    el.classList.toggle('on', b.on);
+  }
+}
+
+registerCommand('ui.fontBigger', () => setFont(stepFont(prefs.termFont, 'bigger')));
+registerCommand('ui.fontSmaller', () => setFont(stepFont(prefs.termFont, 'smaller')));
+registerCommand('ui.fontReset', () => setFont(stepFont(prefs.termFont, 'reset')));
+registerCommand('ui.theme', () => setTheme(nextTheme(prefs.theme)));
+registerCommand('ui.focusMode', () => openFocusMenu());
+registerCommand('ui.fullscreen', () => toggleFullscreen());
+
+refreshFullscreen();
+if (api.isRemote()) document.addEventListener('fullscreenchange', refreshFullscreen);
+else if (globalThis.__TAURI__ && globalThis.__TAURI__.window) globalThis.__TAURI__.window.getCurrentWindow().onResized(refreshFullscreen);
 
 /** Spec §4.2: ask (one folder at a time) to create each missing workspace folder. */
 function checkMissingDirs() {
@@ -570,6 +705,7 @@ function renderStatus(snap) {
   }
   const env = envStatusFlag(envItems);
   if (env) flags.appendChild(flag(env.text, env.highlight ? 'env env-error' : 'env', env.title));
+  renderStatusButtons();
 }
 
 // 집중근무 / 전달 멈춤 (focus-mode spec): the backend owns the mode; the status bar flag, the
