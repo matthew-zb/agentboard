@@ -1703,11 +1703,38 @@ mod tests {
     fn default_keybindings_are_valid_and_complete() {
         let (kb, errs) = load_keybindings(None, Path::new("keybindings.json"));
         assert!(errs.is_empty(), "{errs:?}");
-        for id in ["pane.focusLeft", "pane.resizeRight", "tab.goto9", "group.goto1", "tab.moveUp", "group.splitDown", "app.palette", "pane.paste"] {
+        for id in [
+            "pane.focusLeft",
+            "pane.resizeRight",
+            "tab.goto9",
+            "group.goto1",
+            "tab.moveUp",
+            "group.splitDown",
+            "app.palette",
+            "pane.paste",
+            // status bar buttons (plan/261202_상태바버튼)
+            "ui.fontBigger",
+            "ui.fontSmaller",
+            "ui.fontReset",
+            "ui.theme",
+            "ui.focusMode",
+            "ui.fullscreen",
+        ] {
             assert!(kb.0.contains_key(id), "{id}");
         }
         assert_eq!(kb.0["pane.focusLeft"], "Alt+h");
+        assert_eq!(kb.0["ui.fullscreen"], "F11");
+        assert_eq!(kb.0["ui.fontSmaller"], "Ctrl+-");
         assert!(!kb.0.contains_key("pane.breakToTab"));
+        // load_keybindings checks clashes only for user overrides: the defaults themselves must
+        // not bind one chord twice (Ctrl+- font ≠ Ctrl+Alt+- group split)
+        let mut seen: BTreeMap<KeyChord, &str> = BTreeMap::new();
+        for (id, k) in &kb.0 {
+            let c = parse_key(k).unwrap_or_else(|e| panic!("{id}: {e}"));
+            if let Some(prev) = seen.insert(c, id) {
+                panic!("{prev} and {id} share the key {k}");
+            }
+        }
     }
 
     #[test]

@@ -463,6 +463,17 @@ AgentBoard 창들의 상태를 한 화면에 모은 탭입니다(하나만 열�
 | 커맨드 팔레트 | `Alt+;` | `app.palette` |
 | 작업 상태 탭 열기 | `Ctrl+Alt+d` | `app.dashboard` |
 
+**화면**
+
+| 동작 | 키 | 명령 id |
+|---|---|---|
+| 터미널 글자 크게 | `Ctrl+=` | `ui.fontBigger` |
+| 터미널 글자 작게 | `Ctrl+-` | `ui.fontSmaller` |
+| 터미널 글자 기본 크기(14px) | `Ctrl+0` | `ui.fontReset` |
+| 밝은/어두운 화면 전환 | `Ctrl+Alt+t` | `ui.theme` |
+| 집중 모드 고르기(일반·집중근무·전달 멈춤) | `Ctrl+Alt+f` | `ui.focusMode` |
+| 전체화면 전환 | `F11` | `ui.fullscreen` |
+
 기본 키가 없는(팔레트 전용) 명령: `pane.breakToTab`
 <!-- KEYTABLE:END -->
 
@@ -476,6 +487,7 @@ AgentBoard 창들의 상태를 한 화면에 모은 탭입니다(하나만 열�
 - AltGr 자판(유럽 배열)에서는 `Ctrl+Alt`가 AltGr입니다. 한글/영문 자판은 영향이 없습니다.
 - `Alt+Shift`는 Windows 입력 언어 전환 키지만 글자 키와 함께 누르면 동작하지 않는 것으로 설계했습니다(실제 동작은 수동 확인 대상, `docs/spikes.md` S5).
 - 앱이 가로챈 키는 창 안 프로그램에 전달되지 않습니다(예: PSReadLine의 `Alt+h`). 필요하면 프로필 `passthroughKeys`로 해제하세요.
+- `Ctrl+-` 는 셸의 되돌리기(`^_`)를 가립니다 — 필요한 창은 프로필 `passthroughKeys` 에 `"Ctrl+-"`.
 - 창 안에서 실행한 GUI 프로그램(예: `code .`로 새로 띄운 VS Code, `claude /login`이 새로 띄운 브라우저)도 AgentBoard의 Job Object(`KILL_ON_JOB_CLOSE`)에 속하므로 **AgentBoard를 종료하면 함께 종료됩니다**. 계속 쓸 프로그램은 AgentBoard 밖에서 실행하세요.
 
 ## Claude Code 터미널 벨 설정

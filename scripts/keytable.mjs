@@ -41,6 +41,12 @@ const LABELS = {
   'group.maximize': '그룹 최대화 토글',
   'app.palette': '커맨드 팔레트',
   'app.dashboard': '작업 상태 탭 열기',
+  'ui.fontBigger': '터미널 글자 크게',
+  'ui.fontSmaller': '터미널 글자 작게',
+  'ui.fontReset': '터미널 글자 기본 크기(14px)',
+  'ui.theme': '밝은/어두운 화면 전환',
+  'ui.focusMode': '집중 모드 고르기(일반·집중근무·전달 멈춤)',
+  'ui.fullscreen': '전체화면 전환',
 };
 
 const SECTIONS = [
@@ -48,6 +54,7 @@ const SECTIONS = [
   ['탭', (id) => id.startsWith('tab.')],
   ['그룹', (id) => id.startsWith('group.')],
   ['전역', (id) => id.startsWith('app.')],
+  ['화면', (id) => id.startsWith('ui.')],
 ];
 
 /** Collapse tab.goto1..9 / group.goto1..9 into one row each. */

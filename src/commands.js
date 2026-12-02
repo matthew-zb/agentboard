@@ -25,6 +25,13 @@ export const PENDING_IDS = [
   'group.mergeInto',
   'app.palette',
   'app.dashboard',
+  // status bar buttons (plan/261202_상태바버튼): app.js registers them, nothing to plan here
+  'ui.fontBigger',
+  'ui.fontSmaller',
+  'ui.fontReset',
+  'ui.theme',
+  'ui.focusMode',
+  'ui.fullscreen',
 ];
 
 const nine = (prefix) => Array.from({ length: 9 }, (_, i) => `${prefix}${i + 1}`);

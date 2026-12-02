@@ -52,5 +52,11 @@
   "group.maximize": "Ctrl+Alt+z",
   "app.palette": "Alt+;",
   "app.dashboard": "Ctrl+Alt+d",
+  "ui.fontBigger": "Ctrl+=",
+  "ui.fontSmaller": "Ctrl+-",
+  "ui.fontReset": "Ctrl+0",
+  "ui.theme": "Ctrl+Alt+t",
+  "ui.focusMode": "Ctrl+Alt+f",
+  "ui.fullscreen": "F11",
   "pane.breakToTab": null
 }

@@ -704,3 +704,12 @@ test('app.js sends "현재 탭 닫기" without the toast path so a refusal reach
   const fn = src.slice(src.indexOf('function closeCurrentTab('), src.indexOf('function closeCurrentTab(') + 700);
   for (const w of ['closeTabFlow(', 'closeTabInfo(', "api.send({ type: 'closeTab'", 'showErrors']) assert.ok(fn.includes(w), w);
 });
+
+test('ui.* commands have Korean palette names (plan/261202_상태바버튼 Task 2)', () => {
+  assert.equal(commandLabel('ui.fontBigger'), '터미널 글자 크게');
+  assert.equal(commandLabel('ui.fontSmaller'), '터미널 글자 작게');
+  assert.equal(commandLabel('ui.fontReset'), '터미널 글자 기본 크기');
+  assert.equal(commandLabel('ui.theme'), '밝은/어두운 화면 전환');
+  assert.equal(commandLabel('ui.focusMode'), '집중 모드 고르기');
+  assert.equal(commandLabel('ui.fullscreen'), '전체화면 전환');
+});
