@@ -1271,6 +1271,11 @@ mod tests {
         s.file(4243, json!({"pid": 4243, "sessionId": "s2", "cwd": "C:/x", "status": "idle", "procStart": 1331}));
         let g = read_session_file(&s.dirs.sessions, 4243).unwrap();
         assert_eq!((g.idle, g.proc_start.as_deref()), (Some(true), Some("1331")), "a numeric procStart compares as text");
+        // tab status C4: the waiting reason and the time of the status (epoch ms)
+        s.file(4246, json!({"pid": 4246, "sessionId": "s4", "status": "waiting", "waitingFor": "input needed", "statusUpdatedAt": 1764662677670u64}));
+        let w = read_session_file(&s.dirs.sessions, 4246).unwrap();
+        assert_eq!((w.status.as_deref(), w.waiting_for.as_deref(), w.status_at), (Some("waiting"), Some("input needed"), Some(1764662677670)));
+        assert_eq!((f.waiting_for.as_deref(), f.status_at), (None, None));
         // the file must describe the process it is named after
         s.file(4244, session(9999, "s3", "busy"));
         assert!(read_session_file(&s.dirs.sessions, 4244).is_none());
@@ -1353,6 +1358,106 @@ mod tests {
         assert!(poll_session_files(&f.state, &s.dirs, &tree, &created));
         assert!(!panes(&f.state).contains_key(&plain));
         f.state.pty.remove(&plain);
+    }
+
+    // ---- tab status C4: a role pane's session file sees what the hooks cannot ----
+
+    /// Manual checks 1-3 (manual-checks.md): Esc — ending a turn, closing the question or the
+    /// permission window — sends no hook; only the session file changes (~0.1 s later). The
+    /// file is followed only when its `statusUpdatedAt` is newer than the pane's last hook
+    /// (the file is still busy ~2 s after Stop, and busy ~0.2 s before UserPromptSubmit); no
+    /// hook entry, no file or no status → the hooks as they are.
+    #[test]
+    fn role_pane_session_file_corrects_the_hooks() {
+        let f = fixture();
+        f.spawn();
+        f.state.ws.lock().unwrap().set_status(&f.pane, crate::workspace::PaneStatus::Running);
+        let child = f.state.pty.pid(&f.pane).unwrap();
+        let s = sess();
+        let tree = move |pid: u32| if pid == child { vec![child, 5151] } else { vec![pid] };
+        let created = |pid: u32| (pid == 5151).then_some(1330u64);
+        let file = |status: Option<&str>, waiting: Option<&str>, at: u64| {
+            let mut v = session(5151, "r1", "idle");
+            match status {
+                Some(st) => v["status"] = json!(st),
+                None => {
+                    v.as_object_mut().unwrap().remove("status");
+                }
+            }
+            if let Some(w) = waiting {
+                v["waitingFor"] = json!(w);
+            }
+            v["statusUpdatedAt"] = json!(at);
+            s.file(5151, v);
+        };
+        let poll = || poll_session_files(&f.state, &s.dirs, &tree, &created);
+        // no hook entry yet (SessionStart not seen): the file is not used
+        file(Some("idle"), None, now_ms() + 60_000);
+        assert!(!poll());
+        assert!(!panes(&f.state).contains_key(&f.pane));
+        f.hook("SessionStart", json!({"source": "startup"}));
+        f.hook("UserPromptSubmit", json!({"prompt": "긴 일"}));
+        let at = f.entry().updated_at;
+        // older than the last hook: the hooks win
+        file(Some("idle"), None, at - 1);
+        assert!(!poll());
+        assert!(!f.entry().idle);
+        // Esc mid-turn: the file goes idle after the last hook → idle, at the file's time
+        let before = f.board_events();
+        file(Some("idle"), None, at + 100);
+        assert!(poll());
+        assert_eq!((f.entry().idle, f.entry().updated_at), (true, at + 100));
+        assert_eq!(f.board_events(), before + 1);
+        assert!(!poll(), "the same file again: no change, no event");
+        assert_eq!(f.board_events(), before + 1);
+
+        // the question window: the file's "input needed" with the hook's asking keeps it
+        f.hook("UserPromptSubmit", json!({"prompt": "골라"}));
+        f.hook("PreToolUse", json!({"tool_name": "AskUserQuestion"}));
+        let at = f.entry().updated_at;
+        file(Some("waiting"), Some("input needed"), at + 50);
+        assert!(!poll());
+        assert_eq!(f.entry().asking.as_deref(), Some(QUESTION_LABEL));
+        // closed with Esc: idle, the window's asking goes
+        file(Some("idle"), None, at + 200);
+        assert!(poll());
+        assert_eq!((f.entry().idle, f.entry().asking.as_deref()), (true, None));
+        // "input needed" with nothing asked: 「입력 대기」; answered (file busy): it goes
+        f.hook("UserPromptSubmit", json!({"prompt": "다시"}));
+        let at = f.entry().updated_at;
+        file(Some("waiting"), Some("input needed"), at + 50);
+        assert!(poll());
+        assert_eq!(f.entry().asking.as_deref(), Some(INPUT_LABEL));
+        file(Some("busy"), None, at + 100);
+        assert!(poll());
+        assert_eq!((f.entry().idle, f.entry().asking.as_deref()), (false, None));
+        // a permission window is the Notification path's: nothing here
+        file(Some("waiting"), Some("permission prompt"), at + 150);
+        assert!(!poll());
+        assert_eq!((f.entry().idle, f.entry().asking.as_deref()), (false, None));
+        // Esc on it → idle; approved (no hook at all) → busy again when the file is newer
+        file(Some("idle"), None, at + 200);
+        assert!(poll());
+        file(Some("busy"), None, at + 300);
+        assert!(poll());
+        assert!(!f.entry().idle);
+
+        // need_user's question is not the window's: the file's idle keeps it
+        crate::mcp_tools::call(&f.state, &f.caller(), "need_user", json!({"reason": "승인할까요?"})).unwrap();
+        let at = f.entry().updated_at;
+        file(Some("idle"), None, at + 100);
+        assert!(poll());
+        assert_eq!((f.entry().idle, f.entry().asking.as_deref()), (true, Some("승인할까요?")));
+
+        // no status (the first ~0.4 s) or no file (/exit): the hooks as they are
+        f.hook("UserPromptSubmit", json!({"prompt": "또"}));
+        let at = f.entry().updated_at;
+        file(None, None, at + 100);
+        assert!(!poll());
+        std::fs::remove_file(s.dirs.sessions.join("5151.json")).unwrap();
+        assert!(!poll());
+        assert!(!f.entry().idle);
+        assert!(panes(&f.state).contains_key(&f.pane), "a role pane's entry is the hooks', never dropped by the poll");
     }
 
     #[cfg(windows)]
