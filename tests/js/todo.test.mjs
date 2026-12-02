@@ -1109,6 +1109,11 @@ test('view: focus on the list → only the selected line opens (line kept, detai
   const detail = byClass(open, 'todo-detail')[0];
   assert.deepEqual(byClass(detail, 'todo-dlabel').map((e) => e.textContent), ['지시', '담당', '상태', '등록', '인박스']);
   assert.equal(byClass(detail, 'todo-dtext')[0].textContent, '첫 줄\n둘째 줄', 'the instruction in full, lines kept');
+  // only 지시 wraps (all of it shows); the short values stay one line each, the whole value on hover
+  assert.deepEqual(byClass(detail, 'todo-dl').map((l) => l.classList.contains('wrap')), [true, false, false, false, false]);
+  const where = byClass(detail, 'todo-dtext')[4];
+  assert.equal(where.title, where.textContent);
+  assert.equal(where.textContent, 'Keep-alive · 새 항목');
   assert.equal(byClass(detail, 'todo-note').length, 0, 'no note on the item → no ↳ line');
   const card = buildTodo(fakeDoc(), { todos: K5_TODOS, items: K5_ITEMS, selected: 't3', focus: 'card', ...K5_AT });
   assert.equal(byClass(card, 'todo-detail').length, 0);
@@ -1153,4 +1158,25 @@ test('mounted: the opened line follows j/k on the list, closes on the card side;
   } finally {
     teardownTodo(t, v);
   }
+});
+
+test('narrow (stacked) pane: with the keys on the list the card keeps its head line; card-focused and wide stay as they were', () => {
+  const css = readFileSync(new URL('../../src/style.css', import.meta.url), 'utf8');
+  const at = css.indexOf('@container todo (width < 520px) {');
+  assert.ok(at >= 0, 'the narrow container block');
+  let end = -1;
+  for (let k = css.indexOf('{', at), depth = 0; k < css.length; k++) {
+    if (css[k] === '{') depth++;
+    else if (css[k] === '}' && --depth === 0) {
+      end = k;
+      break;
+    }
+  }
+  const narrow = css.slice(at, end);
+  const rule = /\.todo-split:has\(> \.todo-listside\.focus\) > \.todo-cardside \{([^}]*)\}/.exec(narrow);
+  assert.ok(rule, 'the rule sits inside the narrow block');
+  assert.match(rule[1], /max-height:/);
+  assert.match(rule[1], /overflow:\s*hidden/, 'no scrollbar in the shrunk card');
+  assert.match(narrow, /\.todo-cardside \{ flex: 0 1 auto; max-height: 60%; \}/, 'the card-focused narrow layout is unchanged');
+  assert.equal(css.split('.todo-listside.focus').length - 1, 1, 'nowhere else (the wide layout is untouched)');
 });

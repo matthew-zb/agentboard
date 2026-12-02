@@ -168,7 +168,7 @@ export const DETAIL_NO_TEXT = '없음 — 인박스 항목을 보세요';
 export function todoDetail(todo, item, { today = '', itemsReady = true } = {}) {
   const text = String(todo.text ?? '').replace(/\s+$/, '');
   const lines = [
-    { label: '지시', text: text.trim() ? text : DETAIL_NO_TEXT },
+    { label: '지시', text: text.trim() ? text : DETAIL_NO_TEXT, wrap: true }, // the rest: one line each
     { label: '담당', text: String(todo.owner ?? '') },
     { label: '상태', text: todoStateLabel(todo.state) },
     { label: '등록', text: clockText(todo.added, today) || '—' },

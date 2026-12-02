@@ -106,12 +106,14 @@ function noteLine(doc, note, today) {
   return line;
 }
 
-/** The opened line's details (K5): label · value lines, then the ↳ note. */
+/** The opened line's details (K5): label · value lines (지시 wraps; the rest one line, whole on hover), then the ↳ note. */
 function detailBox(doc, detail, today) {
   const box = el(doc, 'div', 'todo-detail');
   for (const l of detail.lines) {
-    const r = el(doc, 'div', 'todo-dl');
-    r.append(el(doc, 'span', 'todo-dlabel', l.label), el(doc, 'span', 'todo-dtext', l.text));
+    const r = el(doc, 'div', l.wrap ? 'todo-dl wrap' : 'todo-dl');
+    const v = el(doc, 'span', 'todo-dtext', l.text);
+    v.title = l.text;
+    r.append(el(doc, 'span', 'todo-dlabel', l.label), v);
     box.appendChild(r);
   }
   if (detail.note) box.appendChild(noteLine(doc, detail.note, today));
