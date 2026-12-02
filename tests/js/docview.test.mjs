@@ -429,6 +429,14 @@ test('linkChoices: label = link text (else href), hint/value = href; duplicates 
   assert.deepEqual(linkChoices(null), []);
 });
 
+test('linkChoices: the hint is shown decoded (the renderer percent-encodes hrefs); the value stays as rendered', () => {
+  const enc = '#%EC%84%A4%EC%B9%98-%EC%88%9C%EC%84%9C'; // #설치-순서
+  assert.deepEqual(linkChoices([{ text: '아래 절로', href: enc }]), [{ label: '아래 절로', hint: '#설치-순서', value: enc }]);
+  assert.equal(linkChoices([{ text: 'x', href: 'guide/%EC%84%A4%EC%B9%98.md' }])[0].hint, 'guide/설치.md');
+  // a broken escape is shown as it is (no throw), the value unchanged
+  assert.deepEqual(linkChoices([{ text: 'y', href: '#100%' }]), [{ label: 'y', hint: '#100%', value: '#100%' }]);
+});
+
 test('docLinks: every link of the rendered content in order, mermaid diagram refs left out; xlink:href read too', () => {
   const link = (text, attrs, inMermaid = false) => ({
     textContent: text,

@@ -766,3 +766,10 @@ test('app.inbox / app.todo / app.memo have palette names', () => {
   assert.equal(commandLabel('app.todo'), '할일로 가기');
   assert.equal(commandLabel('app.memo'), '메모로');
 });
+
+test('style.css: a confirm message keeps its line breaks (each newline = a new line, 12-02)', () => {
+  const css = readFileSync(new URL('../../src/style.css', import.meta.url), 'utf8');
+  const at = css.indexOf('\n.ov-message {');
+  assert.ok(at >= 0, 'the .ov-message rule');
+  assert.match(css.slice(at, css.indexOf('}', at)), /white-space:\s*pre-line/);
+});

@@ -88,8 +88,10 @@ export function docLinks(root) {
 
 /**
  * The 「링크 열기」 list (`choose` options) of `links` (`[{text, href}]`, document order):
- * label = the link text (whitespace folded; empty → the href), hint = value = the href. The same
- * href with the same text once; anchors (`#x`, a jump in the same document) stay; empty hrefs out.
+ * label = the link text (whitespace folded; empty → the href), value = the href as rendered, hint =
+ * the href decoded for reading (the renderer percent-encodes it: `#%EC%84%A4…` → `#설치…`; a broken
+ * escape is shown as it is). The same href with the same text once; anchors (`#x`, a jump in the
+ * same document) stay; empty hrefs out.
  */
 export function linkChoices(links) {
   const seen = new Set();
@@ -101,7 +103,11 @@ export function linkChoices(links) {
     const key = `${href}\n${text}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({ label: text || href, hint: href, value: href });
+    let hint = href;
+    try {
+      hint = decodeURI(href);
+    } catch {}
+    out.push({ label: text || href, hint, value: href });
   }
   return out;
 }

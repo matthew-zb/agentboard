@@ -211,7 +211,7 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .ov-item.sel { background: var(--chrome-2); box-shadow: inset 2px 0 0 var(--accent); }
 .ov-item.create .ov-label { color: var(--ok); }
 .ov-empty { padding: 4px 12px; color: var(--muted); }
-.ov-message { padding: 18px 16px 12px; line-height: 1.5; }
+.ov-message { padding: 18px 16px 12px; line-height: 1.5; white-space: pre-line; }
 .ov-buttons { display: flex; justify-content: flex-end; gap: 8px; padding: 0 12px 12px; }
 .ov-btn { padding: 4px 14px; background: var(--chrome-2); color: var(--text); border: 1px solid var(--line); border-radius: 3px; font: inherit; cursor: pointer; }
 .ov-btn.primary { border-color: var(--accent); }
