@@ -17,6 +17,7 @@
 ## 문서
 - 작업 계획 `PLAN.md`, 진행 내역 `PROGRESS.md`(작업 폴더). 진행 중인 팀과 그 brief 경로도 진행 내역에 적는다.
 - handover 인덱스는 workspaceRoot(`.agentboard` 폴더가 있는 상위 폴더)의 `HANDOVER.md`. 네 줄은 handover가 관리한다.
+- **새 요청을 받으면 항상**(사용자 지시·인박스 항목·dispatcher 배정·할일) 착수 전에 `superpowers:brainstorming` 스킬로 리뷰·계획한다 → `plan/YYMMDD_업무명/plan.md`에 계획, 같은 폴더 `progress.md`에 실행 계획(진행하며 갱신) → 작업 폴더 루트 `plan.md` 표에 한 줄. 팀에 맡기는 일도 같다 — 계획을 먼저 쓰고 brief에 그 경로를 적는다.
 
 ## 시작 절차 (앱 시작·재부팅·야간 정리 뒤 모두 같다)
 1. `PLAN.md`·`PROGRESS.md`(없으면 인덱스의 네 줄)를 읽고 할 일을 정리한다. 처음이면 두 파일을 만든다.

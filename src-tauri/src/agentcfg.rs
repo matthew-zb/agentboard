@@ -530,6 +530,13 @@ mod tests {
         has(Role::Manager, &["[AgentBoard] 할일", "inbox_note", "inbox_propose_close", "먼저·보류·재개·취소 알림", "할일 완료는 사용자가 정한다", "「할일 등록」"]);
         has(Role::Manager, &["완료 알림이 오면 마무리 정리하고 항목 전체가 끝났으면 inbox_propose_close"]);
         assert!(!default_role_prompt(Role::Dispatcher).contains("인박스 지시"));
+        // 새 요청은 brainstorming 으로 계획 (사용자 지시 2026-12-02 「새로운 에이전트가 생성되어도
+        // 사용하도록」): Manager plans (and gives teams the path), the lead writes it, a member adds
+        // to the lead's, the dispatcher reminds the Manager when it hands work over
+        has(Role::Manager, &["새 요청을 받으면 항상", "superpowers:brainstorming", "plan/YYMMDD_업무명/plan.md", "brief에 그 경로를 적는다"]);
+        has(Role::Lead, &["새 일을 받으면 항상", "superpowers:brainstorming", "plan/YYMMDD_업무명/plan.md", "Manager에게 경로를 알린다"]);
+        has(Role::Member, &["새 일을 받으면 항상", "superpowers:brainstorming", "따로 만들지 않는다"]);
+        has(Role::Dispatcher, &["새 요청이면", "superpowers:brainstorming", "plan/YYMMDD_업무명/plan.md·progress.md"]);
     }
 
     #[test]

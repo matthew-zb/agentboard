@@ -38,6 +38,7 @@
 - katex 0.19.0(0.18.11은 upstream에서 폐기 표시됨).
 
 ### Notes
+- 기본 역할(manager·lead·member·dispatcher)에 「새 요청·새 일은 착수 전 `superpowers:brainstorming`으로 리뷰·계획 → `plan/YYMMDD_업무명/plan.md`·`progress.md`(Manager는 작업 폴더 루트 `plan.md` 표에 한 줄, 팀에는 brief에 경로)」 줄(12-02). dispatcher는 사용자가 이 창에서 준 새 요청을 넘길 때 그 한 줄을 덧붙인다(앱 인박스 메시지는 지금처럼 고치지 않고 그대로). 길이 상한(펼친 4500자) 안에 들도록 dispatcher 기본 역할의 겹치는 문장 몇 개를 줄였다. 이미 쓰던 설치의 역할 사본은 그대로.
 - 이미 쓰던 설치는 템플릿·역할 사본과 저장된 배치가 바뀌지 않는다 — README 「할일」 절의 이행 절차.
 - 이전 설치판의 `todo.json`(등록하면 바로 진행으로 기록하던 판)은 처음 불러올 때 원본을 `todo.json.v1.bak`으로 복사하고 진행이던 할일을 모두 대기로 바꾼다(`"format": 2`). 따로 상태를 맞추지 않고, 사용자가 「N번 처리 시작」이라고 할 때 진행이 된다. 이전 판으로 되돌릴 때는 `todo.json.v1.bak`을 `todo.json`으로 되돌린다. 역할 사본(`roles/dispatcher.md`·`manager.md`)의 할일 줄은 README 「이미 쓰던 설치」대로 고친다.
 - push·PR마다 JS·Rust 테스트를 도는 CI(`.github/workflows/ci.yml`)를 추가했다. 릴리스 빌드는 산출물이 빠지면 실패하고, 태그 없이 수동 실행할 수 있다.

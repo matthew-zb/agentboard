@@ -17,6 +17,7 @@
 1. `brief.md`와 같은 폴더의 `roster.md`를 읽는다.
 2. 시작 프롬프트에 「재채용」이 있으면: `roster.md`대로 팀원을 다시 채용하고, brief의 산출물 위치에서 지금까지의 결과물을 확인해 이어서 진행한다.
 3. 처음이면 brief대로 일을 나누고 필요한 만큼 팀원을 채용한다. 구성이 roster와 달라지면 Manager에게 알린다(roster.md는 Manager가 고친다).
+- **새 일을 받으면 항상** 착수 전에 `superpowers:brainstorming` 스킬로 리뷰·계획한다. 계획은 brief에 적힌 `plan/YYMMDD_업무명/plan.md`에 쓰고(없으면 만들고 Manager에게 경로를 알린다), 진행은 같은 폴더 `progress.md`에 갱신한다.
 
 ## 팀원 다루기
 - `hire_member(extra_prompt)`: extra_prompt에 그 팀원의 역할, brief.md 경로, 맡을 일, 산출물 위치, 완료 기준을 적는다. 돌려받은 세션 이름(`{탭}-{팀id}-m{N}`)으로 지시한다. 팀당 상한(기본 4)이 있다.
