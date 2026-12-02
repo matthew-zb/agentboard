@@ -1294,13 +1294,12 @@ mod tests {
     /// PC's window only (`remote-notice` is never handed to the hub).
     #[test]
     fn remote_notice_is_started_by_remote_set_and_local_only() {
-        let lib = include_str!("lib.rs");
+        // line ends as LF: a Windows checkout with core.autocrlf=true (the CI runner) has CRLF
+        let lib = include_str!("lib.rs").replace("\r\n", "\n");
         let code = &lib[..lib.find("#[cfg(test)]\nmod tests {").unwrap()];
         assert!(code.contains("pub const REMOTE_NOTICE: &str = \"remote-notice\";"));
         let f = &code[code.find("async fn remote_set(").unwrap()..];
-        let f = &f[..f.find("
-}
-").unwrap()];
+        let f = &f[..f.find("\n}\n").unwrap()];
         assert!(f.contains("let was_on = srv.status().on;"), "{f}");
         assert!(f.contains("if on && !was_on && st.on {"), "{f}");
         assert!(f.contains("remote::slack::spawn_send(srv.login_notice_plan()"), "{f}");
