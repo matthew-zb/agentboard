@@ -858,17 +858,22 @@ test('mounted: a late older todo_list answer is dropped; a failed read shows the
   }
 });
 
-test('mounted minute timer: next minute, only the card elapsed text, re-armed; dispose clears it and unlistens', async () => {
+test('mounted minute timer: next minute, only the card elapsed text, re-armed; dispose clears it and unlistens', async (tc) => {
+  // a pinned clock (restored when the test ends), mid-minute: on the real clock the mount and the
+  // tick could fall in different minutes (the elapsed text moves on) or days (the tick redraws all),
+  // and a mount in a minute's last second arms the timer below setupTodo's 1000 ms capture
+  const NOW = T('2026-11-30T11:05:30+09:00');
+  tc.mock.method(Date, 'now', () => NOW);
   const t = setupTodo();
   const v = mountTodo('todo-pane');
   try {
     await settle();
     assert.equal(t.timers.length, 1);
-    assert.ok(t.timers[0].ms > 0 && t.timers[0].ms <= 60000, String(t.timers[0].ms));
+    assert.equal(t.timers[0].ms, 30000, 'to the next whole minute');
     const span = () => all(v.el).find((e) => hasClass('todo-elapsed')(e) && e.dataset.id === 't1');
     const node = span();
     const before = node.textContent;
-    assert.match(before, /^\d+(일|시간|분)/, before);
+    assert.equal(before, '2시간 05분', 'started 09:00');
     assert.ok(all(byClass(v.el, 'todo-cardside')[0]).includes(node), 'the card carries the timer');
     assert.deepEqual(all(v.el).filter(hasClass('todo-elapsed')).map((e) => e.dataset.id), ['t1'], 'list rows have none');
     const rows = rowsOfList(v.el);
