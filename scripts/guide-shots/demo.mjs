@@ -5,7 +5,7 @@
 // kill·Ctrl+C 로 끝내지 않는다(그러면 폴더가 남는다). 예제는 자기 콘솔(detached)에서 돌아
 // 이 스크립트의 Ctrl+C 를 받지 않고, 이 스크립트가 갑자기 죽어 입력이 닫혀도 같은 정리를 한다.
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sleep } from './cdp.mjs';
@@ -17,7 +17,7 @@ export const EXE =
   process.env.REMOTE_DEV_EXE ||
   join(process.env.CARGO_TARGET_DIR || join(REPO, 'src-tauri', 'target'), 'debug', 'examples', 'remote_dev.exe');
 
-/** 예시 작업 루트(화면에 보이는 경로). 실행 전에 없어야 하고, 예제가 끝날 때 지운다. */
+/** 예시 작업 루트(화면에 보이는 경로). 실행 전에 없거나 비어 있어야 하고, 예제가 끝날 때 지운다. */
 export const ROOT = 'C:\\agentboard-demo';
 
 /** 화면 파일: 이 체크아웃의 src/ (예제에 컴파일된 경로가 아니라). */
@@ -29,7 +29,8 @@ const SRC = join(REPO, 'src');
  */
 export function startDemo(scene, { port = 47699, root = ROOT } = {}) {
   if (!existsSync(EXE)) throw new Error(`예제가 없습니다: ${EXE} — README 의 빌드 명령을 먼저`);
-  if (existsSync(root)) throw new Error(`${root} 가 이미 있습니다 — 앞 실행이 남긴 것인지 확인하세요(이 스크립트는 지우지 않습니다)`);
+  // like the example's own check: a missing or empty folder (it removes the folder when it ends)
+  if (existsSync(root) && readdirSync(root).length) throw new Error(`${root} 가 비어 있지 않습니다 — 앞 실행이 남긴 것인지 확인하세요(이 스크립트는 지우지 않습니다)`);
   const p = spawn(EXE, ['--port', String(port), '--src', SRC, '--demo', scene, '--root', root], {
     stdio: ['pipe', 'pipe', 'pipe'],
     detached: true,

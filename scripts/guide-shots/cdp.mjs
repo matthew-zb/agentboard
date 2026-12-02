@@ -1,7 +1,7 @@
 // Minimal Chrome DevTools Protocol driver for guide screenshots (Node 22: global WebSocket/fetch).
 // Headless Chrome with a throwaway profile (removed on close) — never the user's own browser.
-import { spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { spawn, execFileSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -23,6 +23,7 @@ export async function launch({ port = 9333, headless = true } = {}) {
   if (headless) args.push('--headless=new');
   args.push('about:blank');
   const proc = spawn(CHROME, args, { stdio: 'ignore' });
+  const exited = new Promise((r) => proc.once('exit', r));
   let ver;
   for (let i = 0; i < 50; i++) {
     try {
@@ -33,12 +34,32 @@ export async function launch({ port = 9333, headless = true } = {}) {
     }
   }
   if (!ver) throw new Error('chrome did not start');
+  // Ends Chrome and removes its temp profile. Chrome's child processes (renderer, GPU, utility)
+  // hold profile files, so the whole tree is ended and the exit awaited (up to 5 s) before the
+  // profile is removed, with retries. A profile that still cannot be removed is reported with its
+  // path (never silently left behind). Resolves to { left: null | path }.
   const close = async () => {
-    proc.kill();
-    await sleep(500);
-    try { rmSync(profile, { recursive: true, force: true }); } catch {}
+    if (proc.exitCode === null && proc.signalCode === null) {
+      try {
+        execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { stdio: 'ignore' });
+      } catch {
+        proc.kill();
+      }
+    }
+    await Promise.race([exited, sleep(5000)]);
+    for (let i = 0; i < 10 && existsSync(profile); i++) {
+      try {
+        rmSync(profile, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+      } catch {}
+      if (existsSync(profile)) await sleep(500);
+    }
+    if (existsSync(profile)) {
+      console.error(`[cdp] 크롬 프로필을 지우지 못했습니다 — 남은 경로: ${profile}`);
+      return { left: profile };
+    }
+    return { left: null };
   };
-  return { port, close };
+  return { port, close, profile };
 }
 
 export async function openPage(port) {

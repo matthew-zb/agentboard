@@ -26,13 +26,13 @@ node scripts/guide-shots/shots.mjs main focus      # 고른 장면만
 node scripts/guide-shots/shots.mjs mermaid         # Mermaid 점검(그림 없음)
 ```
 
-장면: `main`(03·04 대부분, 02-new-tab-role·02-manager-tab) · `phone`(05-login·05-phone-view) · `first`(02-first-start) · `env`(02-env-status) · `error`(03-statusbar·06-config-errors) · `hold`(04-hold-inbox) · `focus`(06-focus-inbox) · `remote`(05-palette-remote·05-remote-info) · `mermaid`.
+장면: `main`(03·04 대부분, 02-new-tab-role·02-manager-tab) · `tabs`(03-tabbar-header — main 에 Manager 탭 ops ⚠·web ◌·api ✕ 1·sales ● 를 더한 예시) · `phone`(05-login·05-phone-view) · `first`(02-first-start) · `env`(02-env-status) · `error`(03-statusbar·06-config-errors) · `hold`(04-hold-inbox) · `focus`(06-focus-inbox) · `remote`(05-palette-remote·05-remote-info) · `mermaid`.
 
 - `remote`: 팔레트의 원격 항목과 「원격 접속 정보」는 이 PC 창에만 있어 원격 브라우저(예시 환경)에는 나오지 않습니다. 그래서 앱의 팔레트·정보 창 코드를 **예시 상태**(주소 `example-pc.tailnet-example.ts.net`, 계정 `me@example.com`)로 불러 그립니다. 토큰은 「보기」 전(가림)이고 QR 은 없습니다.
 
 ## 예시 작업 루트 `C:\agentboard-demo`
 
-- 예제가 `--root` 로 만들고, **끝날 때 스스로 지웁니다**. 그래서 실행 전에 그 폴더가 없어야 합니다(있으면 시작하지 않음).
+- 예제가 `--root` 로 만들고, **끝날 때 스스로 지웁니다**. 그래서 실행 전에 그 폴더가 없거나 비어 있어야 합니다(안에 무언가 있으면 시작하지 않음).
 - 끝내기는 늘 stdin 의 Enter 입니다. 스크립트가 오류로 끝나도 `finally` 에서 Enter 를 보내고, 스크립트가 갑자기 죽어 입력이 닫혀도 예제가 같은 정리를 합니다(예제는 자기 콘솔에서 돌아 Ctrl+C 를 받지 않음).
 - **예제를 kill·Ctrl+C 로 끝내지 마세요**, 폴더가 남습니다. 장면마다 끝난 뒤 `C:\agentboard-demo 없음` 을 출력하고, 남았거나 예제가 30초 안에 끝나지 않으면 다음 장면을 멈추고 실패로 끝냅니다.
 

@@ -153,7 +153,7 @@ async function withScene(scene, fn) {
     process.exitCode = 1;
   } finally {
     if (p) p.close();
-    if (b) await b.close();
+    if (b && (await b.close()).left) process.exitCode = 1; // cdp printed the leftover profile path
     const code = await demo.stop();
     const left = existsSync(demo.root);
     console.log(`  예제 끝(${code}) · ${demo.root} ${left ? '⚠ 남아 있음' : '없음'}`);
@@ -177,23 +177,12 @@ const scenes = {
       { r: await rect(p, { sel: '.split.split-v', n: 0 }), at: 'in-bl' },
       { r: await statusBar(p), at: 'in-tr' },
     ];
-    await p.eval(markJs(overview.map((o, i) => ({ rect: o.r, n: String(i + 1), at: o.at, pad: 2 }))));
+    // ⑤ left of the status bar buttons (집중 · 🌙 · A− A+ · ⛶), not over them
+    const btns = await rect(p, { sel: '.status-buttons' });
+    overview[4].badge = { x: btns.x - 30, y: overview[4].r.y };
+    await p.eval(markJs(overview.map((o, i) => ({ rect: o.r, n: String(i + 1), at: o.at, badge: o.badge, pad: 2 }))));
     await shot(p, demo, '03-overview.png');
     await unmark(p);
-
-    // 03 tab bars + pane headers
-    {
-      const marks = [
-        { rect: await rect(p, { sel: '.tab.dispatcher' }), n: '1', at: 'right', pad: 1 },
-        { rect: await rect(p, { text: 'billing', within: '.tabbar', up: 1 }), n: '2', at: 'right', pad: 1 },
-      ];
-      const hdr = await rect(p, { sel: '.pane-header', n: 4 });
-      const prof = await rect(p, { sel: '.pane-profile', n: 4 });
-      marks.push({ rect: hdr, n: '3', badge: { x: prof.x + prof.w + 10, y: hdr.y }, pad: 1 });
-      await p.eval(markJs(marks));
-      await shot(p, demo, '03-tabbar-header.png', { x: 0, y: 0, width: W, height: 57 });
-      await unmark(p);
-    }
 
     // 03 palette
     await palette(p, '탭');
@@ -326,6 +315,50 @@ const scenes = {
     await shot(p, demo, '03-dashboard.png');
   },
 
+  // 03 tab bar icons + pane headers: the `tabs` scene adds Manager tabs in every state
+  // (ops ⚠ · web ◌ · api ✕ 1 · sales ●; dispatcher ○, billing ? with ✓1, dev a shell tab)
+  async tabs(p, demo) {
+    await goPane(p, '탭으로 이동: billing');
+    await sleep(600);
+    const got = await p.run(() =>
+      Object.fromEntries(
+        [...document.querySelectorAll('.tabbar .tab')].map((t) => [
+          t.querySelector('.tab-name')?.textContent,
+          (t.querySelector('.tab-act')?.textContent || '') + (t.querySelector('.tab-done')?.textContent || ''),
+        ]),
+      ),
+    );
+    const want = { dispatcher: '○', dev: '', billing: '?✓1', ops: '⚠', web: '◌', api: '✕', sales: '●' };
+    const off = Object.entries(want).filter(([k, v]) => got[k] !== v);
+    if (off.length) throw new Error(`탭 아이콘이 예시와 다릅니다: ${JSON.stringify(got)}`);
+    const icons = await p.run(() => {
+      const rs = [...document.querySelectorAll('.tabbar .tab:not(.dispatcher)')]
+        .filter((t) => t.querySelector('.tab-act'))
+        .map((t) => t.getBoundingClientRect());
+      const x = Math.min(...rs.map((r) => r.left));
+      const y = Math.min(...rs.map((r) => r.top));
+      return { x, y, w: Math.max(...rs.map((r) => r.right)) - x, h: Math.max(...rs.map((r) => r.bottom)) - y };
+    });
+    const hdr = await p.run(() => {
+      // billing's Manager pane (named `manager` by the template) — the one on screen
+      const h = [...document.querySelectorAll('.pane-header')].find(
+        (e) => e.querySelector('.pane-name')?.textContent === 'manager' && e.getBoundingClientRect().width > 0,
+      );
+      const prof = h.querySelector('.pane-profile').getBoundingClientRect();
+      const b = h.getBoundingClientRect();
+      return { r: { x: b.left, y: b.top, w: b.width, h: b.height }, after: prof.right };
+    });
+    await p.eval(
+      markJs([
+        { rect: await rect(p, { sel: '.tab.dispatcher' }), n: '1', at: 'right', pad: 1 },
+        { rect: icons, n: '2', at: 'right', pad: 1 },
+        { rect: hdr.r, n: '3', badge: { x: hdr.after + 10, y: hdr.r.y }, pad: 1 },
+      ]),
+    );
+    await shot(p, demo, '03-tabbar-header.png', { x: 0, y: 0, width: W, height: 57 });
+    await unmark(p);
+  },
+
   async phone(p, demo) {
     await p.viewport(390, 844, 1, true);
     await p.goto('about:blank', 200);
@@ -371,6 +404,7 @@ const scenes = {
       if (r) flags.push({ rect: r, n: null, pad: 2 });
     }
     flags.unshift({ rect: await rect(p, { sel: '.status-path' }), n: null, pad: 2 });
+    flags.push({ rect: await rect(p, { sel: '.status-buttons' }), n: null, pad: 2 }); // 집중 · 🌙 · A− A+ · ⛶
     await p.eval(markJs(flags));
     await shot(p, demo, '03-statusbar.png', { x: 0, y: Math.floor(bar.y) - 70, width: W, height: H - Math.floor(bar.y) + 70 });
     await unmark(p);
@@ -475,7 +509,7 @@ const scenes = {
   },
 };
 
-const ALL = ['main', 'phone', 'first', 'env', 'error', 'hold', 'focus', 'remote'];
+const ALL = ['main', 'tabs', 'phone', 'first', 'env', 'error', 'hold', 'focus', 'remote'];
 const SCENE_OF = { phone: 'main', remote: 'main', mermaid: 'main' };
 const order = process.argv.slice(2).length ? process.argv.slice(2) : ALL;
 for (const s of order) {
