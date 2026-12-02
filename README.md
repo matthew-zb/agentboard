@@ -2,6 +2,8 @@
 
 Claude Code 같은 CLI 에이전트를 **그룹 → 탭 → 분할 창** 구조로 한 화면에 띄우고, 마우스 없이 키보드만으로 조작하는 Windows 데스크톱 앱입니다. Tauri v2 (Rust + 시스템 WebView2) + 바닐라 JS + xterm.js. 버전별 변경 내역은 [History.md](History.md)를 참고하세요.
 
+> **처음 쓰는 분은 [사용 설명서](docs/guide/README.md)부터 읽으세요** — 설치·첫 셋업·화면과 키·하루 업무 흐름·원격 접속·문제 해결을 그림과 함께 순서대로 설명합니다. 이 README는 기술 참조입니다.
+
 ## 주요 기능
 
 - 탭 그룹(좌우/상하 분할) 안에 탭, 탭 안에 분할 창 — 창마다 ConPTY로 실행되는 독립 프로세스(Claude Code, PowerShell, cmd …)
@@ -39,7 +41,7 @@ npx tauri build    # 릴리스 빌드 → src-tauri/target/release/bundle/nsis/*
 
 | 파일 | 위치 | 설명 |
 |---|---|---|
-| `settings.json` | `%APPDATA%/agentboard/` | 부트스트랩 전용. `{ "workspaceRoot": "D:/work" }` |
+| `settings.json` | `%APPDATA%/agentboard/` | 부트스트랩 전용. `{ "workspaceRoot": "D:/work" }`. 없으면 `C:/workspace`로 만들고 시작하므로 첫 실행 전에 써 두세요(JSON 오류면 `C:/workspace`로 시작하고 `[설정 오류]`). 바꾸면 앱을 다시 시작 |
 | `workspace.json` | `%APPDATA%/agentboard/` | 앱이 저장하는 실행 상태(직접 편집하지 않음). 깨지면 `.bak`로 옮기고 `config.json` 배치로 시작 |
 | `config.json` | `<workspaceRoot>/.agentboard/` | 초기 탭·그룹 배치 |
 | `templates/*.json` | `<workspaceRoot>/.agentboard/templates/` | 탭 템플릿(분할 레이아웃) |
@@ -375,6 +377,8 @@ AgentBoard 창들의 상태를 한 화면에 모은 탭입니다(하나만 열�
 
 ## 원격 접속 (Tailscale)
 
+> 개념 설명과 단계별 설정·문제 해결은 사용 설명서 [05. 원격 접속 — Tailscale](docs/guide/05-remote-tailscale.md)에 있습니다. 이 절은 기술 참조입니다.
+
 다른 기기의 브라우저(PC 크롬, 안드로이드 크롬)에서 이 PC의 AgentBoard와 **같은 화면**으로 일합니다. 화면과 탭 선택은 이 PC와 공유되고(미러 — 원격에서 탭을 바꾸면 이 PC 화면도 바뀝니다), 터미널 크기는 이 PC 창을 따릅니다. **기본은 꺼져 있고**, 앱을 다시 시작하면 다시 꺼집니다. 연결은 Tailscale Serve만 씁니다(ngrok·Funnel 같은 공개 인터넷 노출 없음).
 
 **준비(한 번)**
@@ -389,8 +393,8 @@ AgentBoard 창들의 상태를 한 화면에 모은 탭입니다(하나만 열�
    tailscale serve --https=443 off   # 끄기 (tailscale serve reset 은 Serve 설정을 전부 지움)
    ```
 
-   이 명령 조합은 위 문서에 나온 플래그를 조합한 것입니다. 설치한 Tailscale 판에서 `tailscale serve --help`로 한 번 확인하세요.
-4. 팔레트 「원격 접속 켜기」를 한 번 누르면 `%APPDATA%/agentboard/remote.json`이 생깁니다(그 전에는 없습니다). `tsHost`(serve status의 `<PC>.<tailnet>.ts.net`, `https://` 없이)와 `allowedLogins`(접속을 허락할 Tailscale 로그인 이름, 보통 이메일)를 채우고 원격을 껐다 켜세요(켤 때마다 다시 읽습니다). `tsHost`나 `allowedLogins`가 비어 있으면 Tailscale을 거친 접속은 모두 거부되고, 같은 PC의 `http://127.0.0.1:47615` 시험만 됩니다.
+   이 명령 조합은 위 문서에 나온 플래그를 조합한 것이고, Windows Tailscale 1.104.7에서 확인했습니다. 다른 판이면 `tailscale serve --help`로 한 번 확인하세요.
+4. 팔레트 「원격 접속 켜기」를 한 번 누르면 `%APPDATA%/agentboard/remote.json`이 생깁니다(그 전에는 없습니다 — 직접 미리 만들어 둬도 그대로 읽습니다). `tsHost`(serve status의 `<PC>.<tailnet>.ts.net`, `https://` 없이)와 `allowedLogins`(접속을 허락할 Tailscale 로그인 이름, 보통 이메일)를 채우고 원격을 껐다 켜세요(켤 때마다 다시 읽습니다). `tsHost`나 `allowedLogins`가 비어 있으면 Tailscale을 거친 접속은 모두 거부되고, 같은 PC의 `http://127.0.0.1:47615` 시험만 됩니다.
 
    ```json
    { "port": 47615, "tsHost": "pc.tailnet.ts.net", "allowedLogins": ["me@example.com"] }

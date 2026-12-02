@@ -40,6 +40,7 @@
 - katex 0.19.0(0.18.11은 upstream에서 폐기 표시됨).
 
 ### Notes
+- 사용 설명서 `docs/guide/`: 목차(용어·전체 구성) + 01 설치 · 02 첫 셋업 · 03 화면과 키 · 04 하루 업무 흐름 · 05 원격 접속(Tailscale) · 06 문제 해결, 예시 화면 그림 26장(예시 환경에 없는 화면 — 설치 마법사·폴더 신뢰 질문·Tailscale 메뉴·관리 콘솔·폰 홈 화면 추가 — 은 글로 설명). 그림은 `remote_dev` 예제의 새 `--demo <장면>`·`--root`(예시 데이터, 역할 창은 예시 출력)와 `scripts/guide-shots/`(헤드리스 크롬, 예시 루트 `C:\agentboard-demo`, 찍을 때 화면 글자에서 PC 경로·사용자 이름·토큰 검사)로 찍는다. README 맨 위에 설명서 링크.
 - 기본 역할(manager·lead·member·dispatcher)에 「새 요청·새 일은 착수 전 `superpowers:brainstorming`으로 리뷰·계획 → `plan/YYMMDD_업무명/plan.md`·`progress.md`(Manager는 작업 폴더 루트 `plan.md` 표에 한 줄, 팀에는 brief에 경로)」 줄(12-02). dispatcher는 사용자가 이 창에서 준 새 요청을 넘길 때 그 한 줄을 덧붙인다(앱 인박스 메시지는 지금처럼 고치지 않고 그대로). 길이 상한(펼친 4500자) 안에 들도록 dispatcher 기본 역할의 겹치는 문장 몇 개를 줄였다. 이미 쓰던 설치의 역할 사본은 그대로.
 - 이미 쓰던 설치는 템플릿·역할 사본과 저장된 배치가 바뀌지 않는다 — README 「할일」 절의 이행 절차.
 - 이전 설치판의 `todo.json`(등록하면 바로 진행으로 기록하던 판)은 처음 불러올 때 원본을 `todo.json.v1.bak`으로 복사하고 진행이던 할일을 모두 대기로 바꾼다(`"format": 2`). 따로 상태를 맞추지 않고, 사용자가 「N번 처리 시작」이라고 할 때 진행이 된다. 이전 판으로 되돌릴 때는 `todo.json.v1.bak`을 `todo.json`으로 되돌린다. 역할 사본(`roles/dispatcher.md`·`manager.md`)의 할일 줄은 README 「이미 쓰던 설치」대로 고친다.
