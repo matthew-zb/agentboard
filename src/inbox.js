@@ -23,6 +23,7 @@ import {
   splitTodoInput,
   closeConfirmText,
   deleteConfirmText,
+  inboxKeysHint,
 } from './inbox-logic.js';
 import { fileModeKey } from './docview-logic.js';
 import { CONFIRM_ENDS_TODOS, todosEndedByConfirm } from './todo-logic.js';
@@ -43,9 +44,11 @@ function el(doc, tag, cls, text) {
  * 항목 — 「(숨김 N)」 next to 「h: 완료 보기」 used to count the 집중근무 items too, which `h`
  * never shows): `focusHidden` open items hidden by 집중근무 → a note in the head, no row;
  * `held` items of 전달 멈춤 → their one line; `doneHidden` done items hidden by `h`
- * (all three from inboxFocusView).
+ * (all three from inboxFocusView). `keysHint` (inboxKeysHint) is the view's key hint, like the
+ * memo's: its own span before the h hint, so a narrow head cuts the keys (… + title) first and
+ * keeps 「h: 완료 보기 (완료 N건)」.
  */
-export function buildList(doc, items, { selected = null, hideDone = true, held = 0, focusHidden = 0, doneHidden = 0, released = [] } = {}) {
+export function buildList(doc, items, { selected = null, hideDone = true, held = 0, focusHidden = 0, doneHidden = 0, released = [], keysHint = '' } = {}) {
   const root = el(doc, 'div', 'inbox-list');
   const head = el(doc, 'div', 'inbox-head');
   const shownCount = items.length + released.length;
@@ -54,6 +57,11 @@ export function buildList(doc, items, { selected = null, hideDone = true, held =
   const proposed = [...released, ...items].filter((it) => it.state === 'close_proposed').length;
   if (proposed > 0) head.appendChild(el(doc, 'span', 'inbox-proposed', `종료 제안 ${proposed}건`));
   if (focusHidden > 0) head.appendChild(el(doc, 'span', 'inbox-focus', FOCUS_HIDDEN_NOTE(focusHidden)));
+  if (keysHint) {
+    const keys = el(doc, 'span', 'inbox-keys', keysHint);
+    keys.title = keysHint; // the full text when the head cuts it
+    head.appendChild(keys);
+  }
   head.appendChild(el(doc, 'span', 'inbox-hint', hideDone ? `h: 완료 보기${doneHidden > 0 ? ` (완료 ${doneHidden}건)` : ''}` : 'h: 완료 숨기기'));
   root.appendChild(head);
   const rows = el(doc, 'div', 'inbox-rows');
@@ -357,6 +365,8 @@ export function mountInbox() {
       const keepScroll = oldDetail && oldDetail.dataset.id === (item && item.id) ? oldDetail.scrollTop : 0;
       const oldRows = root.querySelector('.inbox-rows');
       const rowsScroll = oldRows ? oldRows.scrollTop : 0;
+      const showFiles = st.view === 'detail' && item && item.issue && fl.id === item.id;
+      if (!showFiles) fl.mode = false;
       const fv = focusView();
       const l = buildList(document, fv.rest, {
         selected: st.sel,
@@ -365,9 +375,9 @@ export function mountInbox() {
         focusHidden: fv.hidden,
         doneHidden: fv.doneHidden,
         released: fv.released,
+        // Tab steps into the files only when they are listed (onKey's condition)
+        keysHint: inboxKeysHint({ view: st.view, fileMode: fl.mode, hasFiles: !!showFiles && flatFiles(fl.files).length > 0 }),
       });
-      const showFiles = st.view === 'detail' && item && item.issue && fl.id === item.id;
-      if (!showFiles) fl.mode = false;
       const d = buildDetail(document, item, {
         focused: st.view === 'detail',
         files: showFiles ? fl.files : null,

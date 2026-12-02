@@ -117,6 +117,19 @@ export function focusLost(hadFocus, active, root, body) {
   return false;
 }
 
+const KEYS_ITEM = 'Space 읽음 · c 종료 · d 삭제 · i 할일로 · s 자료 · u 이슈';
+
+/**
+ * The head line's key hint (2026-12-02, 「memo 처럼」 like `memo-hint`): what the keys do in the
+ * current view — the list, the detail (「Tab 파일」 only when the item has issue files to step
+ * into) or the issue-file list. Same words as the README key table.
+ */
+export function inboxKeysHint({ view = 'list', fileMode = false, hasFiles = false } = {}) {
+  if (view !== 'detail') return `j/k 이동 · Enter 열기 · ${KEYS_ITEM}`;
+  if (fileMode) return 'j/k 이동 · Enter 문서 탭(.md) · Esc/Tab 나가기';
+  return `j/k 스크롤 · Esc 목록 · ${KEYS_ITEM}${hasFiles ? ' · Tab 파일' : ''}`;
+}
+
 /** `s`: 'save' when the item has an issue folder, 'needIssue' when it must be requested first. */
 export function saveStep(item) {
   if (!canDo('save', item)) return null;

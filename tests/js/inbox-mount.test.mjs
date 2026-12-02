@@ -253,6 +253,52 @@ test('c (종료) on any open item (12-02): a new item asks with 「종료 제안
   delete globalThis.__TAURI__;
 });
 
+// 머리줄 단축키 표시 (2026-12-02 todo-actions §9): the head's span.inbox-keys follows the view
+test('the head line key hint follows the view: list → Enter detail → Tab file list → Esc back', async () => {
+  const LIST = 'j/k 이동 · Enter 열기 · Space 읽음 · c 종료 · d 삭제 · i 할일로 · s 자료 · u 이슈';
+  const DETAIL = 'j/k 스크롤 · Esc 목록 · Space 읽음 · c 종료 · d 삭제 · i 할일로 · s 자료 · u 이슈';
+  const FILES = 'j/k 이동 · Enter 문서 탭(.md) · Esc/Tab 나가기';
+  const t = setup([item('a', '12:00', 'new', true), { ...item('b', '11:00', 'in_progress', true), issue: 'b', issuePath: 'C:\\w\\issues\\b' }]);
+  const plain = globalThis.__TAURI__.core.invoke;
+  globalThis.__TAURI__.core.invoke = async (cmd, args) => {
+    if (cmd !== 'inbox_issue_files') return plain(cmd, args);
+    t.calls.push([cmd, args]);
+    return { input: [{ name: 'a.md', path: 'C:\\w\\issues\\b\\input\\a.md', isMd: true }], output: [] };
+  };
+  const m = mountInbox();
+  await settle();
+  const keys = () => nodes(m.el).find((e) => e.classList && e.classList.contains('inbox-keys'));
+  const hint = () => nodes(m.el).find((e) => e.classList && e.classList.contains('inbox-hint'));
+  assert.equal(keys().textContent, LIST);
+  assert.equal(keys().title, LIST);
+  assert.equal(hint().textContent, 'h: 완료 보기', 'the h hint stays');
+  press(m, 'Enter');
+  await settle();
+  assert.equal(keys().textContent, DETAIL, 'no issue: no Tab 파일');
+  assert.equal(keys().title, DETAIL);
+  press(m, 'Escape');
+  await settle();
+  assert.equal(keys().textContent, LIST);
+  // an item with issue files: the detail adds 「Tab 파일」, Tab shows the file list's keys
+  press(m, 'KeyJ');
+  press(m, 'Enter');
+  await settle();
+  assert.equal(keys().textContent, `${DETAIL} · Tab 파일`);
+  press(m, 'Tab');
+  await settle();
+  assert.equal(keys().textContent, FILES);
+  press(m, 'Escape'); // leaves the file list, stays in the detail
+  await settle();
+  assert.equal(keys().textContent, `${DETAIL} · Tab 파일`);
+  press(m, 'Escape');
+  await settle();
+  assert.equal(keys().textContent, LIST);
+  assert.ok(t.calls.some((c) => c[0] === 'inbox_issue_files'));
+  m.dispose();
+  delete globalThis.document;
+  delete globalThis.__TAURI__;
+});
+
 test('d (삭제): the dialog says it cannot be undone (Y only), then 「삭제했습니다」 (12-02)', async () => {
   const t = setup([item('a', '12:00', 'new', true)]);
   const asked = [];

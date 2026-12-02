@@ -20,6 +20,7 @@ import {
   splitTodoInput,
   closeConfirmText,
   deleteConfirmText,
+  inboxKeysHint,
   TODO_SOURCE,
 } from '../../src/inbox-logic.js';
 import { buildList, buildDetail, flatFiles } from '../../src/inbox.js';
@@ -450,4 +451,36 @@ test('삭제 (d) dialog: the record goes for good — 「되돌릴 수 없습니
   const done = deleteConfirmText('t', false);
   assert.ok(done.includes('되돌릴 수 없습니다'), done);
   assert.ok(!done.includes('Manager'), 'a done item: nobody is told');
+});
+
+// ---- 머리줄 단축키 표시 (2026-12-02 todo-actions §9, 「memo 처럼」): one hint per view
+test('inboxKeysHint: the head line key hint per view — list, detail (+ Tab 파일 with issue files), file list', () => {
+  const list = 'j/k 이동 · Enter 열기 · Space 읽음 · c 종료 · d 삭제 · i 할일로 · s 자료 · u 이슈';
+  const detail = 'j/k 스크롤 · Esc 목록 · Space 읽음 · c 종료 · d 삭제 · i 할일로 · s 자료 · u 이슈';
+  const files = 'j/k 이동 · Enter 문서 탭(.md) · Esc/Tab 나가기';
+  assert.equal(inboxKeysHint({ view: 'list' }), list);
+  assert.equal(inboxKeysHint({ view: 'list', hasFiles: true }), list, 'files only matter in the detail');
+  assert.equal(inboxKeysHint({ view: 'detail' }), detail);
+  assert.equal(inboxKeysHint({ view: 'detail', hasFiles: false }), detail);
+  assert.equal(inboxKeysHint({ view: 'detail', hasFiles: true }), `${detail} · Tab 파일`);
+  assert.equal(inboxKeysHint({ view: 'detail', fileMode: true, hasFiles: true }), files);
+  assert.equal(inboxKeysHint(), list, 'no argument: the list');
+});
+
+test('buildList: the key hint sits in the head as span.inbox-keys (text and title), before the h hint which stays', () => {
+  const has = (e, c) => !!e && ((e.classList && e.classList.contains(c)) || String(e.className || '').split(' ').includes(c));
+  const head = (l) => all(l).find((e) => has(e, 'inbox-head'));
+  const rows = [item('12:00', 'new', true)];
+  const l = buildList(fakeDoc(), rows, { hideDone: true, doneHidden: 3, keysHint: 'j/k 이동 · Enter 열기' });
+  const kids = head(l).children;
+  const keys = kids.findIndex((e) => has(e, 'inbox-keys'));
+  const hint = kids.findIndex((e) => has(e, 'inbox-hint'));
+  assert.ok(keys >= 0, 'span.inbox-keys in the head');
+  assert.equal(kids[keys].tagName, 'SPAN');
+  assert.equal(kids[keys].textContent, 'j/k 이동 · Enter 열기');
+  assert.equal(kids[keys].title, 'j/k 이동 · Enter 열기', 'the full text on hover when it is cut');
+  assert.equal(kids[hint].textContent, 'h: 완료 보기 (완료 3건)', 'the h hint and the done count stay on their own');
+  assert.ok(keys < hint, 'the keys first, the h hint last (it keeps its place when the keys shrink)');
+  const none = buildList(fakeDoc(), rows, {});
+  assert.equal(all(head(none)).find((e) => has(e, 'inbox-keys')), undefined, 'no keysHint: no span');
 });

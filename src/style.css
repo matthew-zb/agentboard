@@ -276,6 +276,9 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 /* 「종료 제안 N건」 in the head: the same look as the rows' 종료 제안됨 badge (3f1f) */
 .inbox-proposed { padding: 0 5px; border-radius: 3px; font-size: 10px; background: var(--badge-proposed); color: var(--badge-proposed-text); white-space: nowrap; }
 .inbox-hint { margin-left: auto; font-family: Consolas, monospace; font-size: 11px; }
+/* key hint per view (inboxKeysHint, like .memo-hint): takes the room left on the head's first
+   line (basis 0 = never wraps the head), cut with … first so the h hint and counts stay */
+.inbox-keys { flex: 1 1 0; margin-left: auto; text-align: right; font-family: Consolas, monospace; font-size: 11px; overflow: hidden; text-overflow: ellipsis; min-width: 0; white-space: nowrap; }
 .inbox-rows { flex: 1; overflow: auto; padding: 4px; }
 .inbox-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; padding: 4px 6px; margin-bottom: 2px; border-radius: 3px; cursor: pointer; border-left: 3px solid transparent; }
 .inbox-row:hover { background: var(--chrome-2); }
