@@ -665,7 +665,7 @@ mod tests {
         f.spawn();
         f.hook("SessionStart", json!({"hook_event_name": "SessionStart", "source": "startup", "transcript_path": r"C:\t\a.jsonl"}));
         let e = f.entry();
-        assert!(!e.idle);
+        assert!(e.idle, "a started session waits for its first prompt (tab status ○)");
         assert_eq!(e.transcript.as_deref(), Some(std::path::Path::new(r"C:\t\a.jsonl")));
         assert_eq!((e.last_prompt.as_deref(), e.last_reply.as_deref()), (None, None));
         assert!(e.updated_at > 1_700_000_000_000, "epoch ms");
@@ -731,6 +731,125 @@ mod tests {
         f.state.pty.remove(&f.pane);
         f.hook("UserPromptSubmit", json!({"prompt": "late"}));
         assert_eq!(f.state.board.get(&f.pane).unwrap().last_prompt, None);
+    }
+
+    // ---- tab status (1e8d C2): idle / asking / error, the plan's backend rule table ----
+
+    fn ask_stdin(q: &str) -> Value {
+        json!({"tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": q, "header": "h", "options": [], "multiSelect": false}]}})
+    }
+
+    /// One block per row of 「판정 규칙 — 백엔드」 (plan 261202_탭상태아이콘) the hooks own:
+    /// SessionStart (startup·resume·clear·fork / compact), UserPromptSubmit, Stop, StopFailure,
+    /// PreToolUse / PostToolUse of the question window.
+    #[test]
+    fn apply_follows_the_tab_status_rule_table() {
+        let b = Board::default();
+        let at = |b: &Board| b.get("p").unwrap();
+        // SessionStart startup·resume·clear·fork: a fresh entry — idle, nothing asked, no error
+        for source in ["startup", "resume", "clear", "fork"] {
+            b.apply("p", 1, HookKind::Prompt, &json!({"prompt": "x"}), 1);
+            b.apply("p", 1, HookKind::Ask, &ask_stdin("q"), 2);
+            b.apply("p", 1, HookKind::Failure, &json!({"error": "rate_limit"}), 3);
+            b.apply("p", 1, HookKind::SessionStart, &json!({"source": source}), 4);
+            let e = at(&b);
+            assert!(e.idle, "{source}");
+            assert_eq!((e.asking.as_deref(), e.error.as_deref(), e.last_prompt.as_deref()), (None, None, None), "{source}");
+        }
+        // compact (auto-compaction mid-turn, or /compact): a fresh entry that keeps the idle state
+        b.apply("p", 1, HookKind::Prompt, &json!({"prompt": "x"}), 5);
+        b.apply("p", 1, HookKind::SessionStart, &json!({"source": "compact"}), 6);
+        assert!(!at(&b).idle, "compact mid-turn: still busy");
+        b.apply("p", 1, HookKind::Stop, &json!({}), 7);
+        b.apply("p", 1, HookKind::SessionStart, &json!({"source": "compact"}), 8);
+        assert!(at(&b).idle, "compact while idle: still idle");
+        b.apply("p", 2, HookKind::SessionStart, &json!({"source": "compact"}), 9);
+        assert!(!at(&b).idle, "nothing to keep from another generation: busy, as a fresh entry");
+
+        // UserPromptSubmit: busy; asking (any source) and error go
+        b.apply("p", 2, HookKind::Failure, &json!({"error": "overloaded"}), 10);
+        b.apply("p", 2, HookKind::Ask, &ask_stdin("q"), 11);
+        b.apply("p", 2, HookKind::Prompt, &json!({"prompt": "답"}), 12);
+        let e = at(&b);
+        assert_eq!((e.idle, e.asking.as_deref(), e.error.as_deref()), (false, None, None));
+
+        // StopFailure: idle, error = its `error` (no readable `error` still counts as one)
+        b.apply("p", 2, HookKind::Failure, &json!({"error": "rate_limit", "error_details": "429 Too Many Requests"}), 13);
+        let e = at(&b);
+        assert_eq!((e.idle, e.error.as_deref()), (true, Some("rate_limit")));
+        b.apply("p", 2, HookKind::Failure, &json!({"error": "  "}), 14);
+        assert_eq!(at(&b).error.as_deref(), Some(UNKNOWN_ERROR));
+
+        // PreToolUse AskUserQuestion: asking = 「선택지 질문」 + the first question (one line,
+        // 60 characters); the session is still in its turn
+        b.apply("p", 2, HookKind::Prompt, &json!({"prompt": "x"}), 15);
+        b.apply("p", 2, HookKind::Ask, &ask_stdin("배포를 지금 할까요,\n  내일 할까요?"), 16);
+        let e = at(&b);
+        assert_eq!((e.idle, e.asking.as_deref()), (false, Some("선택지 질문: 배포를 지금 할까요, 내일 할까요?")));
+        b.apply("p", 2, HookKind::Ask, &ask_stdin(&"가".repeat(80)), 17);
+        assert_eq!(at(&b).asking, Some(format!("선택지 질문: {}…", "가".repeat(QUESTION_SHOW))));
+        b.apply("p", 2, HookKind::Ask, &json!({"tool_name": "AskUserQuestion", "tool_input": {}}), 18);
+        assert_eq!(at(&b).asking.as_deref(), Some(QUESTION_LABEL), "no readable question: the label alone");
+
+        // PostToolUse AskUserQuestion: the question window's asking goes
+        b.apply("p", 2, HookKind::Answered, &json!({"tool_name": "AskUserQuestion"}), 19);
+        assert_eq!(at(&b).asking, None);
+
+        // Stop: idle; the question window's asking goes too (closed with Esc: no PostToolUse)
+        b.apply("p", 2, HookKind::Ask, &ask_stdin("q"), 20);
+        b.apply("p", 2, HookKind::Stop, &json!({"last_assistant_message": "끝"}), 21);
+        let e = at(&b);
+        assert_eq!((e.idle, e.asking.as_deref(), e.updated_at), (true, None, 21));
+        // StopFailure also ends the turn: an open question window goes with it
+        b.apply("p", 2, HookKind::Prompt, &json!({"prompt": "x"}), 22);
+        b.apply("p", 2, HookKind::Ask, &ask_stdin("q"), 23);
+        b.apply("p", 2, HookKind::Failure, &json!({"error": "server_error"}), 24);
+        assert_eq!(at(&b).asking, None);
+    }
+
+    /// The new hooks go through the router to the board; another tool's Pre/PostToolUse is not
+    /// the question window; asking/error are on the wire only when set; a restart (new
+    /// generation) or a hook without a process leaves the new session's status alone.
+    #[test]
+    fn question_window_and_api_error_hooks_reach_the_board() {
+        let f = fixture();
+        f.spawn();
+        f.hook("SessionStart", json!({"source": "startup"}));
+        f.hook("UserPromptSubmit", json!({"prompt": "일 해"}));
+        let n = f.board_events();
+        f.hook("PreToolUse", json!({"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion",
+            "tool_input": {"questions": [{"question": "어느 쪽?", "header": "h", "options": [], "multiSelect": false}]}}));
+        assert_eq!(f.entry().asking.as_deref(), Some("선택지 질문: 어느 쪽?"));
+        assert_eq!(f.board_events(), n + 1);
+        f.hook("PostToolUse", json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}));
+        f.hook("PreToolUse", json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}));
+        assert_eq!(f.entry().asking.as_deref(), Some("선택지 질문: 어느 쪽?"), "another tool changes nothing");
+        assert_eq!(f.board_events(), n + 1, "and emits nothing");
+        f.hook("PostToolUse", json!({"tool_name": "AskUserQuestion", "tool_response": {}}));
+        assert_eq!(f.entry().asking, None);
+        f.hook("StopFailure", json!({"hook_event_name": "StopFailure", "error": "rate_limit", "last_assistant_message": "x"}));
+        let e = f.entry();
+        assert_eq!((e.idle, e.error.as_deref()), (true, Some("rate_limit")));
+        let v = serde_json::to_value(&e).unwrap();
+        assert_eq!(v["error"], "rate_limit");
+        assert!(v.get("asking").is_none(), "no asking: not on the wire");
+        f.hook("UserPromptSubmit", json!({"prompt": "다시"}));
+        f.hook("PreToolUse", json!({"tool_name": "AskUserQuestion"}));
+        let v = serde_json::to_value(f.entry()).unwrap();
+        assert_eq!(v["asking"], QUESTION_LABEL);
+        assert!(v.get("error").is_none(), "no error: not on the wire");
+        // restart: the old session's question is not the new one's
+        f.spawn();
+        assert!(!panes(&f.state).contains_key(&f.pane));
+        f.hook("Stop", json!({}));
+        let e = f.entry();
+        assert_eq!((e.asking.as_deref(), e.error.as_deref()), (None, None));
+        // no process: a late hook changes nothing
+        f.state.pty.remove(&f.pane);
+        f.hook("StopFailure", json!({"error": "late"}));
+        f.hook("PreToolUse", json!({"tool_name": "AskUserQuestion"}));
+        let e = f.state.board.get(&f.pane).unwrap();
+        assert_eq!((e.asking.as_deref(), e.error.as_deref()), (None, None));
     }
 
     // ---- BC2: context size, nightly phase, board_status, board-changed ----
