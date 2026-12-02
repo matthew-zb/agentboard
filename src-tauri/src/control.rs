@@ -119,7 +119,7 @@ impl HookRouter {
 }
 
 /// Debug no-op: `[hook] <event> <pane>` (debug builds only; never the body or tokens).
-fn log_hook(_: &AppState, caller: &Caller, body: &Value) {
+pub(crate) fn log_hook(_: &AppState, caller: &Caller, body: &Value) {
     if cfg!(debug_assertions) {
         eprintln!("[hook] {} {}", body.get("event").and_then(Value::as_str).unwrap_or("?"), caller.pane);
     }

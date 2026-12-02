@@ -1,8 +1,10 @@
-//! Per-pane session status for the work-status dashboard (③, dashboard spec §2): fed by the
-//! role sessions' hooks — SessionStart (busy, transcript path), UserPromptSubmit (busy, last
-//! prompt) and Stop (idle, last reply). Hooks reach the app only from role panes, so only they
-//! have entries. The board wraps the bridge/attention handlers of the same events: those run
-//! first, unchanged, then the entry is updated.
+//! Per-pane session status for the work-status dashboard (③, dashboard spec §2) and the tab
+//! status icons (plan 261202_탭상태아이콘): fed by the role sessions' hooks — SessionStart
+//! (idle, transcript path), UserPromptSubmit (busy, last prompt), Stop (idle, last reply),
+//! StopFailure (idle, API error) and PreToolUse / PostToolUse of the question window
+//! (`AskUserQuestion`: asking). Hooks reach the app only from role panes, so only they have
+//! entries. The board wraps the bridge/attention handlers of the same events: those run first,
+//! unchanged, then the entry is updated.
 //!
 //! **Generations** (as in the bridge): a hook belongs to the pane's current PTY generation (its
 //! token is the latest spawn's); none (no process) = ignored. A hook of a newer generation, or
@@ -27,8 +29,24 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const SNIPPET_MAX: usize = 200;
 /// Start of a peer or app message as UserPromptSubmit reports it (spikes.md P1).
 const PEER_PREFIX: &str = "<cross-session-message";
+/// `asking` of the question window ([`HookKind::Ask`]); `: <first question>` follows when the
+/// tool input has one.
+pub const QUESTION_LABEL: &str = "선택지 질문";
+/// Characters of the first question kept after [`QUESTION_LABEL`] (one line, then `…`).
+pub const QUESTION_SHOW: usize = 60;
+/// `error` of a StopFailure without a readable `error` value.
+pub const UNKNOWN_ERROR: &str = "알 수 없음";
 
-/// One pane's status (wire shape: `{idle, lastPrompt, lastReply, contextTokens, updatedAt}`).
+/// Where an entry's `asking` came from — which hooks end it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskFrom {
+    /// The question window (`AskUserQuestion` PreToolUse): its PostToolUse, or the end of the
+    /// turn (Stop / StopFailure — closing it with Esc sends no hook), ends it.
+    Window,
+}
+
+/// One pane's status (wire shape: `{idle, lastPrompt, lastReply, contextTokens, updatedAt,
+/// model, asking?, error?}` — `asking` / `error` only when set).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BoardEntry {
@@ -56,6 +74,17 @@ pub struct BoardEntry {
     /// Made by the session-file poll (a plain pane), not by hooks.
     #[serde(skip)]
     pub polled: bool,
+    /// What the session waits for the user to answer (tab status ?): the question window's
+    /// "선택지 질문: …". None = not asking.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asking: Option<String>,
+    /// Where `asking` came from (set with it).
+    #[serde(skip)]
+    pub asking_from: Option<AskFrom>,
+    /// The API error that ended the last turn (StopFailure's `error`, tab status ⚠); the next
+    /// prompt or a new session clears it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 impl BoardEntry {
@@ -71,6 +100,22 @@ impl BoardEntry {
             session_id: None,
             model: None,
             polled: false,
+            asking: None,
+            asking_from: None,
+            error: None,
+        }
+    }
+
+    fn ask(&mut self, from: AskFrom, text: String) {
+        self.asking = Some(text);
+        self.asking_from = Some(from);
+    }
+
+    /// End the asking if it came from one of `from`.
+    fn end_asking(&mut self, from: &[AskFrom]) {
+        if self.asking_from.is_some_and(|f| from.contains(&f)) {
+            self.asking = None;
+            self.asking_from = None;
         }
     }
 }
@@ -81,6 +126,12 @@ pub enum HookKind {
     SessionStart,
     Prompt,
     Stop,
+    /// StopFailure: an API error ended the turn.
+    Failure,
+    /// PreToolUse of the question window.
+    Ask,
+    /// PostToolUse of the question window (answered).
+    Answered,
 }
 
 /// Entries per pane (`AppState::board`; leaf lock).
@@ -107,6 +158,8 @@ impl Board {
         let text = |key: &str| stdin.get(key).and_then(Value::as_str);
         let mut g = self.inner.lock().unwrap();
         let e = g.entry(pane.to_string()).or_insert_with(|| BoardEntry::fresh(gen));
+        // the session's idle state, for a compaction (same generation only)
+        let kept_idle = (e.gen == gen).then_some(e.idle);
         if kind == HookKind::SessionStart || e.gen != gen {
             *e = BoardEntry::fresh(gen);
         }
@@ -118,7 +171,10 @@ impl Board {
         }
         match kind {
             HookKind::SessionStart => {
-                e.idle = false;
+                // a new / resumed / cleared / forked session waits for its first prompt (a role
+                // pane's start prompt follows at once); a compaction happens inside the
+                // session's life (mid-turn, or /compact) and keeps its state
+                e.idle = if text("source") == Some("compact") { kept_idle.unwrap_or(false) } else { true };
                 if let Some(m) = text("model").filter(|t| !t.is_empty()) {
                     e.model = Some(m.to_string());
                 }
@@ -126,13 +182,25 @@ impl Board {
             HookKind::Prompt => {
                 e.idle = false;
                 e.last_prompt = text("prompt").map(summarize_prompt);
+                e.asking = None;
+                e.asking_from = None;
+                e.error = None;
             }
             HookKind::Stop => {
                 e.idle = true;
                 if let Some(r) = text("last_assistant_message") {
                     e.last_reply = Some(snippet(r));
                 }
+                e.end_asking(&[AskFrom::Window]);
             }
+            HookKind::Failure => {
+                e.idle = true;
+                let err = text("error").map(snippet).filter(|t| !t.is_empty());
+                e.error = Some(err.unwrap_or_else(|| UNKNOWN_ERROR.to_string()));
+                e.end_asking(&[AskFrom::Window]);
+            }
+            HookKind::Ask => e.ask(AskFrom::Window, question_label(stdin)),
+            HookKind::Answered => e.end_asking(&[AskFrom::Window]),
         }
         e.updated_at = now_ms;
     }
@@ -173,6 +241,9 @@ pub fn register_hooks(hooks: &HookRouter) {
     hooks.register("SessionStart", on_session_start);
     hooks.register("UserPromptSubmit", on_prompt_submit);
     hooks.register("Stop", on_stop);
+    hooks.register("StopFailure", on_stop_failure);
+    hooks.register("PreToolUse", on_pre_tool_use);
+    hooks.register("PostToolUse", on_post_tool_use);
 }
 
 /// SessionStart: attention (which runs the bridge's) first, then a fresh entry.
@@ -191,6 +262,49 @@ pub fn on_prompt_submit(state: &AppState, caller: &Caller, body: &Value) {
 pub fn on_stop(state: &AppState, caller: &Caller, body: &Value) {
     crate::bridge::on_stop(state, caller, body);
     note(state, caller, body, HookKind::Stop);
+}
+
+/// StopFailure (an API error ended the turn): the debug logger it replaces, then idle with the
+/// error. (The bridge does not take it as idle: it only knows Stop.)
+pub fn on_stop_failure(state: &AppState, caller: &Caller, body: &Value) {
+    crate::control::log_hook(state, caller, body);
+    note(state, caller, body, HookKind::Failure);
+}
+
+/// PreToolUse: the debug logger, then the question window's asking. Only `AskUserQuestion`
+/// (the settings' matcher); another tool's call changes nothing.
+pub fn on_pre_tool_use(state: &AppState, caller: &Caller, body: &Value) {
+    crate::control::log_hook(state, caller, body);
+    if is_question_tool(body) {
+        note(state, caller, body, HookKind::Ask);
+    }
+}
+
+/// PostToolUse: the debug logger, then the question window was answered (as PreToolUse).
+pub fn on_post_tool_use(state: &AppState, caller: &Caller, body: &Value) {
+    crate::control::log_hook(state, caller, body);
+    if is_question_tool(body) {
+        note(state, caller, body, HookKind::Answered);
+    }
+}
+
+fn is_question_tool(body: &Value) -> bool {
+    body.pointer("/stdin/tool_name").and_then(Value::as_str) == Some(crate::agentcfg::QUESTION_TOOL)
+}
+
+/// The question window's asking: [`QUESTION_LABEL`], then its first question on one line
+/// (first [`QUESTION_SHOW`] characters, `…` when cut).
+fn question_label(stdin: &Value) -> String {
+    let q = stdin.pointer("/tool_input/questions/0/question").and_then(Value::as_str).unwrap_or_default();
+    let q = q.split_whitespace().collect::<Vec<_>>().join(" ");
+    if q.is_empty() {
+        return QUESTION_LABEL.to_string();
+    }
+    let mut shown: String = q.chars().take(QUESTION_SHOW).collect();
+    if q.chars().count() > QUESTION_SHOW {
+        shown.push('…');
+    }
+    format!("{QUESTION_LABEL}: {shown}")
 }
 
 fn note(state: &AppState, caller: &Caller, body: &Value, kind: HookKind) {
@@ -527,6 +641,9 @@ pub fn poll_session_files(
                 session_id: Some(f.session_id),
                 model: info.model,
                 polled: true,
+                asking: None,
+                asking_from: None,
+                error: None,
             }
         });
         changed |= state.board.set_polled(pane, next, now_ms());
