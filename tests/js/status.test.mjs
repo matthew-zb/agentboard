@@ -477,3 +477,8 @@ test('style.css: ✓N has its own rule with a theme token', () => {
   const css = readFileSync(new URL('../../src/style.css', import.meta.url), 'utf8');
   assert.match(css, /\.tab-done\s*\{[^}]*var\(--[\w-]+\)/);
 });
+
+test("app.js: the terminal bell's setAttention carries kind 'bell' (Pane.attentionKind, C3 wire)", () => {
+  const src = readFileSync(new URL('../../src/app.js', import.meta.url), 'utf8');
+  assert.match(src, /sendCmd\(\{ type: 'setAttention', pane: paneId, on: true, kind: 'bell' \}\)/);
+});

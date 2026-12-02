@@ -401,7 +401,7 @@ function onBell(paneId) {
   const ws = current && current.workspace;
   if (bellInFlight.has(paneId) || !shouldFlagBell(ws, paneId, document.hasFocus())) return;
   bellInFlight.add(paneId);
-  quiet(sendCmd({ type: 'setAttention', pane: paneId, on: true }).finally(() => bellInFlight.delete(paneId)));
+  quiet(sendCmd({ type: 'setAttention', pane: paneId, on: true, kind: 'bell' }).finally(() => bellInFlight.delete(paneId)));
 }
 
 registerCommand('pane.nextAttention', () =>
