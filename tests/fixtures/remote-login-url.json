@@ -1,0 +1,17 @@
+{
+  "note": "Phone-login QR content (remote spec §5.2). The same cases are checked by src/remote-logic.js qrPayload (tests/js/remote-logic.test.mjs) and by the Slack notice's login_url (src-tauri/src/remote/slack.rs).",
+  "cases": [
+    {
+      "tsHost": "pc.tn.ts.net",
+      "tsUrl": "https://pc.tn.ts.net",
+      "token": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "url": "https://pc.tn.ts.net/#t=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    {
+      "tsHost": "https://My-PC.tail0a1b.ts.net/",
+      "tsUrl": "https://my-pc.tail0a1b.ts.net",
+      "token": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "url": "https://my-pc.tail0a1b.ts.net/#t=ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    }
+  ]
+}

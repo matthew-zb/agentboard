@@ -1,5 +1,5 @@
-// Move sessions of the existing session registry (session-board registry.json,
-// C:\workspace\claude\session-board\registry.json) into an AgentBoard config — DRY RUN ONLY: prints the files it would create and their content, writes
+// Move sessions of the existing session registry (session-board registry.json, its
+// regular[] / adhoc[] lists) into an AgentBoard config — DRY RUN ONLY: prints the files it would create and their content, writes
 // nothing (user decision 10-26: operating files and an existing config are never changed).
 //
 //   node scripts/import-registry.mjs <registry.json> --only RTCmod[,ha…] [--root C:/workspace]
@@ -22,8 +22,8 @@ const RESERVED_NAMES = ['dispatcher', 'agentboard'];
 
 export const HOLLA_REQUIRE = {
   id: 'holla',
-  check: 'C:/workspace/holla-cli/02.src/dist/holla.exe slack version --workspace zigbang',
-  fix: 'C:\\workspace\\CLAUDE.md 「holla CLI」 절 참조',
+  check: 'C:/tools/holla/holla.exe slack version --workspace myteam',
+  fix: 'holla CLI 설치 안내 참조',
   why: '슬랙 확인',
   required: true,
   source: '',

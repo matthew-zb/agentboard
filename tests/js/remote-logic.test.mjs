@@ -87,6 +87,23 @@ test('QR payload: Tailscale URL + token fragment, none without tsUrl', () => {
   assert.equal(qrPayload(null, t), null);
 });
 
+test('QR payload matches the shared login-URL cases (same file as the Rust Slack notice test)', async () => {
+  const { readFileSync } = await import('node:fs');
+  const v = JSON.parse(readFileSync(new URL('../fixtures/remote-login-url.json', import.meta.url), 'utf8'));
+  assert.ok(v.cases.length >= 2);
+  for (const c of v.cases) assert.equal(qrPayload({ tsUrl: c.tsUrl }, c.token), c.url, c.tsHost);
+});
+
+import { remoteNoticeToast } from '../../src/remote-logic.js';
+
+test('Slack notice toast: success is info, failures use the default (error) kind', () => {
+  assert.deepEqual(remoteNoticeToast({ ok: true, text: '슬랙으로 로그인 QR 을 보냈습니다' }), { text: '슬랙으로 로그인 QR 을 보냈습니다', kind: 'info' });
+  assert.deepEqual(remoteNoticeToast({ ok: false, text: '슬랙 알림 실패: holla 종료 코드 1' }), { text: '슬랙 알림 실패: holla 종료 코드 1', kind: '' });
+  assert.deepEqual(remoteNoticeToast({ ok: false, text: '슬랙 알림 설정 오류: workspace 는 …' }), { text: '슬랙 알림 설정 오류: workspace 는 …', kind: '' });
+  assert.equal(remoteNoticeToast(null), null);
+  assert.equal(remoteNoticeToast({ ok: true }), null, 'no text, no toast');
+});
+
 // ---- status bar buttons (plan/261202_상태바버튼 Task 3): remote font = fit + (pref − 14)
 import { remoteFontSize } from '../../src/remote-logic.js';
 

@@ -1,5 +1,6 @@
 //! Remote settings `%APPDATA%/agentboard/remote.json` (spec §9.1) and the app token
 //! `%APPDATA%/agentboard/remote-token` (spec §5.2). Never under the operational `.agentboard`.
+use super::slack::SlackSettings;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -16,6 +17,9 @@ pub struct RemoteSettings {
     pub ts_host: String,
     #[serde(default)]
     pub allowed_logins: Vec<String>,
+    /// Optional Slack notice when remote access turns on (`slack.rs`); absent = off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slack: Option<SlackSettings>,
 }
 
 fn default_port() -> u16 {
@@ -24,7 +28,7 @@ fn default_port() -> u16 {
 
 impl Default for RemoteSettings {
     fn default() -> Self {
-        RemoteSettings { port: DEFAULT_PORT, ts_host: String::new(), allowed_logins: Vec::new() }
+        RemoteSettings { port: DEFAULT_PORT, ts_host: String::new(), allowed_logins: Vec::new(), slack: None }
     }
 }
 
@@ -38,6 +42,12 @@ impl RemoteSettings {
         }
         let h = h.trim_end_matches('/').trim_end_matches('.').to_string();
         (!h.is_empty()).then_some(h)
+    }
+
+    /// `https://<tsHost>` — the Tailscale address shown in 「원격 접속 정보」 and the base of
+    /// the phone-login QR (this PC's window and the Slack notice use this same value).
+    pub fn ts_url(&self) -> Option<String> {
+        self.ts_host_norm().map(|h| format!("https://{h}"))
     }
 
     fn validate(&self) -> Result<(), String> {
@@ -123,6 +133,46 @@ mod tests {
         let text = std::fs::read_to_string(d.path().join(SETTINGS_FILE)).unwrap();
         assert!(text.contains("\"tsHost\": \"\""), "{text}");
         assert!(text.contains("\"allowedLogins\": []"), "{text}");
+        assert!(!text.contains("slack"), "no slack block by default: {text}");
+    }
+
+    #[test]
+    fn slack_block_is_read() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join(SETTINGS_FILE),
+            r#"{"slack": {"enabled": true, "holla": "C:/h/holla.exe", "workspace": "myteam", "channel": "D012"}}"#,
+        )
+        .unwrap();
+        let s = load_or_create(d.path()).unwrap();
+        let k = s.slack.unwrap();
+        assert!(k.enabled);
+        assert_eq!((k.holla.as_str(), k.workspace.as_str(), k.channel.as_str()), ("C:/h/holla.exe", "myteam", "D012"));
+    }
+
+    /// Like the rest of the file: a typo or a wrong type inside `slack` is a start error
+    /// naming file:line:col. A bad *value* is not (`SlackSettings::check`, a Slack notice).
+    #[test]
+    fn slack_unknown_key_or_type_is_refused_but_bad_values_are_not() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join(SETTINGS_FILE);
+        std::fs::write(&f, "{
+  \"slack\": {\"enable\": true}
+}").unwrap();
+        assert!(load_or_create(d.path()).unwrap_err().contains("remote.json:2:"));
+        std::fs::write(&f, "{
+  \"slack\": {\"enabled\": \"yes\"}
+}").unwrap();
+        assert!(load_or_create(d.path()).unwrap_err().contains("remote.json:2:"));
+        std::fs::write(&f, r#"{"slack": {"enabled": true, "holla": "holla.cmd", "workspace": "-x", "channel": ""}}"#).unwrap();
+        assert!(load_or_create(d.path()).is_ok());
+    }
+
+    #[test]
+    fn ts_url_is_https_plus_the_normalized_host() {
+        let s = |h: &str| RemoteSettings { ts_host: h.into(), ..Default::default() }.ts_url();
+        assert_eq!(s(""), None);
+        assert_eq!(s("https://PC.tn.ts.net/"), Some("https://pc.tn.ts.net".into()));
     }
 
     #[test]
