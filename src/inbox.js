@@ -38,18 +38,17 @@ function el(doc, tag, cls, text) {
 }
 
 /**
- * The list column. `items` are already filtered and sorted (visibleItems). Rows carry
- * `data-id`; classes `unread` (bold), `close-proposed` (highlight), `done`, `sel`.
- * The head says why items are missing, each reason with its own count (2026-12-01, expense
- * 항목 — 「(숨김 N)」 next to 「h: 완료 보기」 used to count the 집중근무 items too, which `h`
- * never shows): `focusHidden` open items hidden by 집중근무 → a note in the head, no row;
- * `held` items of 전달 멈춤 → their one line; `doneHidden` done items hidden by `h`
- * (all three from inboxFocusView). `keysHint` (inboxKeysHint) is the view's key hint, like the
- * memo's: its own span before the h hint, so a narrow head cuts the keys (… + title) first and
- * keeps 「h: 완료 보기 (완료 N건)」.
+ * The head line over the whole inbox pane (list and detail — 12-02, like the memo's bar: in the
+ * list column the key hint showed 19 of 64 chars at 1920 and narrow panes hid it in the detail
+ * view). Same arguments as buildList. It says why items are missing, each reason with its own
+ * count (2026-12-01, expense 항목 — 「(숨김 N)」 next to 「h: 완료 보기」 used to count the
+ * 집중근무 items too, which `h` never shows): `focusHidden` open items hidden by 집중근무 → a
+ * note, no row; `doneHidden` done items hidden by `h` (both from inboxFocusView). `keysHint`
+ * (inboxKeysHint) is the view's key hint: its own span before the h hint, so a narrow head cuts
+ * the keys (… + title) first and keeps 「h: 완료 보기 (완료 N건)」 (under 520px the CSS puts it
+ * on a second line of its own).
  */
-export function buildList(doc, items, { selected = null, hideDone = true, held = 0, focusHidden = 0, doneHidden = 0, released = [], keysHint = '' } = {}) {
-  const root = el(doc, 'div', 'inbox-list');
+export function buildHead(doc, items, { hideDone = true, focusHidden = 0, doneHidden = 0, released = [], keysHint = '' } = {}) {
   const head = el(doc, 'div', 'inbox-head');
   const shownCount = items.length + released.length;
   head.appendChild(el(doc, 'span', 'inbox-count', `인박스 ${shownCount}건`));
@@ -63,7 +62,18 @@ export function buildList(doc, items, { selected = null, hideDone = true, held =
     head.appendChild(keys);
   }
   head.appendChild(el(doc, 'span', 'inbox-hint', hideDone ? `h: 완료 보기${doneHidden > 0 ? ` (완료 ${doneHidden}건)` : ''}` : 'h: 완료 숨기기'));
-  root.appendChild(head);
+  return head;
+}
+
+/**
+ * The list column (rows only — the head is buildHead's). `items` are already filtered and
+ * sorted (visibleItems). Rows carry `data-id`; classes `unread` (bold), `close-proposed`
+ * (highlight), `done`, `sel`. `held` items of 전달 멈춤 → their one line; the released group
+ * first; `focusHidden` picks the empty-list words (all from inboxFocusView).
+ */
+export function buildList(doc, items, { selected = null, held = 0, focusHidden = 0, released = [] } = {}) {
+  const root = el(doc, 'div', 'inbox-list');
+  const shownCount = items.length + released.length;
   const rows = el(doc, 'div', 'inbox-rows');
   // 전달 멈춤: the items of the mode are one line; after a release they come first as a group
   if (held > 0) rows.appendChild(el(doc, 'div', 'inbox-held', `${FOCUS_HELD_LINE(held)} ${FOCUS_RELEASE_HINT}`));
@@ -368,7 +378,7 @@ export function mountInbox() {
       const showFiles = st.view === 'detail' && item && item.issue && fl.id === item.id;
       if (!showFiles) fl.mode = false;
       const fv = focusView();
-      const l = buildList(document, fv.rest, {
+      const opts = {
         selected: st.sel,
         hideDone: st.hideDone,
         held: fv.held,
@@ -377,7 +387,8 @@ export function mountInbox() {
         released: fv.released,
         // Tab steps into the files only when they are listed (onKey's condition)
         keysHint: inboxKeysHint({ view: st.view, fileMode: fl.mode, hasFiles: !!showFiles && flatFiles(fl.files).length > 0 }),
-      });
+      };
+      const l = buildList(document, fv.rest, opts);
       const d = buildDetail(document, item, {
         focused: st.view === 'detail',
         files: showFiles ? fl.files : null,
@@ -385,7 +396,11 @@ export function mountInbox() {
         fileMode: fl.mode,
       });
       d.dataset.id = item ? item.id : '';
-      const parts = [l, d];
+      // [head over the whole pane] / [list | detail]: the head stays when a narrow pane shows
+      // only one column
+      const body = el(document, 'div', 'inbox-body');
+      body.append(l, d);
+      const parts = [buildHead(document, fv.rest, opts), body];
       if (store.error) parts.unshift(el(document, 'div', 'inbox-error', `인박스를 읽을 수 없습니다: ${store.error}`));
       root.replaceChildren(...parts);
       d.scrollTop = keepScroll;

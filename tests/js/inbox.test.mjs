@@ -23,7 +23,8 @@ import {
   inboxKeysHint,
   TODO_SOURCE,
 } from '../../src/inbox-logic.js';
-import { buildList, buildDetail, flatFiles } from '../../src/inbox.js';
+import { buildList, buildHead, buildDetail, flatFiles } from '../../src/inbox.js';
+import { readFileSync } from 'node:fs';
 
 const item = (id, state, read, extra = {}) => ({
   id,
@@ -290,16 +291,17 @@ test('close proposals stay easy to find without moving up: badge, bar, bold and 
   const rows = [item('12:00', 'new', true), item('10:00', 'in_progress', true), cp];
   // this fake keeps className and classList apart: a class set either way counts
   const has = (e, c) => !!e && ((e.classList && e.classList.contains(c)) || String(e.className || '').split(' ').includes(c));
-  const head = (l) => all(l).find((e) => has(e, 'inbox-head'));
-  const part = (l, c) => all(head(l)).find((e) => has(e, c));
-  const l = buildList(fakeDoc(), rows, { released: [item('09:00', 'close_proposed', true)] });
-  assert.equal(part(l, 'inbox-proposed').textContent, '종료 제안 2건', 'the released group counts too');
+  // the head spans the inbox (12-02 todo-actions): buildHead, not inside the list column
+  const part = (h, c) => all(h).find((e) => has(e, c));
+  const opts = { released: [item('09:00', 'close_proposed', true)] };
+  assert.equal(part(buildHead(fakeDoc(), rows, opts), 'inbox-proposed').textContent, '종료 제안 2건', 'the released group counts too');
+  const l = buildList(fakeDoc(), rows, opts);
   const row = all(l).find((e) => e.dataset && e.dataset.id === cp.id);
   assert.ok(row.classList.contains('close-proposed') && row.classList.contains('unread'));
   const badge = all(row).find((e) => has(e, 'inbox-badge'));
   assert.ok(has(badge, 'st-close_proposed'));
   assert.equal(badge.textContent, '종료 제안됨');
-  assert.equal(part(buildList(fakeDoc(), rows.slice(0, 2), {}), 'inbox-proposed'), undefined, 'none: no note');
+  assert.equal(part(buildHead(fakeDoc(), rows.slice(0, 2), {}), 'inbox-proposed'), undefined, 'none: no note');
 });
 
 test('detail buttons follow canDo (c on any open item, not done) and show their keys', () => {
@@ -467,12 +469,13 @@ test('inboxKeysHint: the head line key hint per view — list, detail (+ Tab 파
   assert.equal(inboxKeysHint(), list, 'no argument: the list');
 });
 
-test('buildList: the key hint sits in the head as span.inbox-keys (text and title), before the h hint which stays', () => {
+test('buildHead: the key hint sits in the head as span.inbox-keys (text and title), before the h hint which stays', () => {
   const has = (e, c) => !!e && ((e.classList && e.classList.contains(c)) || String(e.className || '').split(' ').includes(c));
-  const head = (l) => all(l).find((e) => has(e, 'inbox-head'));
   const rows = [item('12:00', 'new', true)];
-  const l = buildList(fakeDoc(), rows, { hideDone: true, doneHidden: 3, keysHint: 'j/k 이동 · Enter 열기' });
-  const kids = head(l).children;
+  const h = buildHead(fakeDoc(), rows, { hideDone: true, doneHidden: 3, keysHint: 'j/k 이동 · Enter 열기' });
+  assert.ok(has(h, 'inbox-head'), 'the head element itself');
+  const kids = h.children;
+  assert.equal(kids[0].textContent, '인박스 1건', 'the count first');
   const keys = kids.findIndex((e) => has(e, 'inbox-keys'));
   const hint = kids.findIndex((e) => has(e, 'inbox-hint'));
   assert.ok(keys >= 0, 'span.inbox-keys in the head');
@@ -481,6 +484,36 @@ test('buildList: the key hint sits in the head as span.inbox-keys (text and titl
   assert.equal(kids[keys].title, 'j/k 이동 · Enter 열기', 'the full text on hover when it is cut');
   assert.equal(kids[hint].textContent, 'h: 완료 보기 (완료 3건)', 'the h hint and the done count stay on their own');
   assert.ok(keys < hint, 'the keys first, the h hint last (it keeps its place when the keys shrink)');
-  const none = buildList(fakeDoc(), rows, {});
-  assert.equal(all(head(none)).find((e) => has(e, 'inbox-keys')), undefined, 'no keysHint: no span');
+  const none = buildHead(fakeDoc(), rows, {});
+  assert.equal(all(none).find((e) => has(e, 'inbox-keys')), undefined, 'no keysHint: no span');
+});
+
+// the head spans the whole inbox pane (12-02, 「memo 처럼」 — the 1920 list column showed 19 of
+// 64 chars, and under 520px the detail view hid it with the list column)
+test('buildList is the list column only: the head is not in it (buildHead draws it for the whole pane)', () => {
+  const has = (e, c) => !!e && ((e.classList && e.classList.contains(c)) || String(e.className || '').split(' ').includes(c));
+  const l = buildList(fakeDoc(), [item('12:00', 'new', true)], { hideDone: true, doneHidden: 3, keysHint: 'x' });
+  assert.ok(has(l, 'inbox-list'));
+  for (const c of ['inbox-head', 'inbox-count', 'inbox-keys', 'inbox-hint']) assert.equal(all(l).find((e) => has(e, c)), undefined, `no ${c} in the list column`);
+  assert.equal(all(l).filter((e) => has(e, 'inbox-row')).length, 1, 'the rows stay');
+});
+
+test('style.css: the inbox stacks head over body (list | detail); under 520px the key hint takes a second full line', () => {
+  const css = readFileSync(new URL('../../src/style.css', import.meta.url), 'utf8');
+  const rule = (sel, from = 0) => {
+    const at = css.indexOf(`\n${sel} {`, from);
+    return at < 0 ? '' : css.slice(css.indexOf('{', at) + 1, css.indexOf('}', at));
+  };
+  assert.match(rule('.inbox'), /flex-direction:\s*column/, 'head over body');
+  assert.match(rule('.inbox'), /container-type:\s*inline-size/, 'still the size container of the 520px rules');
+  assert.match(rule('.inbox-body'), /display:\s*flex/, 'list | detail side by side');
+  assert.match(rule('.inbox-head'), /flex-wrap:\s*wrap/);
+  const keys = rule('.inbox-keys');
+  for (const re of [/margin-left:\s*auto/, /font-family:\s*Consolas/, /overflow:\s*hidden/, /text-overflow:\s*ellipsis/, /min-width:\s*0/, /white-space:\s*nowrap/]) assert.match(keys, re, `memo-hint look: ${re}`);
+  const at = css.indexOf('@container (max-width: 520px)');
+  assert.ok(at > 0);
+  const block = css.slice(at, css.indexOf('\n}', at));
+  assert.match(block, /\.inbox-keys\s*\{[^}]*flex-basis:\s*100%/, 'narrow: its own line, full width');
+  assert.match(block, /\.inbox-keys\s*\{[^}]*order:\s*1/, 'after the h hint, so the count and h keep the first line');
+  assert.match(block, /\.inbox\.view-detail \.inbox-list\s*\{\s*display:\s*none/, 'one column at a time as before');
 });

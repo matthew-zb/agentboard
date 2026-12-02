@@ -266,18 +266,21 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .applet-placeholder { color: var(--placeholder); font-size: 13px; user-select: none; }
 .pane.applet:focus { outline: none; }
 
-/* ---- inbox applet (inbox.js, design C: list | detail) ---- */
+/* ---- inbox applet (inbox.js, design C: the head over the whole pane, then list | detail) ---- */
 .applet-host > .inbox { align-self: stretch; flex: 1; }
-.inbox { position: relative; display: flex; min-width: 0; min-height: 0; outline: none; container-type: inline-size; font-size: 12px; }
+.inbox { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; outline: none; container-type: inline-size; font-size: 12px; }
 .inbox-error { position: absolute; top: 0; left: 0; right: 0; z-index: 1; padding: 4px 8px; color: var(--bad); background: var(--chrome); }
+.inbox-body { flex: 1; display: flex; min-width: 0; min-height: 0; }
 .inbox-list { flex: 42 1 0; min-width: 0; display: flex; flex-direction: column; border-right: 1px solid var(--line); }
-.inbox-head { display: flex; gap: 8px; padding: 4px 8px; color: var(--muted); border-bottom: 1px solid var(--line); flex-wrap: wrap; white-space: nowrap; user-select: none; }
+/* the head spans the pane (12-02, like the memo bar): seen in the list and the detail view */
+.inbox-head { flex: none; display: flex; gap: 8px; padding: 4px 8px; color: var(--muted); border-bottom: 1px solid var(--line); flex-wrap: wrap; white-space: nowrap; user-select: none; }
 .inbox-focus { color: var(--warn); }
 /* 「종료 제안 N건」 in the head: the same look as the rows' 종료 제안됨 badge (3f1f) */
 .inbox-proposed { padding: 0 5px; border-radius: 3px; font-size: 10px; background: var(--badge-proposed); color: var(--badge-proposed-text); white-space: nowrap; }
 .inbox-hint { margin-left: auto; font-family: Consolas, monospace; font-size: 11px; }
-/* key hint per view (inboxKeysHint, like .memo-hint): takes the room left on the head's first
-   line (basis 0 = never wraps the head), cut with … first so the h hint and counts stay */
+/* key hint per view (inboxKeysHint, like .memo-hint): takes the room left on the head line
+   (basis 0 = never wraps the head), cut with … first so the h hint and counts stay; under
+   520px a second line of its own (the @container rule below) */
 .inbox-keys { flex: 1 1 0; margin-left: auto; text-align: right; font-family: Consolas, monospace; font-size: 11px; overflow: hidden; text-overflow: ellipsis; min-width: 0; white-space: nowrap; }
 .inbox-rows { flex: 1; overflow: auto; padding: 4px; }
 .inbox-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; padding: 4px 6px; margin-bottom: 2px; border-radius: 3px; cursor: pointer; border-left: 3px solid transparent; }
@@ -316,11 +319,13 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .inbox-btns { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 10px; }
 .inbox-btn { padding: 2px 8px; background: var(--chrome-2); color: var(--text); border: 1px solid var(--btn-line); border-radius: 3px; font: inherit; cursor: pointer; }
 .inbox-btn:disabled { opacity: 0.4; cursor: default; }
-/* narrow pane: one column at a time (Enter → detail, Esc → list) */
+/* narrow pane: one column at a time (Enter → detail, Esc → list); the key hint gets a second
+   head line of its own (after the h hint, so the count and h keep the first line) */
 @container (max-width: 520px) {
   .inbox.view-list .inbox-detail { display: none; }
   .inbox.view-detail .inbox-list { display: none; }
   .inbox-list { border-right: none; }
+  .inbox-keys { flex-basis: 100%; order: 1; }
 }
 .toast.info { border-color: var(--ok); }
 .ov-textarea { min-height: 7em; resize: vertical; font-family: Consolas, "Malgun Gothic", monospace; }

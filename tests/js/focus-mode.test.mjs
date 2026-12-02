@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { focusFlag, focusPaletteItems, inboxFocusView, FOCUS_HELD_LINE, FOCUS_HIDDEN_NOTE } from '../../src/focus-logic.js';
 import { paletteItems } from '../../src/overlay-logic.js';
-import { buildList } from '../../src/inbox.js';
+import { buildList, buildHead } from '../../src/inbox.js';
 
 const item = (id, created, state = 'new', read = false) => ({ id, created, state, read, title: `제목 ${id}`, ownerName: 'billing', source: 'handover' });
 const ITEMS = [
@@ -136,8 +136,10 @@ test('buildList: the held line and the released group, rows in view order', () =
 // ---- the inbox head names every reason an item is missing (2026-12-01, expense 항목: under 집중근무
 // it said 「h: 완료 보기 (숨김 4)」 for four hidden new items — h never shows them)
 const headOf = (doc, v, hideDone = true) => {
-  const l = buildList(doc, v.rest, { hideDone, held: v.held, focusHidden: v.hidden, doneHidden: v.doneHidden, released: v.released });
-  const head = tree(l).find((e) => e.classList.contains('inbox-head'));
+  const opts = { hideDone, held: v.held, focusHidden: v.hidden, doneHidden: v.doneHidden, released: v.released };
+  const l = buildList(doc, v.rest, opts);
+  // the head spans the inbox since 12-02 (todo-actions): drawn by buildHead, same options
+  const head = buildHead(doc, v.rest, opts);
   const part = (c) => head.children.find((e) => e.classList.contains(c))?.textContent ?? null;
   const rows = tree(l).filter((e) => e.classList.contains('inbox-row')).map((r) => r.dataset.id);
   const empty = tree(l).find((e) => e.classList.contains('inbox-empty'))?.textContent ?? null;

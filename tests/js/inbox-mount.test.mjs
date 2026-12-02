@@ -272,10 +272,23 @@ test('the head line key hint follows the view: list → Enter detail → Tab fil
   assert.equal(keys().textContent, LIST);
   assert.equal(keys().title, LIST);
   assert.equal(hint().textContent, 'h: 완료 보기', 'the h hint stays');
+  // the head spans the inbox (12-02): a child of the applet root, above the list | detail body
+  const byClass = (c) => nodes(m.el).find((e) => e.classList && e.classList.contains(c));
+  const head = byClass('inbox-head');
+  assert.equal(head.parent, m.el, 'the head is a child of the applet root');
+  assert.equal(byClass('inbox-list').parent, byClass('inbox-body'), 'the list column is in the body');
+  assert.equal(byClass('inbox-detail').parent, byClass('inbox-body'), 'the detail column is in the body');
+  assert.equal(keys().closest('.inbox-list'), null, 'the keys are not in the list column');
   press(m, 'Enter');
   await settle();
   assert.equal(keys().textContent, DETAIL, 'no issue: no Tab 파일');
   assert.equal(keys().title, DETAIL);
+  // detail view: the head (count · keys · h) is still drawn — narrow panes hide only the list column
+  assert.ok(m.el.classList.contains('view-detail'));
+  assert.equal(byClass('inbox-head').parent, m.el);
+  assert.equal(keys().closest('.inbox-list'), null);
+  assert.equal(byClass('inbox-count').textContent, '인박스 2건');
+  assert.equal(hint().textContent, 'h: 완료 보기');
   press(m, 'Escape');
   await settle();
   assert.equal(keys().textContent, LIST);
