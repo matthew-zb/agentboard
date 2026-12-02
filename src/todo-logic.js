@@ -1,8 +1,8 @@
 // 할일 창 순수 로직 (spec docs/superpowers/specs/2026-11-30-agentboard-todo-design.md §6):
 // 경과(Rust todo::elapsed_ms와 같은 식, 시작부터)·글자 형식·제목 머리 번호·등록 N일·목록 묶기
 // (진행 → 보류 → 대기)와 카드의 진행 할일·머리줄·진행 메모·PR 줄이기·키(카드↔목록)·분 타이머·
-// Enter 대상·완료 확인 정책.
-// 상태(2026-12-01 개편): 등록 = 대기, 진행·보류·완료는 사용자 말(dispatcher)로만.
+// Enter 대상·완료 확인 정책, 할일 칸에서 상태 바꾸기(s/b/c 거르기·확인 문구·버튼·키 안내).
+// 상태(2026-12-01 개편): 등록 = 대기. 진행·보류·완료는 dispatcher(사용자 말) 또는 할일 칸 s·b·c(12-02).
 // No DOM, no Tauri: unit-tested in Node. todo.js draws.
 import { stateLabel } from './inbox-logic.js';
 
@@ -180,12 +180,14 @@ export function todoDetail(todo, item, { today = '', itemsReady = true } = {}) {
   return { lines, note: item ? latestNote(item, null) : null };
 }
 
-// j/k move in the list, h/l (←/→) pick the card or the list, Tab swaps them, p opens the PR; nothing
-// changes a todo's state (that is the dispatcher's, on the user's word)
+// j/k move in the list, h/l (←/→) pick the card or the list, Tab swaps them, p opens the PR, Enter
+// opens in place, o goes to the inbox item; s/b/c start (or resume) / hold / finish a todo after a Y/N
+// dialog — the same todo_ops rules as the dispatcher's todo_* (remove · move · add stay the dispatcher's)
 const KEYS = {
   KeyJ: 'down', ArrowDown: 'down', KeyK: 'up', ArrowUp: 'up',
   KeyH: 'card', ArrowLeft: 'card', KeyL: 'list', ArrowRight: 'list', Tab: 'swap',
   Enter: 'open', NumpadEnter: 'open', KeyZ: 'toggleDone', KeyP: 'pr',
+  KeyS: 'start', KeyB: 'hold', KeyC: 'done', KeyO: 'inbox',
 };
 const REPEATS = new Set(['down', 'up', 'card', 'list']);
 
@@ -199,6 +201,79 @@ export function todoKeyAction(e) {
   if (a && e.repeat && !REPEATS.has(a)) return null;
   return a;
 }
+
+// ---------------------------------------------------------------- changing a todo from the applet
+// (plan 261202 할일목록_상태변경 §5~§9): checks before any IPC, the Y/N dialog text, buttons, key hints
+
+/** `6번 『Keep-alive 점검』` or `『OTA 정리』` (a title without a head number). */
+function todoName(todo) {
+  const { no, rest } = titleNumber(todo.title);
+  return no == null ? `『${rest}』` : `${no}번 『${rest}』`;
+}
+
+/**
+ * Whether s / b / c (`action` = 'start' | 'hold' | 'done') may go on `todo` — judged from the list
+ * on screen, no IPC. `{ok: true, call}` names the todo_change step ('start' from 대기, 'resume' from
+ * 보류, 'hold', 'done'); `{ok: false, msg}` is the info toast and no dialog opens. `card`: the keys
+ * are on the card side (its todo is the 진행 one, null without one). Core still decides (a race,
+ * the owner Manager gone, …) and its refusal is toasted as it comes.
+ */
+export function todoActionCheck(todos, todo, action, { card = false } = {}) {
+  if (!todo) return { ok: false, msg: card ? '진행 중인 할일이 없습니다 — 목록(l)에서 고르세요' : '고른 할일이 없습니다' };
+  if (todo.state === 'done') return { ok: false, msg: '이미 완료된 할일입니다' };
+  if (action === 'hold') return todo.state === 'active' ? { ok: true, call: 'hold' } : { ok: false, msg: '진행 중인 할일만 보류할 수 있습니다' };
+  if (action === 'done') return { ok: true, call: 'done' };
+  // start: one 진행 at a time
+  if (todo.state === 'active') return { ok: false, msg: '이미 진행 중인 할일입니다' };
+  const busy = (todos || []).find((t) => t && t.id !== todo.id && t.state === 'active');
+  if (busy) {
+    const { no } = titleNumber(busy.title);
+    const who = no == null ? `『${busy.title ?? ''}』이` : `${no}번이`;
+    return { ok: false, msg: `${who} 진행 중입니다 — 먼저 보류(b)하거나 완료(c)하세요` };
+  }
+  return { ok: true, call: todo.state === 'held' ? 'resume' : 'start' };
+}
+
+/** The Y/N dialog of `call` (from {@link todoActionCheck}): `6번 『제목』 — …?` and what happens, one per line. */
+export function todoConfirmText(todo, call) {
+  const head = `${todoName(todo)} — `;
+  const tell = `담당 Manager(${todo.owner ?? ''})에게 알립니다.`;
+  if (call === 'start') return `${head}처리 시작할까요?\n담당 Manager(${todo.owner ?? ''})에게 보냅니다. 인박스 항목이 진행 중으로 바뀝니다.`;
+  if (call === 'resume') return `${head}다시 진행할까요?\n${tell}`;
+  if (call === 'hold') return `${head}보류할까요?\n${tell}`;
+  const early = todoStateLabel(todo.state) === '대기' ? '시작 전인 할일입니다 — 그래도 완료합니다.\n' : '';
+  return `${head}완료할까요?\n${early}${tell} 인박스 항목은 그대로입니다(항목 종료는 인박스 c).`;
+}
+
+const BTN = { start: '진행 (s)', hold: '보류 (b)', done: '완료 (c)' };
+
+/** The buttons under the card / an opened line: 대기·보류 진행+완료, 진행 보류+완료, 완료 none. */
+export function todoButtons(todo) {
+  if (!todo || todo.state === 'done') return [];
+  const first = todo.state === 'active' ? 'hold' : 'start';
+  return [first, 'done'].map((action) => ({ action, label: BTN[action] }));
+}
+
+const HINT_TAIL = 'Enter 펼침 · s 진행 · b 보류 · c 완료 · o 인박스 · p PR · z 완료 목록';
+
+/** The head line's key hint (like the memo's), per side; anything but 'card' gets the list one. */
+export function todoKeysHint(side) {
+  return side === 'card' ? `l 목록 · ${HINT_TAIL}` : `h 카드 · j/k 고르기 · ${HINT_TAIL}`;
+}
+
+/**
+ * Focus arrives from another pane: `active` (the DOM focus before the applet takes it) sits in a
+ * `.pane` that is not the applet's own. Body / none (a dialog or the palette closed) and the
+ * applet's own pane are not — the side must not jump then. Only `closest` is used.
+ */
+export function entersFromOtherPane(active, root) {
+  const paneOf = (n) => (n && typeof n.closest === 'function' ? n.closest('.pane') : null);
+  const from = paneOf(active);
+  return !!from && from !== paneOf(root);
+}
+
+/** The info toast after todo_change succeeds, by call. */
+export const DONE_TOAST = { start: '시작했습니다', resume: '다시 진행합니다', hold: '보류했습니다', done: '완료했습니다' };
 
 /** Delay to the next whole minute (60000 exactly on the minute). */
 export function msToNextMinute(nowMs) {

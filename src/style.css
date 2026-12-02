@@ -388,13 +388,20 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .memo-edit[readonly] { caret-color: transparent; }
 .memo-edit[readonly]::selection { background: var(--accent); color: var(--on-accent); }
 
-/* ---- 할일 (todo.js, contract §11.2): view-only. head line, then two halves — the card (the one
-   진행 todo) | the list (one line each: 진행 → 보류 → 대기 dimmed → 완료 folded), each scrolling on
+/* ---- 할일 (todo.js, contract §11.2, plan 261202 할일목록_상태변경): head line (counts + the key
+   hint on the right, like the memo's), then two halves — the card (the one 진행 todo, its state
+   buttons) | the list (one line each: 진행 → 보류 → 대기 dimmed → 완료 folded), each scrolling on
    its own. The pane is a size container: under 520px the halves stack (card above, list below). */
 .applet-host > .todo-applet { align-self: stretch; flex: 1; }
 .todo-applet { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; outline: none; font-size: 12px; padding: 4px; container: todo / inline-size; }
 .todo { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0; min-height: 0; }
-.todo-summary { flex: none; color: var(--muted); padding: 0 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.todo-summary { display: flex; gap: 8px; align-items: center; flex: none; color: var(--muted); padding: 0 2px; white-space: nowrap; overflow: hidden; }
+.todo-count { flex: none; }
+/* narrow: the hint shrinks first (…), the counts stay; hover = the whole hint */
+.todo-keys { margin-left: auto; font-family: Consolas, monospace; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+/* s/b/c buttons under the card and the opened line: drawn like the inbox buttons, never focused */
+.todo-btns { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.todo-btn { padding: 2px 8px; background: var(--chrome-2); color: var(--text); border: 1px solid var(--btn-line); border-radius: 3px; font: inherit; cursor: pointer; }
 .todo-split { display: flex; gap: 6px; flex: 1; min-width: 0; min-height: 0; }
 /* where the keys are (h/l/Tab): an accent bar like the inbox detail */
 .todo-side { flex: 1 1 0; min-width: 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding-left: 4px; border-left: 2px solid transparent; }

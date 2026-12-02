@@ -880,6 +880,7 @@ configureTodo({
     }),
   openUrl: (url) => api.docOpenUrl(url).catch(showError),
   toast,
+  confirm,
 });
 // Tab drag & drop (spec 6.6). Errors from MoveTab/SplitGroupWith are toasted by sendCmd.
 installDnd($('groups'), {
