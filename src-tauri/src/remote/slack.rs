@@ -449,14 +449,14 @@ mod tests {
 
     #[test]
     fn good_values_pass() {
-        assert_eq!(on(HOLLA, "zigbang", "D012AB3CD").check(), Ok(()));
+        assert_eq!(on(HOLLA, "myteam", "D012AB3CD").check(), Ok(()));
         assert_eq!(on("C:/tools/holla/HOLLA.EXE", "my_ws-2", "#me").check(), Ok(()));
     }
 
     #[test]
     fn holla_must_be_an_absolute_exe_path() {
         for h in ["", "  ", "holla.exe", r"tools\holla.exe", r"C:\tools\holla.cmd", r"C:\tools\holla.bat", r"C:\tools\holla", "C:\\tools\\\"holla.exe", "C:\\tools\\ho\nlla.exe"] {
-            let e = on(h, "zigbang", "D012").check().unwrap_err();
+            let e = on(h, "myteam", "D012").check().unwrap_err();
             assert!(e.contains("holla"), "{h:?}: {e}");
         }
     }
@@ -473,10 +473,10 @@ mod tests {
     #[test]
     fn channel_is_narrow_with_an_optional_hash() {
         for c in ["", "#", "-c", "#-c", "a b", "##a", "D0/1", &"a".repeat(81)] {
-            let e = on(HOLLA, "zigbang", c).check().unwrap_err();
+            let e = on(HOLLA, "myteam", c).check().unwrap_err();
             assert!(e.contains("channel"), "{c:?}: {e}");
         }
-        assert_eq!(on(HOLLA, "zigbang", &format!("#{}", "a".repeat(80))).check(), Ok(()));
+        assert_eq!(on(HOLLA, "myteam", &format!("#{}", "a".repeat(80))).check(), Ok(()));
     }
 }
 
@@ -491,7 +491,7 @@ mod notice_tests {
     const TS: &str = "https://pc.tn.ts.net";
 
     fn job() -> Job {
-        Job { holla: r"C:\tools\holla\holla.exe".into(), workspace: "zigbang".into(), channel: "D012".into(), ts_url: TS.into(), token: TOKEN.into() }
+        Job { holla: r"C:\tools\holla\holla.exe".into(), workspace: "myteam".into(), channel: "D012".into(), ts_url: TS.into(), token: TOKEN.into() }
     }
 
     /// One recorded call: program, arguments, timeout, and the `--file` bytes at call time.
@@ -539,7 +539,7 @@ mod notice_tests {
         RemoteSettings { ts_host: ts_host.into(), slack, ..Default::default() }
     }
     fn slack(enabled: bool, holla: &str) -> SlackSettings {
-        SlackSettings { enabled, holla: holla.into(), workspace: "zigbang".into(), channel: "D012".into() }
+        SlackSettings { enabled, holla: holla.into(), workspace: "myteam".into(), channel: "D012".into() }
     }
 
     #[test]
@@ -593,7 +593,7 @@ mod notice_tests {
         let file = PathBuf::from(&file_arg);
         assert_eq!(file.parent().unwrap(), d.path());
         let comment = arg(a, "--comment").to_string();
-        let want: Vec<String> = ["slack", "files", "upload", "--workspace", "zigbang", "--channel", "D012", "--file", &file_arg, "--title", TITLE, "--comment", &comment]
+        let want: Vec<String> = ["slack", "files", "upload", "--workspace", "myteam", "--channel", "D012", "--file", &file_arg, "--title", TITLE, "--comment", &comment]
             .iter()
             .map(|s| s.to_string())
             .collect();

@@ -141,13 +141,13 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(
             d.path().join(SETTINGS_FILE),
-            r#"{"slack": {"enabled": true, "holla": "C:/h/holla.exe", "workspace": "zigbang", "channel": "D012"}}"#,
+            r#"{"slack": {"enabled": true, "holla": "C:/h/holla.exe", "workspace": "myteam", "channel": "D012"}}"#,
         )
         .unwrap();
         let s = load_or_create(d.path()).unwrap();
         let k = s.slack.unwrap();
         assert!(k.enabled);
-        assert_eq!((k.holla.as_str(), k.workspace.as_str(), k.channel.as_str()), ("C:/h/holla.exe", "zigbang", "D012"));
+        assert_eq!((k.holla.as_str(), k.workspace.as_str(), k.channel.as_str()), ("C:/h/holla.exe", "myteam", "D012"));
     }
 
     /// Like the rest of the file: a typo or a wrong type inside `slack` is a start error

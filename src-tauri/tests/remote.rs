@@ -652,7 +652,7 @@ fn client_close_gets_a_close_reply() {
 // ───────── Slack login-QR notice: which token, when, and that a failure changes nothing ─────────
 
 fn slack_on() -> SlackSettings {
-    SlackSettings { enabled: true, holla: r"C:\tools\holla\holla.exe".into(), workspace: "zigbang".into(), channel: "D012".into() }
+    SlackSettings { enabled: true, holla: r"C:\tools\holla\holla.exe".into(), workspace: "myteam".into(), channel: "D012".into() }
 }
 
 #[test]
