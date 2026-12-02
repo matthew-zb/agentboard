@@ -12,6 +12,7 @@
 use super::auth::{self, AuthLimiter, Sessions, Via};
 use super::hub::{ClientInfo, RemoteHub};
 use super::settings::{self, RemoteSettings};
+use super::slack;
 use super::upload;
 use crate::control::StateHost;
 use crate::{bridge, inbox, mcp_tools};
@@ -238,7 +239,7 @@ impl RemoteServer {
         s: RemoteSettings,
     ) -> Result<(), String> {
         let port = listener.local_addr().map_err(|e| format!("원격 서버 주소를 읽을 수 없습니다 — {e}"))?.port();
-        let token = settings::load_or_create_token(&self.dir)?;
+        let token = self.start_token()?;
         let secrets = Arc::new(Secrets { token: RwLock::new(token), sessions: Sessions::new(), closed: AtomicBool::new(false) });
         let ctx = Arc::new(Ctx {
             host,
@@ -271,10 +272,19 @@ impl RemoteServer {
         Ok(())
     }
 
+    /// The token a start serves with — the one place it is chosen. `/auth` compares it and the
+    /// Slack notice reads it back from `Running` (`login_notice_plan`), so a change here needs
+    /// nothing else.
+    fn start_token(&self) -> Result<String, String> {
+        // (a) a fresh token on every start would be `settings::reset_token(&self.dir)` here
+        settings::load_or_create_token(&self.dir)
+    }
+
     /// Turn off: no new connections (the listener closes), every session forgotten, every
     /// client closed (1001).
     pub fn stop(&self) -> RemoteStatus {
         let r = self.run.lock().unwrap().take(); // guard released before the hub is called
+        // (b) revoking the token on stop would be `settings::reset_token(&self.dir)` here
         if let Some(r) = r {
             r.secrets.closed.store(true, Ordering::Release);
             let _ = r.stop.send(true);
@@ -300,7 +310,7 @@ impl RemoteServer {
             on,
             port,
             local_url: format!("http://127.0.0.1:{port}"),
-            ts_url: s.ts_host_norm().map(|h| format!("https://{h}")),
+            ts_url: s.ts_url(),
             allowed_logins: s.allowed_logins,
             clients: if on { self.hub.clients() } else { Vec::new() },
             input_at: if on { self.hub.input_at() } else { None },
@@ -316,6 +326,15 @@ impl RemoteServer {
         if let Some(r) = self.run.lock().unwrap().as_ref() {
             r.secrets.closed.store(true, Ordering::Release);
         }
+    }
+
+    /// What the Slack notice should do now (`slack::plan`), from the running settings and the
+    /// token `/auth` compares. Off (e.g. turned off right after turning on) → `Skip`.
+    pub fn login_notice_plan(&self) -> slack::Plan {
+        let run = self.run.lock().unwrap(); // no hub call while held
+        let Some(r) = run.as_ref() else { return slack::Plan::Skip };
+        let token = r.secrets.token.read().unwrap().clone();
+        slack::plan(&r.settings, &token)
     }
 
     /// The app token (created when missing) — for this PC's window only.
@@ -643,5 +662,16 @@ mod tests {
         assert_eq!(st.allowed_logins, ["a@b.c"]);
         assert_eq!(std::fs::read_to_string(d.path().join(settings::SETTINGS_FILE)).unwrap(), text);
         assert!(!d.path().join(settings::TOKEN_FILE).exists(), "status() never makes a token");
+    }
+
+    /// Off: no Slack notice, and asking never creates remote.json or a token.
+    #[test]
+    fn off_login_notice_plan_is_skip_and_creates_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let server = RemoteServer::new(Arc::new(RemoteHub::new()), d.path().to_path_buf());
+        let on = r#"{"tsHost": "pc.tn.ts.net", "slack": {"enabled": true, "holla": "C:/h/holla.exe", "workspace": "w", "channel": "D1"}}"#;
+        std::fs::write(d.path().join(settings::SETTINGS_FILE), on).unwrap();
+        assert_eq!(server.login_notice_plan(), slack::Plan::Skip);
+        assert!(!d.path().join(settings::TOKEN_FILE).exists());
     }
 }

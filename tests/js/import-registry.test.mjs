@@ -10,7 +10,7 @@ import { importRegistry, DISPATCHER_NOTICE, MANAGER_NOTICE, HOLLA_REQUIRE } from
 const SCRIPT = fileURLToPath(new URL('../../scripts/import-registry.mjs', import.meta.url));
 const DEFAULTS = fileURLToPath(new URL('../../src-tauri/defaults', import.meta.url));
 
-// shape of C:\workspace\claude\session-board\registry.json (regular[] / adhoc[]), values made up
+// shape of a session-board registry.json (regular[] / adhoc[]), values made up
 const registry = (root = 'C:/workspace') => ({
   regular: [
     { role: '디스패처', dir: root, session: 'workspace-07', note: '형님 대화창', startupPrompt: '생존 확인 보고', lastSessionId: 'a' },
@@ -87,8 +87,8 @@ test('config: control | work groups, nightlyRefresh null, holla envRequire with 
   assert.deepEqual(config.envRequire, [
     {
       id: 'holla',
-      check: 'C:/workspace/holla-cli/02.src/dist/holla.exe slack version --workspace zigbang',
-      fix: 'C:\\workspace\\CLAUDE.md 「holla CLI」 절 참조',
+      check: 'C:/tools/holla/holla.exe slack version --workspace myteam',
+      fix: 'holla CLI 설치 안내 참조',
       why: '슬랙 확인',
       required: true,
       source: '',

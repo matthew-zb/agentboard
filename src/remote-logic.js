@@ -84,6 +84,14 @@ export function remoteInfoLines(st) {
 }
 
 /**
+ * Toast `{text, kind}` for a `remote-notice` (the Slack login-QR notice, this PC only): success
+ * is `info`, a failure or a settings error the default (error) kind. Null without text.
+ */
+export function remoteNoticeToast(n) {
+  return n && n.text ? { text: n.text, kind: n.ok ? 'info' : '' } : null;
+}
+
+/**
  * The phone-login QR content (spec §5.2): `<tsUrl>/#t=<token>` — a fragment, so the browser never
  * sends the token to a server. Never for 127.0.0.1 (a phone cannot reach it).
  */
