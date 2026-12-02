@@ -160,6 +160,8 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .st-off { color: var(--st-off); }
 .st-starting, .st-idle { color: var(--st-wait); }
 .st-busy { color: var(--st-busy); }
+/* ✓N close proposals after the tab name (③): apart from the activity icon */
+.tab-done { color: var(--ok); font-size: 11px; }
 
 /* ---- panes ---- */
 .pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 2px solid transparent; box-sizing: border-box; background: var(--bg); }

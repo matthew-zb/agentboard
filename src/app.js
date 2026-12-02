@@ -16,6 +16,7 @@ import {
   refreshHeader,
 } from './pane.js';
 import { boardEntry } from './status-logic.js';
+import { closeProposedByTab } from './dashboard-logic.js';
 import {
   renderGroups,
   renderGroupChrome,
@@ -681,11 +682,15 @@ export function render(snap) {
   });
 }
 
-/** Tab bars and the sidebar of `ws` with the cached board (tab icons, pane marks). */
+/**
+ * Tab bars and the sidebar of `ws` with the cached board (tab icons, pane marks) and inbox items
+ * (✓N close proposals, under the focus state like the inbox list).
+ */
 function renderChrome(ws) {
   const groupsEl = $('groups');
   renderGroupChrome(groupsEl, ws, {
     board,
+    proposed: closeProposedByTab(inboxItems, focusSync.state),
     onSelectTab: (group, tab) => selectTab(ws, group, tab),
     onRefocus: () => {
       if (!overlayOpen()) applyFocus(current);
@@ -725,6 +730,31 @@ function renderMarks() {
   const ws = current.workspace;
   for (const id of Object.keys(ws.panes)) refreshHeader(id, boardEntryOf(id));
   renderChrome(ws);
+}
+
+// ✓N close proposals (plan 261202 탭상태아이콘 ③): open inbox items cached here — re-read on
+// `inbox-changed` the same way (one read at a time, once more after); only the tab bars redraw.
+let inboxItems = [];
+let proposalsPending = false;
+let proposalsAgain = false;
+function refreshProposals() {
+  if (proposalsPending) {
+    proposalsAgain = true;
+    return;
+  }
+  proposalsPending = true;
+  proposalsAgain = false;
+  api
+    .inboxList(false)
+    .then((r) => {
+      inboxItems = r && Array.isArray(r.items) ? r.items : [];
+      if (current) renderChrome(current.workspace);
+    })
+    .catch(() => {}) // the inbox applet reports inbox errors; the marks just stay
+    .finally(() => {
+      proposalsPending = false;
+      if (proposalsAgain) refreshProposals();
+    });
 }
 
 function selectTab(ws, group, tab) {
@@ -770,7 +800,10 @@ const focusSync = makeFocusSync({
   apply: (state) => {
     setInboxFocus(state);
     setDashboardFocus(state);
-    if (current) renderStatus(current);
+    if (current) {
+      renderStatus(current);
+      renderChrome(current.workspace); // ✓N follows the inbox list's focus rule
+    }
   },
 });
 
@@ -964,6 +997,8 @@ api.on('env-changed', refreshEnv);
 refreshEnv();
 api.on('board-changed', refreshBoard);
 refreshBoard();
+api.on('inbox-changed', refreshProposals);
+refreshProposals();
 // 집중근무 / 전달 멈춤: re-read on every change (palette or the dispatcher's MCP focus_set)
 api.on('focus-changed', () => focusSync.refresh());
 focusSync.refresh();

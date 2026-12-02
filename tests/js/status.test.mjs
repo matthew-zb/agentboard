@@ -5,9 +5,9 @@ import { readFileSync } from 'node:fs';
 import { paneActivity, tabActivity, paneLabel } from '../../src/status-logic.js';
 import { renderTabBar } from '../../src/tabs.js';
 import { paneHeader, paneMark, statusSymbol } from '../../src/pane.js';
-import { sidebarTree } from '../../src/groups.js';
+import { sidebarTree, renderGroupChrome } from '../../src/groups.js';
 import { hiddenAttentionTabs, attentionGroups } from '../../src/attention-logic.js';
-import { dashboardRows } from '../../src/dashboard-logic.js';
+import { dashboardRows, closeProposedByTab } from '../../src/dashboard-logic.js';
 import { buildDashboard } from '../../src/dashboard.js';
 
 const NOW = Date.parse('2026-12-02T18:00:00+09:00');
@@ -387,4 +387,93 @@ test('app.js: one board cache — board-changed → board_status (once more afte
   assert.match(src, /syncPane\(pane, \{[^}]*entry: boardEntryOf\(pane\.id\)/);
   assert.match(src, /renderGroupChrome\(groupsEl, ws, \{[^}]*\bboard\b/);
   assert.match(src, /renderSidebar\(\$\('sidebar'\), ws, \{[^}]*\bboard\b/);
+});
+
+// ---- F3 (③): 종료 제안 ✓N after the tab name — the inbox's open close proposals per owner tab
+
+const SINCE = '2026-12-02T10:00:00+09:00';
+const PROPOSALS = [
+  { id: 'a', ownerName: 'billing', state: 'close_proposed', read: true, created: '2026-12-02T09:00:00+09:00' }, // before the mode
+  { id: 'b', ownerName: 'billing', state: 'close_proposed', read: false, created: '2026-12-02T10:10:00+09:00' }, // during
+  { id: 'c', ownerName: 'billing', state: 'new', read: false, created: '2026-12-02T09:30:00+09:00' },
+  { id: 'd', ownerName: 'api', state: 'in_progress', read: true, created: '2026-12-02T09:00:00+09:00' },
+  { id: 'e', ownerName: 'ops', state: 'done', read: true, created: '2026-12-02T09:00:00+09:00' },
+  { id: 'f', ownerName: 'ops', state: 'close_proposed', read: true, created: '2026-12-02T10:20:00+09:00' }, // during
+];
+
+test('closeProposedByTab: open close proposals per owner tab name, only tabs that have some; the 집중근무 / 전달 멈춤 rule of the inbox', () => {
+  assert.deepEqual(closeProposedByTab(PROPOSALS), { billing: 2, ops: 1 });
+  for (const mode of ['focus', 'hold']) {
+    assert.deepEqual(closeProposedByTab(PROPOSALS, { mode, since: SINCE }), { billing: 1 }, `${mode}: what came during the mode is not counted`);
+  }
+  assert.deepEqual(closeProposedByTab(PROPOSALS, { mode: 'normal', since: null, released: { from: SINCE, to: '2026-12-02T11:00:00+09:00' } }), { billing: 2, ops: 1 }, 'released: counted again');
+  assert.deepEqual(closeProposedByTab(null), {});
+  assert.deepEqual(closeProposedByTab([{ id: 'x', state: 'close_proposed', created: SINCE }]), {}, 'no owner');
+});
+
+test('tab bar: ✓N after the tab name (apart from the activity icon), tooltip 「종료 제안 N건 — 인박스에서 c」; nothing at 0', () => {
+  const panes = { mgr: role('manager', { id: 'mgr' }), sh: shell({ id: 'sh' }) };
+  const tabs = [
+    { id: 't1', name: 'billing', layout: leaf('mgr') },
+    { id: 't2', name: 'api', layout: leaf('sh') },
+    { id: 't3', name: 'ops', layout: leaf('sh') },
+  ];
+  withDoc(() => {
+    const bar = renderTabBar({ id: 'g', name: 'work', activeTabId: 't1' }, tabs, true, {
+      panes,
+      board: { panes: { mgr: idle() } },
+      proposed: { billing: 2, ops: 0 },
+      nowMs: NOW,
+    });
+    const tabEls = bar.children.filter((c) => c.classList.contains('tab'));
+    const parts = (t) => t.children.map((c) => [c.className, c.textContent]);
+    assert.deepEqual(parts(tabEls[0]), [['tab-act act st-idle', '○'], ['tab-name', 'billing'], ['tab-done', '✓2']]);
+    assert.equal(byCls(tabEls[0], 'tab-done')[0].title, '종료 제안 2건 — 인박스에서 c');
+    assert.deepEqual(parts(tabEls[1]), [['tab-name', 'api']]);
+    assert.deepEqual(parts(tabEls[2]), [['tab-name', 'ops']], '0: nothing');
+    // no inbox read yet
+    const none = renderTabBar({ id: 'g', name: 'work', activeTabId: 't1' }, tabs, true, { panes, nowMs: NOW });
+    assert.equal(byCls(none, 'tab-done').length, 0);
+  });
+});
+
+test('renderGroupChrome hands the board and the close proposals to every tab bar', () => {
+  const ws = {
+    groupLayout: leaf('g'),
+    groups: { g: { id: 'g', name: 'work', tabIds: ['t'], activeTabId: 't' } },
+    tabs: { t: { id: 't', name: 'billing', layout: leaf('mgr') } },
+    panes: { mgr: role('manager', { id: 'mgr' }) },
+    focus: { groupId: 'g' },
+  };
+  const slot = {
+    replaceChildren(...c) {
+      this.kids = c;
+    },
+  };
+  const groupEl = { dataset: { group: 'g' }, classList: { toggle() {} }, querySelector: () => slot };
+  withDoc(() => {
+    renderGroupChrome({ querySelectorAll: () => [groupEl] }, ws, { board: { panes: { mgr: busy() } }, proposed: { billing: 1 }, onSelectTab() {}, onRefocus() {} });
+    const tab = slot.kids[0].children.find((c) => c.classList.contains('tab'));
+    assert.deepEqual(tab.children.map((c) => c.textContent), ['●', 'billing', '✓1']);
+  });
+});
+
+test('app.js: inbox-changed → inbox_list (one read at a time, once more after); tab bars get the proposals with the focus state; a focus change redraws them', () => {
+  const src = readFileSync(new URL('../../src/app.js', import.meta.url), 'utf8');
+  assert.match(src, /api\.on\('inbox-changed', refreshProposals\)/);
+  const at = src.indexOf('function refreshProposals()');
+  assert.ok(at > 0, 'refreshProposals');
+  const body = src.slice(at, src.indexOf('\n}\n', at));
+  assert.match(body, /\.inboxList\(/);
+  assert.match(body, /proposalsAgain = true/);
+  assert.match(body, /renderChrome\(/);
+  assert.match(src, /closeProposedByTab\(inboxItems, focusSync\.state\)/);
+  assert.match(src, /renderGroupChrome\(groupsEl, ws, \{[^}]*\bproposed\b/);
+  const apply = src.slice(src.indexOf('makeFocusSync({'), src.indexOf('});', src.indexOf('makeFocusSync({')));
+  assert.match(apply, /renderChrome\(/, 'a focus change redraws ✓N');
+});
+
+test('style.css: ✓N has its own rule with a theme token', () => {
+  const css = readFileSync(new URL('../../src/style.css', import.meta.url), 'utf8');
+  assert.match(css, /\.tab-done\s*\{[^}]*var\(--[\w-]+\)/);
 });

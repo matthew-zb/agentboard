@@ -203,3 +203,14 @@ export function nightlySummary(n) {
   parts.push(day ? `마지막 ${day}` : '실행 기록 없음');
   return parts.join(' · ');
 }
+
+/**
+ * Open close proposals per owner tab name `{[tabName]: n}`, only tabs with n > 0 — the tab
+ * bar's ✓N (plan 261202 탭상태아이콘 ③). The same items as inboxOpenCounts, so the same
+ * 집중근무 / 전달 멈춤 rule (`focus`) as the inbox list.
+ */
+export function closeProposedByTab(items, focus = null) {
+  const out = {};
+  for (const [name, c] of Object.entries(inboxOpenCounts(items, focus))) if (c.closeProposed > 0) out[name] = c.closeProposed;
+  return out;
+}
