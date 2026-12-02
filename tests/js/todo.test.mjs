@@ -8,7 +8,6 @@ import {
 } from '../../src/todo-logic.js';
 import { buildTodo, mountTodo, configureTodo, TODO_CARD_EMPTY } from '../../src/todo.js';
 import { mountInbox, configureInbox } from '../../src/inbox.js';
-import * as apiMod from '../../src/api.js';
 
 const T = (iso) => Date.parse(iso);
 const todo = (id, state, extra = {}) => ({
@@ -645,17 +644,9 @@ function setupTodo({ todoList = async () => TODOS, inboxList = async () => ITEMS
       t.asked.push([msg, opts]);
       return typeof t.answer === 'function' ? t.answer() : t.answer;
     },
-    ...CHANGE_SHIM,
   });
   return t;
 }
-
-// todo.js calls api.todoChange (→ invoke('todo_change', {id, action})), which the core task adds to
-// api.js on feature/todo-actions. Until both are merged this branch has none: stand in with the same
-// invoke through the `change` hook. With api.todoChange present the real one runs (no hook).
-const CHANGE_SHIM = apiMod.todoChange
-  ? {}
-  : { change: (id, action) => globalThis.__TAURI__.core.invoke('todo_change', { id, action }) };
 
 function teardownTodo(t, view) {
   view.dispose();
