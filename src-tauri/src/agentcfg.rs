@@ -387,7 +387,7 @@ mod tests {
         );
         let s = read_json(&sub.join("p3.settings.json"));
         assert_eq!(s["crossSessionInbound"], "accept");
-        for ev in ["SessionStart", "Notification", "Stop", "UserPromptSubmit"] {
+        for ev in ["SessionStart", "Notification", "Stop", "UserPromptSubmit", "StopFailure"] {
             assert_eq!(
                 s["hooks"][ev],
                 json!([{"hooks":[{"type":"command",
@@ -395,7 +395,16 @@ mod tests {
                 "{ev}"
             );
         }
-        assert_eq!(s["hooks"].as_object().unwrap().len(), 4);
+        // the question window (tab status): only AskUserQuestion, through a matcher
+        for ev in ["PreToolUse", "PostToolUse"] {
+            assert_eq!(
+                s["hooks"][ev],
+                json!([{"matcher":"AskUserQuestion","hooks":[{"type":"command",
+                    "command": format!("\"C:/Program Files/AgentBoard/agentboard.exe\" --hook {ev}")}]}]),
+                "{ev}"
+            );
+        }
+        assert_eq!(s["hooks"].as_object().unwrap().len(), 7);
         // reissue overwrites in place with the new token
         role_spawn_extras_with_exe(&p, Role::Lead, &loaded, "http://127.0.0.1:5555", "def", &sub, exe).unwrap();
         assert_eq!(read_json(&sub.join("p3.mcp.json"))["mcpServers"]["agentboard"]["headers"]["Authorization"], "Bearer def");

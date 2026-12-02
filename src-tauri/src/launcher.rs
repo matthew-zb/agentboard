@@ -1655,6 +1655,9 @@ mod tests {
         assert_eq!(state.tokens.resolve(&t1).as_deref(), Some(id.as_str()));
         let settings = std::fs::read_to_string(state.run_dir.join(format!("{id}.settings.json"))).unwrap();
         assert!(settings.contains("--hook SessionStart"));
+        let parsed: serde_json::Value = serde_json::from_str(&settings).unwrap();
+        assert_eq!(parsed["hooks"].as_object().unwrap().len(), crate::agentcfg::HOOK_EVENTS.len());
+        assert_eq!(parsed["hooks"]["PreToolUse"][0]["matcher"], "AskUserQuestion");
         let mcp = std::fs::read_to_string(state.run_dir.join(format!("{id}.mcp.json"))).unwrap();
         assert!(mcp.contains(&format!("{PLACEHOLDER_CTRL_URL}/mcp")), "placeholder until ctrl_url is set");
 
