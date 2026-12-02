@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! cargo run --manifest-path src-tauri/Cargo.toml --example remote_dev -- [--port 47699] [--src <dir>] [--todos]
-//!     [--demo main|first|hold|focus|error|env] [--root <missing or empty dir>]
+//!     [--demo main|first|hold|focus|error|env|tabs] [--root <missing or empty dir>]
 //! ```
 //!
 //! - `--demo <scene>`: example screens for the user guide (`docs/guide/images/`) — see `mod demo`.
@@ -335,13 +335,15 @@ fn main() {
 /// `--demo <scene>`: example screens for the user guide (`docs/guide/images/`). Example data
 /// only — made through the same MCP tool functions the role sessions call (`mcp_tools::call`).
 /// Role panes run a stand-in for `claude` (a `.cmd` in the temp folder) that prints example
-/// output and waits, so no real session starts and nothing reaches one.
+/// output and waits, so no real session starts and nothing reaches one. The tab / pane icons
+/// (● ○ ? …) come from board entries set here directly ([`board`]), as the hooks would leave them.
 mod demo {
     use super::write;
+    use app_lib::board::HookKind;
     use app_lib::control::Caller;
     use app_lib::mcp_tools;
     use app_lib::roles::Role;
-    use app_lib::workspace::{Pane, PaneStatus};
+    use app_lib::workspace::{AttentionKind, Pane, PaneStatus, WsCommand};
     use app_lib::AppState;
     use serde_json::{json, Value};
     use std::path::Path;
@@ -349,10 +351,17 @@ mod demo {
 
     /// main = the everyday screen · first = right after the first start · hold = 전달 멈춤 with
     /// held items · focus = 집중근무 with hidden items · error = a broken template ([설정 오류]) ·
-    /// env = a failing envRequire check.
-    pub const SCENES: &[&str] = &["main", "first", "hold", "focus", "error", "env"];
+    /// env = a failing envRequire check · tabs = main plus Manager tabs in every icon state
+    /// ([`TAB_SCENE_TABS`]).
+    pub const SCENES: &[&str] = &["main", "first", "hold", "focus", "error", "env", "tabs"];
 
-    const FAKE_CMD: &str = "@echo off\r\nchcp 65001 >nul\r\nif exist \"%~dp0out\\%~2.txt\" (type \"%~dp0out\\%~2.txt\") else (echo example session %~2)\r\n:w\r\npause >nul\r\ngoto w\r\n";
+    /// `tabs`: extra Manager tabs — ops ⚠ (permission), web ◌ (no SessionStart yet), api ✕ 1
+    /// (the stand-in ends with exit code 1), sales ● (working).
+    const TAB_SCENE_TABS: &[&str] = &["ops", "web", "api", "sales"];
+
+    /// The stand-in `claude`: prints the session's example output and waits; a session with a
+    /// file `exit\<name>` next to it ends with exit code 1 instead (`tabs`: ✕ 1).
+    const FAKE_CMD: &str = "@echo off\r\nchcp 65001 >nul\r\nif exist \"%~dp0out\\%~2.txt\" (type \"%~dp0out\\%~2.txt\") else (echo example session %~2)\r\nif exist \"%~dp0exit\\%~2\" exit /b 1\r\n:w\r\npause >nul\r\ngoto w\r\n";
 
     /// Session name → example output (`{c}` cyan, `{y}` yellow, `{d}` dim, `{b}` bold, `{r}` reset).
     const OUTPUTS: &[(&str, &str)] = &[
@@ -376,7 +385,21 @@ mod demo {
              {c}●{r} m1 결과 검토 — 합계 1건 불일치, 다시 확인 요청\n\n{b}>{r} ",
         ),
         ("billing-batch-m1", "{d}팀 batch 팀원 m1 — 설명서용 예시 출력{r}\n\n{c}●{r} 거래처별 정산 표 작성 중 (12/18 거래처)\n\n{b}>{r} "),
-        ("billing-batch-m2", "{d}팀 batch 팀원 m2 — 설명서용 예시 출력{r}\n\n{c}●{r} 요약 문단 초안 끝, 차트 만드는 중\n\n{b}>{r} "),
+        (
+            "billing-batch-m2",
+            "{d}팀 batch 팀원 m2 — 설명서용 예시 출력{r}\n\n{c}●{r} 요약 문단 초안과 차트를 리드에게 보냈습니다\n  다음 지시를 기다립니다\n\n{b}>{r} ",
+        ),
+    ];
+
+    /// Board entries ([`board`]) per session: (last prompt, last reply — None while working,
+    /// minutes ago). The dispatcher's comes from [`dispatcher_board`].
+    const BOARD: &[(&str, &str, Option<&str>, u64)] = &[
+        ("billing", "할일 — 12월 정산 리포트 초안 (1번 처리 시작)", None, 30),
+        ("billing-batch-lead", "m1 결과 검토 — 합계 다시 확인", None, 4),
+        ("billing-batch-m1", "거래처별 정산 표 작성", None, 12),
+        ("billing-batch-m2", "요약 문단·차트", Some("요약 문단 초안과 차트를 리드에게 보냈습니다."), 6),
+        ("ops", "배포 스크립트 점검", None, 2),
+        ("sales", "11월 매출 보고서 정리", None, 9),
     ];
 
     const FIRST_REVIEW: &str = "{d}설명서용 예시 화면 - 실제 Claude 세션이 아니라 예시 출력입니다{r}\n\n\
@@ -433,17 +456,27 @@ mod demo {
         } else {
             json!([])
         };
+        let mut names = vec![json!("dev"), json!("billing")];
+        let mut tabs = vec![
+            json!({ "name": "dev", "dir": "dev", "template": "dev-two" }),
+            json!({ "name": "billing", "role": "manager", "dir": "billing", "template": "manager" }),
+        ];
+        if scene == "tabs" {
+            write(fake.join("exit").join("api"), ""); // api's stand-in ends with code 1: ✕ 1
+            for name in TAB_SCENE_TABS {
+                std::fs::create_dir_all(root.join(name)).unwrap();
+                names.push(json!(name));
+                tabs.push(json!({ "name": name, "role": "manager", "dir": name, "template": "manager" }));
+            }
+        }
         json!({
             "dispatcher": { "agent": "claude", "template": "dispatcher-inbox" },
             "defaultGroup": "work",
             "groups": { "split": "horizontal", "sizes": [50, 50], "children": [
                 { "group": { "name": "control", "tabs": ["dispatcher"] } },
-                { "group": { "name": "work", "tabs": ["dev", "billing"] } }
+                { "group": { "name": "work", "tabs": names } }
             ] },
-            "tabs": [
-                { "name": "dev", "dir": "dev", "template": "dev-two" },
-                { "name": "billing", "role": "manager", "dir": "billing", "template": "manager" }
-            ],
+            "tabs": tabs,
             "envRequire": env
         })
         .to_string()
@@ -458,6 +491,45 @@ mod demo {
             assert!(Instant::now() < until, "[demo] 창이 시작되지 않았습니다");
             std::thread::sleep(Duration::from_millis(200));
         }
+    }
+
+    /// The running pane of session `name` (e.g. `billing`, `billing-batch-m1`).
+    fn session_pane(state: &AppState, name: &str) -> Pane {
+        wait_pane(state, |p| p.session_name.as_deref() == Some(name))
+    }
+
+    /// The board entry of session `name` as its hooks would leave it, set directly
+    /// (`Board::apply` — no hook handler runs: no bridge, no start prompt, nothing is typed into
+    /// the stand-in): SessionStart, the prompt (● 동작 중), and with `reply` the Stop (○ 대기),
+    /// `ago_min` minutes ago.
+    fn board(state: &AppState, name: &str, prompt: &str, reply: Option<&str>, ago_min: u64) {
+        let p = session_pane(state, name);
+        let gen = state.pty.current_gen(&p.id).unwrap_or_else(|| panic!("[demo] no process: {name}"));
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        let at = now - ago_min * 60_000;
+        state.board.apply(&p.id, gen, HookKind::SessionStart, &json!({}), at);
+        state.board.apply(&p.id, gen, HookKind::Prompt, &json!({ "prompt": prompt }), at);
+        if let Some(r) = reply {
+            state.board.apply(&p.id, gen, HookKind::Stop, &json!({ "last_assistant_message": r }), at);
+        }
+        state.ui.board_changed();
+    }
+
+    /// The sessions of [`BOARD`] that this scene has.
+    fn board_all(state: &AppState, names: &[&str]) {
+        for (name, prompt, reply, ago) in BOARD.iter().filter(|b| names.contains(&b.0)) {
+            board(state, name, prompt, *reply, *ago);
+        }
+    }
+
+    /// The dispatcher after its start review (○ 대기), matching its example output.
+    fn dispatcher_board(state: &AppState, scene: &str) {
+        let reply = match scene {
+            "first" => "시작 리뷰를 마쳤습니다. 업무 탭은 아직 없습니다.",
+            "env" => "시작 리뷰 — 환경 점검에서 1개가 실패했습니다(holla). 설치할까요?",
+            _ => "시작 리뷰를 마쳤습니다. 인박스: 새 항목 4, 진행 중 2, 종료 제안됨 1",
+        };
+        board(state, "dispatcher", "시작 리뷰: 환경 점검 → handover 인덱스 → 인박스", Some(reply), 5);
     }
 
     fn caller(state: &AppState, p: &Pane) -> Caller {
@@ -506,13 +578,17 @@ mod demo {
     }
 
     pub fn seed(state: &AppState, root: &Path, scene: &str) {
+        dispatcher_board(state, scene);
         if scene == "first" {
             return;
         }
         let pause = || std::thread::sleep(Duration::from_millis(1100)); // distinct timeline seconds
-        let mgr = wait_pane(state, |p| p.role == Some(Role::Manager));
+        // billing by name: the tabs scene has more Manager tabs
+        let mgr = session_pane(state, "billing");
         let disp = wait_pane(state, |p| p.role == Some(Role::Dispatcher));
         let (m, d) = (caller(state, &mgr), caller(state, &disp));
+        // billing works on 1번 (●) until its need_user below (?)
+        board_all(state, &["billing"]);
 
         let memo = format!(
             "{}\n- 12월 정산 리포트 초안 — billing\n- 환불 예외 3건 결정\n- 월말 마감 체크리스트 확인 — billing\n",
@@ -627,6 +703,22 @@ mod demo {
         let l = caller(state, &lp);
         for _ in 0..2 {
             call(state, &l, "hire_member", json!({}));
+        }
+        // the team: lead ● · m1 ● · m2 ○ (its part sent to the lead)
+        board_all(state, &["billing-batch-lead", "billing-batch-m1", "billing-batch-m2"]);
+
+        if scene == "tabs" {
+            // ops ⚠ (a permission question while it works) · web ◌ (no board entry) ·
+            // api ✕ 1 (exited — see FAKE_CMD) · sales ●
+            board_all(state, &["ops", "sales"]);
+            let ops = session_pane(state, "ops");
+            let cmd = WsCommand::SetAttention {
+                pane: ops.id.clone(),
+                on: true,
+                reason: Some(app_lib::attention::PERMISSION_REASON.into()),
+                kind: Some(AttentionKind::Permission),
+            };
+            app_lib::launcher::execute(state, cmd).unwrap_or_else(|e| panic!("[demo] attention: {e}"));
         }
 
         if scene == "env" {
