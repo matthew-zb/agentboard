@@ -400,12 +400,15 @@ test('view: 종료 제안 on the card when its inbox item is close_proposed', ()
 test('view: list rows of 진행·보류·대기 carry · 종료 제안 before the owner when the item is close_proposed; done rows do not', () => {
   const now = Date.parse('2026-11-30T11:05:00+09:00');
   const base = { text: '', owner: 'ops', heldMs: 0, heldSince: null, ended: null, added: '2026-11-30T08:00:00+09:00', started: '2026-11-30T09:00:00+09:00' };
+  // waiting rows added at `now`: 「등록 오늘」 on any machine time zone (08:00+09:00 is the day
+  // before in UTC); the midnight boundary itself is the addedText test above
+  const justNow = '2026-11-30T11:05:00+09:00';
   const items = { cp: { state: 'close_proposed', timeline: [] }, ip: { state: 'in_progress', timeline: [] } };
   const todos = [
     { ...base, id: 'a', title: '1. 가', item: 'cp', state: 'active' },
     { ...base, id: 'h', title: '2. 나', item: 'cp', state: 'held', heldSince: '2026-11-30T10:00:00+09:00' },
-    { ...base, id: 'w', title: '3. 다', item: 'cp', state: 'waiting', started: null },
-    { ...base, id: 'x', title: '4. 라', item: 'ip', state: 'waiting', started: null },
+    { ...base, id: 'w', title: '3. 다', item: 'cp', state: 'waiting', started: null, added: justNow },
+    { ...base, id: 'x', title: '4. 라', item: 'ip', state: 'waiting', started: null, added: justNow },
     { ...base, id: 'y', title: '5. 마', item: 'gone', state: 'held', heldSince: '2026-11-30T10:00:00+09:00' },
     { ...base, id: 'd', title: '6. 바', item: 'cp', state: 'done', ended: '2026-11-30T10:40:00+09:00' },
   ];
@@ -1129,7 +1132,8 @@ const K5_TODOS = (() => {
   return [
     { ...base, id: 't1', title: '23) 정산 재실행', text: '', owner: 'billing', item: 'i1', state: 'active', started: '2026-11-30T09:00:00+09:00' },
     { ...base, id: 't2', title: '배포 확인', text: '보류 사유 확인', owner: 'ops', item: 'i2', state: 'held', started: '2026-11-30T09:00:00+09:00', heldSince: '2026-11-30T10:10:00+09:00' },
-    { ...base, id: 't3', title: '6. Keep-alive 점검', text: '첫 줄\n둘째 줄', owner: 'RTCmod', item: 'i4', state: 'waiting', started: null },
+    // added at K5_AT's now: 「등록 오늘」 on any machine time zone (see the 종료 제안 rows test)
+    { ...base, id: 't3', title: '6. Keep-alive 점검', text: '첫 줄\n둘째 줄', owner: 'RTCmod', item: 'i4', state: 'waiting', started: null, added: '2026-11-30T11:00:00+09:00' },
   ];
 })();
 const K5_ITEMS = {
