@@ -9,17 +9,21 @@ import { WebglAddon } from './vendor/addon-webgl.mjs';
 import * as api from './api.js';
 import { remoteFontSize } from './remote-logic.js';
 import { FONT_DEFAULT, terminalColors } from './ui-prefs-logic.js';
+import { paneActivity } from './status-logic.js';
 
 // ---------------------------------------------------------------- pure helpers
 
-/** Header status: ● running, ○ exited(code), ◌ starting, ✕ failed. */
+/**
+ * Process state mark (shells, applets): nothing while running (a shell does not know busy/idle,
+ * and ● means 「동작 중」 for agent panes), ✕ code when exited, ◌ starting, ✕ 실패 failed.
+ */
 export function statusSymbol(pane) {
   const s = (pane && pane.status) || {};
   switch (s.state) {
     case 'running':
-      return { symbol: '●', label: '●', title: '실행 중', cls: 'running' };
+      return { symbol: '', label: '', title: '실행 중', cls: 'running' };
     case 'exited':
-      return { symbol: '○', label: `○ ${s.code}`, title: `종료됨 (코드 ${s.code})`, cls: 'exited' };
+      return { symbol: '✕', label: `✕ ${s.code}`, title: `종료됨 (코드 ${s.code})`, cls: 'exited' };
     case 'starting':
       return { symbol: '◌', label: '◌', title: '시작 중', cls: 'starting' };
     case 'failed':
@@ -27,6 +31,22 @@ export function statusSymbol(pane) {
     default:
       return { symbol: '?', label: '?', title: '알 수 없는 상태', cls: 'unknown' };
   }
+}
+
+/**
+ * The mark of a pane `{symbol, label, title, cls}` from its activity (status-logic paneActivity,
+ * null for shells and applets): ⚠ ? ◌ ● ○ as they are, ✕ with the exit code / 실패 of the
+ * process (`label`); without an activity, the process state (statusSymbol). `cls` = `act st-…`
+ * for an activity (theme colors in style.css), the statusSymbol class otherwise.
+ */
+export function activityMark(act, pane) {
+  if (!act) return statusSymbol(pane);
+  return { symbol: act.sym, label: act.cls === 'off' ? statusSymbol(pane).label : act.sym, title: act.title, cls: `act st-${act.cls}` };
+}
+
+/** activityMark of a pane with its board_status entry (null when the board has none). */
+export function paneMark(pane, entry, nowMs = Date.now()) {
+  return activityMark(paneActivity(pane, entry, nowMs), pane);
 }
 
 /** Tooltip for ⚠, or null when the pane needs no attention. */
@@ -469,10 +489,14 @@ export function pasteText(paneId, text) {
   return true;
 }
 
-/** Header element for a Pane model: name, profile, status symbol, ⚠, ⟳, ✕. */
-export function paneHeader(pane) {
+/**
+ * Header element for a Pane model: mark (paneMark, `entry` = its board_status entry), name,
+ * profile, ⚠, ⟳, ✕. The separate ⚠ carries what the mark does not: with an activity mark (the
+ * attention is ⚠ / ? there) only the prompt warning; without one, attention and prompt warning.
+ */
+export function paneHeader(pane, entry = null, nowMs = Date.now()) {
   const h = div('pane-header');
-  const st = statusSymbol(pane);
+  const st = paneMark(pane, entry, nowMs);
   const status = document.createElement('span');
   status.className = `pane-status ${st.cls}`;
   status.textContent = st.label;
@@ -485,7 +509,7 @@ export function paneHeader(pane) {
   profile.textContent = isDoc(pane) ? '문서' : isApplet(pane) ? '애플릿' : pane.agent;
   if (isDoc(pane) && pane.docPath) name.title = pane.docPath;
   h.append(status, name, profile);
-  const warn = warnTitle(pane);
+  const warn = warnTitle(st.cls.startsWith('act ') ? { promptWarning: pane.promptWarning } : pane);
   if (warn) {
     const w = document.createElement('span');
     w.className = 'pane-warn';
@@ -534,10 +558,20 @@ export function restartPane(paneId) {
   });
 }
 
+/** Redraw a pane's header for a new board_status entry (board-changed; no snapshot change). */
+export function refreshHeader(paneId, entry) {
+  const e = entries.get(paneId);
+  if (!e || !e.model) return;
+  const h = paneHeader(e.model, entry);
+  e.header.replaceWith(h);
+  e.header = h;
+}
+
 /**
- * Apply a Pane model from a snapshot. ctx: `{group, tab, focused, attention}` (focused = the
- * workspace focus chain ends at this pane; a click on a focused pane that shows ⚠ re-sends
- * SetFocus, which clears it). Updates header/classes and attaches when appropriate.
+ * Apply a Pane model from a snapshot. ctx: `{group, tab, focused, attention, entry}` (focused =
+ * the workspace focus chain ends at this pane; a click on a focused pane that shows ⚠ re-sends
+ * SetFocus, which clears it; entry = its board_status entry or null, for the header mark).
+ * Updates header/classes and attaches when appropriate.
  */
 export function syncPane(pane, ctx) {
   const e = getPane(pane.id, pane);
@@ -546,7 +580,7 @@ export function syncPane(pane, ctx) {
   e.model = pane;
   e.ctx = ctx;
 
-  const h = paneHeader(pane);
+  const h = paneHeader(pane, ctx.entry ?? null);
   e.header.replaceWith(h);
   e.header = h;
   e.el.classList.toggle('focused', !!ctx.focused);

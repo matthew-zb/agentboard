@@ -13,7 +13,10 @@ import {
   syncTargets,
   pasteText,
   setTermFontSize,
+  refreshHeader,
 } from './pane.js';
+import { boardEntry } from './status-logic.js';
+import { closeProposedByTab } from './dashboard-logic.js';
 import {
   renderGroups,
   renderGroupChrome,
@@ -65,7 +68,7 @@ import { mountMemo, configureMemo } from './memo.js';
 import { mountDashboard, configureDashboard, updateDashboard, setDashboardFocus } from './dashboard.js';
 import { configureCopyMode, toggleCopyMode, copyActive, pruneCopySessions } from './copy-ui.js';
 import { pickCommands, paletteItems, missingDirsFlow, closeFlow, envStatusFlag, reloadFlow, closeTabInfo, closeTabFlow, appletTarget, focusCommands } from './overlay-logic.js';
-import { hiddenAttentionTabs, statusEntryText } from './attention-logic.js';
+import { hiddenAttentionTabs, statusEntryText, attentionGroups } from './attention-logic.js';
 import { focusFlag, makeFocusSync } from './focus-logic.js';
 import { connectionFlag, reconnectEvents, remoteFlags, remoteInfoLines, qrPayload, INPUT_SHOW_MS } from './remote-logic.js';
 import { THEME_KEY, FONT_KEY, readPrefs, writePref, nextTheme, stepFont, focusMenuOptions, statusButtons } from './ui-prefs-logic.js';
@@ -652,7 +655,7 @@ export function render(snap) {
   const focusedId = focusedPaneId(ws);
   const groupOf = tabGroups(ws);
   for (const pane of Object.values(ws.panes)) {
-    syncPane(pane, { group: groupOf[pane.tab] ?? null, tab: pane.tab, focused: pane.id === focusedId, attention: !!pane.attention });
+    syncPane(pane, { group: groupOf[pane.tab] ?? null, tab: pane.tab, focused: pane.id === focusedId, attention: !!pane.attention, entry: boardEntryOf(pane.id) });
   }
 
   const groupsEl = $('groups');
@@ -668,14 +671,8 @@ export function render(snap) {
   const visible = new Set(visiblePaneIds(ws));
   for (const id of knownPaneIds()) setPaneVisible(id, visible.has(id));
 
-  renderGroupChrome(groupsEl, ws, {
-    onSelectTab: (group, tab) => selectTab(ws, group, tab),
-    onRefocus: () => {
-      if (!overlayOpen()) applyFocus(current);
-    },
-  });
+  renderChrome(ws);
   renderStatus(snap);
-  renderSidebar($('sidebar'), ws, { onSelect: (g, t, p) => setFocus(g, t, p) });
   // the "작업 상태" view gets snapshots here — never a second onWorkspaceChanged subscriber
   updateDashboard(snap);
 
@@ -683,6 +680,81 @@ export function render(snap) {
     for (const id of visible) fitPane(id);
     if (!overlayOpen()) applyFocus(current); // an open overlay keeps DOM focus
   });
+}
+
+/**
+ * Tab bars and the sidebar of `ws` with the cached board (tab icons, pane marks) and inbox items
+ * (✓N close proposals, under the focus state like the inbox list).
+ */
+function renderChrome(ws) {
+  const groupsEl = $('groups');
+  renderGroupChrome(groupsEl, ws, {
+    board,
+    proposed: closeProposedByTab(inboxItems, focusSync.state),
+    onSelectTab: (group, tab) => selectTab(ws, group, tab),
+    onRefocus: () => {
+      if (!overlayOpen()) applyFocus(current);
+    },
+  });
+  renderSidebar($('sidebar'), ws, { board, onSelect: (g, t, p) => setFocus(g, t, p) });
+}
+
+// Activity icons (plan 261202 탭상태아이콘): board_status() cached here — re-read on
+// `board-changed` (one read at a time; a change meanwhile reads once more after, like refreshEnv),
+// snapshots draw with what is cached. Only the marks are redrawn: no layout, fit or focus.
+let board = null;
+let boardPending = false;
+let boardAgain = false;
+const boardEntryOf = (id) => boardEntry(board, id);
+function refreshBoard() {
+  if (boardPending) {
+    boardAgain = true;
+    return;
+  }
+  boardPending = true;
+  boardAgain = false;
+  api
+    .boardStatus()
+    .then((b) => {
+      board = b && typeof b === 'object' ? b : null;
+      renderMarks();
+    })
+    .catch(() => {}) // keep the last board (an older backend without it: none, role panes stay ◌)
+    .finally(() => {
+      boardPending = false;
+      if (boardAgain) refreshBoard();
+    });
+}
+function renderMarks() {
+  if (!current) return;
+  const ws = current.workspace;
+  for (const id of Object.keys(ws.panes)) refreshHeader(id, boardEntryOf(id));
+  renderChrome(ws);
+}
+
+// ✓N close proposals (plan 261202 탭상태아이콘 ③): open inbox items cached here — re-read on
+// `inbox-changed` the same way (one read at a time, once more after); only the tab bars redraw.
+let inboxItems = [];
+let proposalsPending = false;
+let proposalsAgain = false;
+function refreshProposals() {
+  if (proposalsPending) {
+    proposalsAgain = true;
+    return;
+  }
+  proposalsPending = true;
+  proposalsAgain = false;
+  api
+    .inboxList(false)
+    .then((r) => {
+      inboxItems = r && Array.isArray(r.items) ? r.items : [];
+      if (current) renderChrome(current.workspace);
+    })
+    .catch(() => {}) // the inbox applet reports inbox errors; the marks just stay
+    .finally(() => {
+      proposalsPending = false;
+      if (proposalsAgain) refreshProposals();
+    });
 }
 
 function selectTab(ws, group, tab) {
@@ -728,7 +800,10 @@ const focusSync = makeFocusSync({
   apply: (state) => {
     setInboxFocus(state);
     setDashboardFocus(state);
-    if (current) renderStatus(current);
+    if (current) {
+      renderStatus(current);
+      renderChrome(current.workspace); // ✓N follows the inbox list's focus rule
+    }
   },
 });
 
@@ -759,29 +834,36 @@ function refreshEnv() {
 }
 
 /**
- * `⚠ billing(사유…), api`: ⚠ tabs whose tab bar is off screen (spec §5-1). Text only via
- * textContent (reasons come from agents); a click focuses that tab's attention pane, which
- * clears its ⚠. Alt+a (pane.nextAttention) reaches the same panes.
+ * `⚠ billing(사유…), api  ? ops(질문…)`: attention tabs whose tab bar is off screen (spec §5-1),
+ * under the head symbol their tab icon shows — ⚠ (확인 필요) first, then ? (질문 대기). Text only
+ * via textContent (reasons come from agents); a click focuses that tab's attention pane, which
+ * clears it. Alt+a (pane.nextAttention) reaches the same panes.
  */
 function renderAttentionList(el, snap) {
   if (!el) return;
-  const entries = hiddenAttentionTabs(snap);
+  const groups = attentionGroups(hiddenAttentionTabs(snap));
   el.replaceChildren();
-  el.classList.toggle('hidden', entries.length === 0);
-  if (!entries.length) return;
-  el.appendChild(document.createTextNode('⚠ '));
-  entries.forEach((en, i) => {
-    if (i > 0) el.appendChild(document.createTextNode(', '));
-    const a = document.createElement('span');
-    a.className = 'attn-tab';
-    a.textContent = statusEntryText(en);
-    a.title = en.reason ? `${en.name}: ${en.reason}` : `${en.name}: 주의가 필요한 창이 있습니다`;
-    a.addEventListener('mousedown', (e) => {
-      e.preventDefault();
-      if (overlayOpen()) return;
-      enqueue(() => execute([{ type: 'setFocus', group: en.group, tab: en.tab, pane: en.pane }]));
+  el.classList.toggle('hidden', groups.length === 0);
+  groups.forEach((g, gi) => {
+    if (gi > 0) el.appendChild(document.createTextNode('  '));
+    const head = document.createElement('span');
+    head.className = `attn-sym ${g.cls}`;
+    head.textContent = g.sym;
+    el.append(head, document.createTextNode(' '));
+    g.entries.forEach((en, i) => {
+      if (i > 0) el.appendChild(document.createTextNode(', '));
+      const a = document.createElement('span');
+      a.className = 'attn-tab';
+      a.textContent = statusEntryText(en);
+      const none = en.kind === 'question' ? '답을 기다리는 창이 있습니다' : '주의가 필요한 창이 있습니다';
+      a.title = `${en.name}: ${en.reason || none}`;
+      a.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        if (overlayOpen()) return;
+        enqueue(() => execute([{ type: 'setFocus', group: en.group, tab: en.tab, pane: en.pane }]));
+      });
+      el.appendChild(a);
     });
-    el.appendChild(a);
   });
 }
 
@@ -913,6 +995,10 @@ if (api.isRemote()) {
 }
 api.on('env-changed', refreshEnv);
 refreshEnv();
+api.on('board-changed', refreshBoard);
+refreshBoard();
+api.on('inbox-changed', refreshProposals);
+refreshProposals();
 // 집중근무 / 전달 멈춤: re-read on every change (palette or the dispatcher's MCP focus_set)
 api.on('focus-changed', () => focusSync.refresh());
 focusSync.refresh();
