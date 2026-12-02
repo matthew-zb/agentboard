@@ -79,7 +79,7 @@ test('memo key map: e/r in read, Ctrl+Enter/Esc in edit, IME and modifiers ignor
 });
 
 // ---------------------------------------------------------------- MF2: the applet (fake DOM)
-import { mountMemo, configureMemo } from '../../src/memo.js';
+import { mountMemo, configureMemo, MEMO_NOTICE, MEMO_NOTICE_VI } from '../../src/memo.js';
 
 /** Minimal DOM for the applet: elements keep children/text/value; focus sets activeElement. */
 function fakeDocument() {
@@ -493,6 +493,96 @@ test('vi memo: dd / u, and :q! with changes asks Y/N (Enter ignored)', async () 
   await settle();
   assert.ok(viMode(m).includes(':q!'), viMode(m));
   assert.equal(t.cmds('memo_save').length, 0);
+  m.dispose();
+  teardown();
+});
+
+test('vi memo: 10dd deletes ten lines (shown as 10d), one u brings them back', async () => {
+  const many = Array.from({ length: 12 }, (_, i) => `- 줄 ${i}\n`).join('');
+  const t = setup(HEADER + many, { vi: true });
+  const m = mountMemo('p-memo');
+  await settle();
+  press(m.el, 'KeyE');
+  const ed = byClass(m.el, 'memo-edit');
+  assert.ok(press(ed, 'Digit1').defaultPrevented, 'a digit is a vi key, not typed');
+  press(ed, 'Digit0');
+  assert.equal(viMode(m), '-- NORMAL -- 10');
+  press(ed, 'KeyD');
+  assert.equal(viMode(m), '-- NORMAL -- 10d');
+  press(ed, 'KeyD');
+  assert.equal(ed.value, '- 줄 10\n- 줄 11\n');
+  assert.equal(viMode(m), '-- NORMAL --');
+  press(ed, 'KeyU');
+  assert.equal(ed.value, many, 'one u');
+  // 0 alone is still the line start
+  press(ed, 'KeyL');
+  press(ed, 'Digit0');
+  assert.deepEqual(ed.selection, [0, 1]);
+  assert.equal(t.cmds('memo_save').length, 0);
+  m.dispose();
+  teardown();
+});
+
+test('vi memo: :r reads MEMO.md again and keeps editing; a draft stays unless :r!, and u brings it back', async () => {
+  const t = setup(HEADER + BODY, { vi: true });
+  const m = mountMemo('p-memo');
+  await settle();
+  press(m.el, 'KeyE');
+  const ed = byClass(m.el, 'memo-edit');
+  const notice = byClass(m.el, 'memo-notice');
+  const command = async (line) => {
+    press(ed, 'Semicolon', { shiftKey: true });
+    cmdline(m).value = line;
+    press(cmdline(m), 'Enter');
+    await settle();
+  };
+  assert.ok(byClass(m.el, 'memo-hint').textContent.includes(':r 다시 읽기'));
+  // changed outside while editing: the notice (vi wording) — :r reads it into the editor
+  t.text = `${HEADER}- 밖에서 고친 줄\n`;
+  t.emit('doc-changed', { paneId: 'p-memo' });
+  await settle();
+  assert.equal(notice.classList.contains('hidden'), false);
+  assert.equal(notice.textContent, MEMO_NOTICE_VI);
+  await command('r');
+  assert.equal(ed.value, '- 밖에서 고친 줄\n');
+  assert.equal(notice.classList.contains('hidden'), true);
+  assert.equal(byClass(m.el, 'memo-edit'), ed, 'still editing');
+  assert.ok(viMode(m).includes('다시 읽었습니다'), viMode(m));
+  // a draft: :r only explains, the file is not read
+  press(ed, 'KeyX');
+  const draft = ed.value;
+  t.text = `${HEADER}- 또 고친 줄\n`;
+  const reads = t.cmds('memo_read').length;
+  await command('r');
+  assert.equal(ed.value, draft);
+  assert.ok(viMode(m).includes(':r!'), viMode(m));
+  assert.equal(t.cmds('memo_read').length, reads);
+  // :r! drops it; u brings it back
+  await command('r!');
+  assert.equal(ed.value, '- 또 고친 줄\n');
+  press(ed, 'KeyU');
+  assert.equal(ed.value, draft);
+  press(ed, 'Digit2'); // a count (and :w) after a reload: nothing left over
+  press(ed, 'Escape');
+  // saving after a reload writes the header read with it
+  press(ed, 'KeyX');
+  await command('w');
+  assert.equal(t.text, `${HEADER}${ed.value}`);
+  assert.equal(t.cmds('memo_save').length, 1);
+  m.dispose();
+  teardown();
+});
+
+test('plain memo editor: the notice keeps its Esc wording; :r is just typed', async () => {
+  const t = setup(HEADER + BODY);
+  const m = mountMemo('p-memo');
+  await settle();
+  press(m.el, 'KeyE');
+  t.text = `${HEADER}- 밖에서\n`;
+  t.emit('doc-changed', { paneId: 'p-memo' });
+  await settle();
+  assert.equal(byClass(m.el, 'memo-notice').textContent, MEMO_NOTICE);
+  assert.equal(press(byClass(m.el, 'memo-edit'), 'Semicolon', { shiftKey: true }).defaultPrevented, false);
   m.dispose();
   teardown();
 });

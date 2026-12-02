@@ -17,16 +17,20 @@
 // selected as a block cursor, keys run vi-logic.js; i a A o O hand the textarea back for typing
 // (IME included) until Esc / Ctrl+[. ":" and "/" open a command line under the editor. Esc in
 // normal mode never leaves; :w saves and stays, :wq / ZZ / Ctrl+Enter save and leave, :q!
-// leaves (Y/N when changed, Enter ignored). The mode is shown (-- NORMAL -- / -- INSERT --).
+// leaves (Y/N when changed, Enter ignored), :r / :e read MEMO.md again and keep editing (only
+// when nothing changed; :r! / :e! drop the draft — u brings it back). The mode is shown
+// (-- NORMAL -- / -- INSERT --) with what is typed so far of a command (a count: 10d).
 // No top-level DOM access (Node-importable).
 import * as api from './api.js';
 import { splitMemo, joinMemo, memoEol, normalizeEol, memoKeyAction } from './memo-logic.js';
-import { createVi, viKey, viKeyFromEvent, viLeaveInsert, viCommand, viSearch } from './vi-logic.js';
+import { createVi, viKey, viKeyFromEvent, viLeaveInsert, viCommand, viSearch, viReload, viPending } from './vi-logic.js';
 import { isFocusTrapKey } from './inbox-logic.js';
 import { LINK_SELECTOR, resolveDocLink } from './docview-logic.js';
 
 const LINE_PX = 40;
 export const MEMO_NOTICE = '외부에서 바뀜 — 저장하면 덮어씀(Esc: 취소하고 다시 읽기)';
+/** The same notice while vi editing (Esc does not leave normal mode). */
+export const MEMO_NOTICE_VI = '외부에서 바뀜 — 저장하면 덮어씀(:r 다시 읽기 · :r! 버리고 다시 읽기)';
 export const MEMO_NO_MARKER = '구분 헤딩(## 메모) 없음 — 파일 전체를 보여 주고 편집합니다';
 
 const deps = {
@@ -112,8 +116,9 @@ export function mountMemo(paneId) {
     root.classList.toggle('editing', editing);
     warn.classList.toggle('hidden', !st.memo || st.memo.marker);
     notice.classList.toggle('hidden', !(editing && st.external));
+    notice.textContent = st.vi ? MEMO_NOTICE_VI : MEMO_NOTICE;
     viBar.classList.toggle('hidden', !(editing && st.vi));
-    hint.textContent = !editing ? 'e 편집 · r 다시 읽기' : st.vi ? ':w 저장 · :wq 저장하고 닫기 · :q! 버리기' : 'Ctrl+Enter 저장 · Esc 취소';
+    hint.textContent = !editing ? 'e 편집 · r 다시 읽기' : st.vi ? ':w 저장 · :wq 저장하고 닫기 · :q! 버리기 · :r 다시 읽기' : 'Ctrl+Enter 저장 · Esc 취소';
     btns.replaceChildren(
       ...(editing
         ? [button('save', '저장', 'Ctrl+Enter'), button('cancel', '취소', 'Esc')]
@@ -236,7 +241,8 @@ export function mountMemo(paneId) {
       const w = cp === undefined || v.text[c] === '\n' ? 0 : cp > 0xffff ? 2 : 1;
       editor.setSelectionRange(c, c + w);
     }
-    viMode.textContent = `${v.mode === 'insert' ? '-- INSERT --' : '-- NORMAL --'}${v.pending ? ` ${v.pending}` : ''}${v.message ? `  ${v.message}` : ''}`;
+    const typed = viPending(v);
+    viMode.textContent = `${v.mode === 'insert' ? '-- INSERT --' : '-- NORMAL --'}${typed ? ` ${typed}` : ''}${v.message ? `  ${v.message}` : ''}`;
   }
 
   const viewRows = () => Math.max(2, Math.floor((editor.clientHeight || 0) / 20)) || 10;
@@ -262,6 +268,37 @@ export function mountMemo(paneId) {
     else if (a.type === 'save') save({ stay: true });
     else if (a.type === 'saveQuit') save();
     else if (a.type === 'quit') a.force ? cancel() : leaveEdit();
+    else if (a.type === 'reload') reloadEdit();
+  }
+
+  /** vi :r / :e (viCommand checked the draft; :r! / :e! drop it): MEMO.md as it is on disk now
+   * replaces the editor text and becomes the base whose header a save writes back; editing goes
+   * on. Keys pressed while the file is read win: an edit or insert mode by then keeps the draft. */
+  async function reloadEdit() {
+    if (st.mode !== 'edit' || !st.vi) return;
+    if (st.saving) {
+      st.vi = { ...st.vi, message: '저장하는 중입니다 — 끝난 뒤 다시 :r' };
+      paintVi();
+      return;
+    }
+    const before = st.vi;
+    let r;
+    try {
+      r = await api.memoRead();
+    } catch (err) {
+      deps.toast(err);
+      return;
+    }
+    if (st.disposed || st.mode !== 'edit' || !st.vi || st.vi.mode !== 'normal' || st.vi.text !== before.text) return;
+    const text = String((r && r.text) ?? '');
+    if (r && r.path) st.path = r.path;
+    st.text = text;
+    st.latest = splitMemo(text);
+    st.base = st.latest;
+    st.external = false;
+    st.vi = viReload(st.vi, normalizeEol(st.base.body, '\n'));
+    show();
+    paintVi();
   }
 
   function submitCmd() {
