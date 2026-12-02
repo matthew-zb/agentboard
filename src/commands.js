@@ -25,6 +25,10 @@ export const PENDING_IDS = [
   'group.mergeInto',
   'app.palette',
   'app.dashboard',
+  // straight to the inbox / todo / memo applets (keyboard audit A6): app.js registers them
+  'app.inbox',
+  'app.todo',
+  'app.memo',
   // status bar buttons (plan/261202_상태바버튼): app.js registers them, nothing to plan here
   'ui.fontBigger',
   'ui.fontSmaller',

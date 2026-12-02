@@ -189,3 +189,14 @@ test('default ui.* keys resolve to their commands, also while composing Korean',
   const chords = Object.values(defaults).filter((v) => v != null).map((v) => chordKey(parseChord(v)));
   assert.equal(new Set(chords).size, chords.length);
 });
+
+// ---- Task 9 (keyboard audit A6): Ctrl+Alt+i / o / e
+test('default app.inbox / app.todo / app.memo keys resolve, and app.js handles them', () => {
+  const defaults = JSON.parse(readFileSync(new URL('../../src-tauri/defaults/keybindings.json', import.meta.url), 'utf8'));
+  const km = buildKeymap(defaults);
+  for (const [code, id] of [['KeyI', 'app.inbox'], ['KeyO', 'app.todo'], ['KeyE', 'app.memo']]) {
+    assert.equal(matchEvent(km, checklistEvent(code, 'CA')), id, code);
+  }
+  const app = readFileSync(new URL('../../src/app.js', import.meta.url), 'utf8');
+  for (const id of ['app.inbox', 'app.todo', 'app.memo']) assert.ok(app.includes(`registerCommand('${id}'`), id);
+});

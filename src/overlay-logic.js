@@ -111,6 +111,31 @@ export function focusCommands(ws, group, tab, pane = null) {
 }
 
 /**
+ * The applet pane of `kind` ('inbox' | 'todo' | 'memo') for app.inbox / app.todo / app.memo:
+ * `{group, tab, pane}`, or null. The Dispatcher tab's comes first, then group (layout) order, tab
+ * order, pane order. Feed it to focusCommands (un-maximizes what would hide it).
+ */
+export function appletTarget(ws, kind) {
+  if (!ws || !ws.tabs || !ws.panes) return null;
+  const isKind = (id) => {
+    const p = ws.panes[id];
+    return !!(p && p.kind && p.kind.type === 'applet' && p.kind.kind === kind);
+  };
+  const order = [];
+  for (const gid of ws.groupLayout ? leafIds(ws.groupLayout) : Object.keys(ws.groups || {})) {
+    const g = ws.groups && ws.groups[gid];
+    if (g) for (const tid of g.tabIds) order.push([gid, tid]);
+  }
+  order.sort((a, b) => Number(!!(ws.tabs[b[1]] || {}).isDispatcher) - Number(!!(ws.tabs[a[1]] || {}).isDispatcher)); // stable
+  for (const [group, tab] of order) {
+    const t = ws.tabs[tab];
+    const pane = t && t.layout ? leafIds(t.layout).find(isKind) : null;
+    if (pane) return { group, tab, pane };
+  }
+  return null;
+}
+
+/**
  * Picker result → WsCommands. `kind`:
  * - 'pane' (pane.pick): `{id}` / `{dir}` (from the focused pane) → SetFocus.
  * - 'moveTo' (tab.moveTo): `{id}` / `{dir}` (from the focused group) → MoveTab to the end of that
@@ -181,6 +206,9 @@ const LABELS = {
   'group.maximize': '그룹 최대화 토글',
   'app.palette': '커맨드 팔레트',
   'app.dashboard': '작업 상태',
+  'app.inbox': '인박스로',
+  'app.todo': '할일로 가기',
+  'app.memo': '메모로',
   'ui.fontBigger': '터미널 글자 크게',
   'ui.fontSmaller': '터미널 글자 작게',
   'ui.fontReset': '터미널 글자 기본 크기',

@@ -64,7 +64,7 @@ import { mountDoc, configureDocView, renderMarkdown, loadImages } from './docvie
 import { mountMemo, configureMemo } from './memo.js';
 import { mountDashboard, configureDashboard, updateDashboard, setDashboardFocus } from './dashboard.js';
 import { configureCopyMode, toggleCopyMode, copyActive, pruneCopySessions } from './copy-ui.js';
-import { pickCommands, paletteItems, missingDirsFlow, closeFlow, envStatusFlag, reloadFlow, closeTabInfo, closeTabFlow } from './overlay-logic.js';
+import { pickCommands, paletteItems, missingDirsFlow, closeFlow, envStatusFlag, reloadFlow, closeTabInfo, closeTabFlow, appletTarget, focusCommands } from './overlay-logic.js';
 import { hiddenAttentionTabs, statusEntryText } from './attention-logic.js';
 import { focusFlag, makeFocusSync } from './focus-logic.js';
 import { connectionFlag, reconnectEvents, remoteFlags, remoteInfoLines, qrPayload, INPUT_SHOW_MS } from './remote-logic.js';
@@ -421,6 +421,22 @@ registerCommand('tab.new', () => {
 registerCommand('app.palette', () => openPalette());
 // 「작업 상태」 tab (dashboard): opened or focused by the backend (OpenDashboard), a user action
 registerCommand('app.dashboard', () => enqueue(() => execute([{ type: 'openDashboard' }])));
+// Ctrl+Alt+i / o / e: straight to the inbox / todo / memo applet from any tab (keyboard audit A6)
+const APPLET_NAMES = { inbox: '인박스', todo: '할일', memo: '메모' };
+function goApplet(kind) {
+  return enqueue(() => {
+    const ws = current && current.workspace;
+    const t = ws && appletTarget(ws, kind);
+    if (!t) {
+      toast(`${APPLET_NAMES[kind]} 창이 없습니다`, 'info');
+      return undefined;
+    }
+    return execute(focusCommands(ws, t.group, t.tab, t.pane)); // un-maximizes what would hide it
+  });
+}
+registerCommand('app.inbox', () => goApplet('inbox'));
+registerCommand('app.todo', () => goApplet('todo'));
+registerCommand('app.memo', () => goApplet('memo'));
 registerCommand('pane.breakToTab', () =>
   enqueue(() => {
     const pane = current && focusedPaneId(current.workspace);

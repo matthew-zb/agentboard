@@ -462,6 +462,9 @@ AgentBoard 창들의 상태를 한 화면에 모은 탭입니다(하나만 열�
 |---|---|---|
 | 커맨드 팔레트 | `Alt+;` | `app.palette` |
 | 작업 상태 탭 열기 | `Ctrl+Alt+d` | `app.dashboard` |
+| 인박스로 | `Ctrl+Alt+i` | `app.inbox` |
+| 할일로 가기 | `Ctrl+Alt+o` | `app.todo` |
+| 메모로 | `Ctrl+Alt+e` | `app.memo` |
 
 **화면**
 
@@ -488,6 +491,7 @@ AgentBoard 창들의 상태를 한 화면에 모은 탭입니다(하나만 열�
 - `Alt+Shift`는 Windows 입력 언어 전환 키지만 글자 키와 함께 누르면 동작하지 않는 것으로 설계했습니다(실제 동작은 수동 확인 대상, `docs/spikes.md` S5).
 - 앱이 가로챈 키는 창 안 프로그램에 전달되지 않습니다(예: PSReadLine의 `Alt+h`). 필요하면 프로필 `passthroughKeys`로 해제하세요.
 - `Ctrl+-` 는 셸의 되돌리기(`^_`)를 가립니다 — 필요한 창은 프로필 `passthroughKeys` 에 `"Ctrl+-"`.
+- `Ctrl+Alt+e`·`Ctrl+Alt+i` 는 bash 의 `M-C-e`·`M-C-i` 를 가립니다 — 필요한 창은 `passthroughKeys`.
 - 창 안에서 실행한 GUI 프로그램(예: `code .`로 새로 띄운 VS Code, `claude /login`이 새로 띄운 브라우저)도 AgentBoard의 Job Object(`KILL_ON_JOB_CLOSE`)에 속하므로 **AgentBoard를 종료하면 함께 종료됩니다**. 계속 쓸 프로그램은 AgentBoard 밖에서 실행하세요.
 
 ## Claude Code 터미널 벨 설정
