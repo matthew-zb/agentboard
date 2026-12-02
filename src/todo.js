@@ -7,7 +7,8 @@
 // 인박스와 메모 사이). todo_list를 todo-changed 때, 진행 메모용 인박스 항목을 inbox-changed 때
 // 다시 읽고, 경과 글자는 매 분 정각 타이머로만 고친다(파일·IPC 없음). 키는 애플릿 요소에서
 // (bubble, 수식키 없는 것만): 앱 단축키(Alt+h/l 등)가 먼저. h/← 카드, l/→ 목록, Tab 카드↔목록,
-// 목록에서 j/k·↑/↓ 고르기, Enter 카드의 진행 할일 / 고른 줄의 인박스 항목으로, z 완료 접기/펴기.
+// 목록에서 j/k·↑/↓ 고르기, Enter 카드의 진행 할일 / 고른 줄의 인박스 항목으로, z 완료 접기/펴기,
+// p 카드·고른 줄의 PR 을 브라우저로(없으면 안내).
 // 모든 글자는 textContent로만 넣는다(제목·메모는 Manager가 쓴 글 — innerHTML 금지).
 // No top-level DOM access (Node-importable): buildTodo takes a `doc` and is unit-tested in Node.
 import * as api from './api.js';
@@ -22,6 +23,7 @@ import {
   todoHeadline,
   latestNote,
   prSegments,
+  prUrlOf,
   todoKeyAction,
   msToNextMinute,
 } from './todo-logic.js';
@@ -92,7 +94,7 @@ function runningCard(doc, todo, { items, nowMs, today }) {
       }
       const a = el(doc, 'a', 'todo-pr', `PR #${s.pr}`);
       a.dataset.url = s.url; // no href: the WebView never navigates, mousedown opens the browser
-      a.title = s.url;
+      a.title = `${s.url} (p)`;
       line.appendChild(a);
     }
     card.appendChild(line);
@@ -328,6 +330,15 @@ export function mountTodo(paneId) {
     open: () => {
       const t = st.side === 'card' ? todoCards(st.todos).current : selected();
       if (t) deps.openItem(t.item, paneId);
+    },
+    // p: the PR of the note shown for the card's 진행 todo / the selected line (K4)
+    pr: () => {
+      const card = st.side === 'card';
+      const t = card ? todoCards(st.todos).current : selected();
+      if (!t) return;
+      const url = prUrlOf(t, st.items[t.item], card ? t.started : null);
+      if (url) deps.openUrl(url);
+      else deps.toast('이 할일에는 PR 이 없습니다', 'info');
     },
     toggleDone,
   };

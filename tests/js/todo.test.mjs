@@ -170,8 +170,8 @@ test('keys: h/← card, l/→ list, Tab swaps; chords (Alt+h/l = app pane focus,
   for (const mod of ['altKey', 'ctrlKey', 'shiftKey', 'metaKey']) {
     for (const code of ['KeyH', 'KeyL', 'ArrowLeft', 'ArrowRight', 'Tab']) assert.equal(todoKeyAction(k(code, { [mod]: true })), null, `${mod}+${code}`);
   }
-  // no key changes a todo's state: start / hold / done stay with the dispatcher
-  for (const code of ['KeyS', 'KeyP', 'KeyC', 'KeyD', 'KeyX', 'Space', 'Delete', 'Backspace']) assert.equal(todoKeyAction(k(code)), null, code);
+  // no key changes a todo's state: start / hold / done stay with the dispatcher (p only opens the PR, K4)
+  for (const code of ['KeyS', 'KeyC', 'KeyD', 'KeyX', 'Space', 'Delete', 'Backspace']) assert.equal(todoKeyAction(k(code)), null, code);
 });
 
 test('minute timer fires on the minute', () => {
@@ -778,8 +778,8 @@ test('mounted keys: Enter on the card opens the running todo; on the list j/k pi
     // a key the router already took is not handled again
     press(root, 'KeyK', { defaultPrevented: true });
     assert.deepEqual(selOf(root), ['t0']);
-    // no start / status keys: the pane is view-only (status changes only through the dispatcher)
-    for (const code of ['KeyS', 'KeyP', 'KeyC', 'KeyD', 'KeyX', 'Space', 'Delete']) assert.equal(press(root, code).defaultPrevented, false, code);
+    // no start / status keys: the pane is view-only (status changes only through the dispatcher; p = PR, K4)
+    for (const code of ['KeyS', 'KeyC', 'KeyD', 'KeyX', 'Space', 'Delete']) assert.equal(press(root, code).defaultPrevented, false, code);
     assert.equal(t.calls.filter((c) => !['todo_list', 'inbox_list'].includes(c[0])).length, 0, 'no command but the two reads');
   } finally {
     teardownTodo(t, v);
@@ -975,4 +975,64 @@ test('style.css: the todo pane is a size container; under 520px the card and the
   assert.ok(rule('.todo-row.waiting') && /opacity/.test(rule('.todo-row.waiting')));
   assert.ok(css.includes('.todo-side.focus'));
   assert.ok(!css.includes('.todo-card.waiting'), 'old card-per-todo rules are gone');
+});
+
+// ---- K4 (plan 261202 인박스종료_키보드): p = the selected todo's PR, from the keyboard
+import { prUrlOf } from '../../src/todo-logic.js';
+
+test('keys: p = pr; with a modifier, IME or held it is not ours', () => {
+  const k = (code, extra = {}) => ({ code, ...extra });
+  assert.equal(todoKeyAction(k('KeyP')), 'pr');
+  assert.equal(todoKeyAction(k('KeyP', { shiftKey: true })), null);
+  assert.equal(todoKeyAction(k('KeyP', { ctrlKey: true })), null);
+  assert.equal(todoKeyAction(k('KeyP', { altKey: true })), null);
+  assert.equal(todoKeyAction(k('KeyP', { isComposing: true })), null);
+  assert.equal(todoKeyAction(k('KeyP', { repeat: true })), null, 'a held p does not open tabs over and over');
+});
+
+test('keys: the todo pane keys stay one action each (j k h l ← → ↑ ↓ Tab Enter z p)', () => {
+  const want = {
+    KeyJ: 'down', ArrowDown: 'down', KeyK: 'up', ArrowUp: 'up', KeyH: 'card', ArrowLeft: 'card',
+    KeyL: 'list', ArrowRight: 'list', Tab: 'swap', Enter: 'open', NumpadEnter: 'open', KeyZ: 'toggleDone', KeyP: 'pr',
+  };
+  for (const [code, a] of Object.entries(want)) assert.equal(todoKeyAction({ code }), a, code);
+  // nothing else is taken (the pane stays view-only: no edit / state keys)
+  for (const code of ['KeyE', 'KeyD', 'KeyC', 'KeyS', 'KeyR', 'Space', 'Escape', 'Delete']) assert.equal(todoKeyAction({ code }), null, code);
+});
+
+test('prUrlOf: the first PR link of the note that is shown (card: since started, list: the latest)', () => {
+  const t = todo('a', 'active'); // started 09:00
+  const n = (at, text, who = 'billing') => ({ at, who, kind: { type: 'note' }, text });
+  const item = { timeline: [n('2026-11-30T08:30:00+09:00', 'PR https://github.com/a/b/pull/3 이전 일'), n('2026-11-30T10:30:00+09:00', 'PR https://github.com/a/b/pull/12 올림, 참고 https://github.com/a/b/pull/13')] };
+  assert.equal(prUrlOf(t, item), 'https://github.com/a/b/pull/12', 'default since = started (the card)');
+  assert.equal(prUrlOf(t, item, null), 'https://github.com/a/b/pull/12', 'list: the latest note');
+  const before = { timeline: [n('2026-11-30T08:30:00+09:00', 'PR https://github.com/a/b/pull/3 이전 일')] };
+  assert.equal(prUrlOf(t, before), null, 'card: a note from before the start is not shown');
+  assert.equal(prUrlOf(t, before, null), 'https://github.com/a/b/pull/3');
+  assert.equal(prUrlOf(t, { timeline: [n('2026-11-30T10:30:00+09:00', '빌드 중')] }), null, 'no PR link');
+  assert.equal(prUrlOf(t, undefined), null, 'no item');
+  assert.equal(prUrlOf(null, item), null, 'no todo');
+});
+
+test('mounted p: the card / the selected line opens its PR; none → a toast; the PR link says (p)', async () => {
+  const t = setupTodo();
+  const v = mountTodo('todo-pane');
+  try {
+    await settle();
+    const root = v.el;
+    const pr = all(root).find(hasClass('todo-pr'));
+    assert.match(pr.title, /\(p\)$/, pr.title);
+    assert.ok(press(root, 'KeyP').defaultPrevented);
+    assert.deepEqual(t.urls, ['https://github.com/a/b/pull/12'], 'the card (t1)');
+    press(root, 'KeyL'); // list: t1 selected
+    press(root, 'KeyP');
+    assert.equal(t.urls.length, 2, 'the selected line t1');
+    press(root, 'KeyJ'); // t2: its item has no note
+    press(root, 'KeyP');
+    assert.equal(t.urls.length, 2);
+    assert.deepEqual(t.toasts, ['이 할일에는 PR 이 없습니다']);
+    assert.deepEqual(t.opened, [], 'p never opens the inbox item');
+  } finally {
+    teardownTodo(t, v);
+  }
 });

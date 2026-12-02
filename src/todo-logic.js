@@ -140,12 +140,24 @@ export function prSegments(text) {
   return out;
 }
 
-// j/k move in the list, h/l (←/→) pick the card or the list, Tab swaps them; nothing changes a
-// todo's state (that is the dispatcher's, on the user's word)
+/**
+ * The PR that `p` opens for a todo: the first PR link of the note shown for it — the newest note on
+ * its inbox item written at or after `since` (the card: the todo's start; the list: null = any). Null
+ * without one.
+ */
+export function prUrlOf(todo, item, since = todo && todo.started) {
+  if (!todo) return null;
+  const note = latestNote(item, since);
+  const link = note && prSegments(note.text).find((s) => s.pr != null);
+  return link ? link.url : null;
+}
+
+// j/k move in the list, h/l (←/→) pick the card or the list, Tab swaps them, p opens the PR; nothing
+// changes a todo's state (that is the dispatcher's, on the user's word)
 const KEYS = {
   KeyJ: 'down', ArrowDown: 'down', KeyK: 'up', ArrowUp: 'up',
   KeyH: 'card', ArrowLeft: 'card', KeyL: 'list', ArrowRight: 'list', Tab: 'swap',
-  Enter: 'open', NumpadEnter: 'open', KeyZ: 'toggleDone',
+  Enter: 'open', NumpadEnter: 'open', KeyZ: 'toggleDone', KeyP: 'pr',
 };
 const REPEATS = new Set(['down', 'up', 'card', 'list']);
 
