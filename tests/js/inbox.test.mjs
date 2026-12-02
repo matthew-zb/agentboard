@@ -19,6 +19,7 @@ import {
   markUnknownOwners,
   splitTodoInput,
   closeConfirmText,
+  deleteConfirmText,
   TODO_SOURCE,
 } from '../../src/inbox-logic.js';
 import { buildList, buildDetail, flatFiles } from '../../src/inbox.js';
@@ -438,4 +439,15 @@ test('종료 (c) dialog before a close proposal: 「종료 제안 전입니다 �
   );
   assert.ok(!closeConfirmText('t', 0, 'close_proposed').includes(note));
   assert.equal(closeConfirmText('t', 0, 'close_proposed'), "'t' 항목을 완료로 바꿀까요?\n담당 Manager에게 알립니다.");
+});
+
+test('삭제 (d) dialog: the record goes for good — 「되돌릴 수 없습니다」, no 보관 (12-02)', () => {
+  const open = deleteConfirmText('t', true);
+  assert.ok(open.startsWith("'t' 항목을 삭제할까요?\n"), open);
+  assert.ok(open.includes('되돌릴 수 없습니다'), open);
+  assert.ok(open.includes('연결된 할일도 함께 빠지고 담당 Manager에게 알립니다'), open);
+  assert.ok(!open.includes('보관') && !open.includes('archive') && !open.includes('복구'), open);
+  const done = deleteConfirmText('t', false);
+  assert.ok(done.includes('되돌릴 수 없습니다'), done);
+  assert.ok(!done.includes('Manager'), 'a done item: nobody is told');
 });

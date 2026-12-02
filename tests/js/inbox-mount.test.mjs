@@ -252,3 +252,26 @@ test('c (종료) on any open item (12-02): a new item asks with 「종료 제안
   delete globalThis.document;
   delete globalThis.__TAURI__;
 });
+
+test('d (삭제): the dialog says it cannot be undone (Y only), then 「삭제했습니다」 (12-02)', async () => {
+  const t = setup([item('a', '12:00', 'new', true)]);
+  const asked = [];
+  const toasts = [];
+  configureInbox({
+    confirm: async (msg, opts) => (asked.push([msg, opts]), true),
+    toast: (msg) => toasts.push(msg),
+  });
+  const m = mountInbox();
+  await settle();
+  press(m, 'KeyD');
+  await settle();
+  assert.equal(asked.length, 1);
+  assert.ok(asked[0][0].includes('되돌릴 수 없습니다') && !asked[0][0].includes('보관'), asked[0][0]);
+  assert.equal(asked[0][1].enterYes, false, 'Enter is not yes — Y only');
+  assert.deepEqual(t.calls.filter((c) => c[0] === 'inbox_delete').map((c) => c[1].id), ['a']);
+  assert.deepEqual(toasts, ['삭제했습니다']);
+  m.dispose();
+  configureInbox({ confirm: async () => false, toast: (msg) => console.error('[agentboard]', msg) });
+  delete globalThis.document;
+  delete globalThis.__TAURI__;
+});

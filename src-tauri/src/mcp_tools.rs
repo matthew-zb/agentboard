@@ -357,7 +357,7 @@ fn implemented() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "inbox_delete",
-            description: "사용자가 말할 때만 인박스 항목을 삭제합니다(보관: .agentboard/inbox/archive 로 옮겨 목록에서 빠지고, 파일을 되돌리면 복구). 상태와 상관없이 됩니다. 연결된 할일은 함께 빠지고, 끝나지 않은 항목이면 담당 Manager에게 「항목 삭제」 알림을 한 번 보냅니다. 이슈 폴더는 그대로. 반환: {deleted, cancelled, warnings}.",
+            description: "사용자가 「삭제」라고 분명히 말할 때만 인박스 항목을 삭제합니다 — 기록이 완전히 지워지고 되돌릴 수 없습니다(종료와 다름: 종료는 완료로 남음). 상태와 상관없이 됩니다. 연결된 할일은 함께 빠지고, 끝나지 않은 항목이면 담당 Manager에게 「항목 삭제」 알림을 한 번 보냅니다. 이슈 폴더는 그대로. 반환: {deleted, cancelled, warnings}.",
             input_schema: json!({
                 "type": "object",
                 "properties": { "item": { "type": "string", "description": "인박스 항목 id" } },
@@ -501,7 +501,7 @@ pub fn call(state: &AppState, caller: &Caller, name: &str, args: Value) -> Resul
         "todo_remove" => crate::todo_ops::remove(state, &req_str(&args, "todo")?),
         "todo_clear" => crate::todo_ops::clear(state),
         "todo_list" => serde_json::to_value(state.todos.list()).map_err(|e| e.to_string()),
-        "inbox_delete" => crate::todo_ops::delete_item(state, &req_str(&args, "item")?, &caller.session_name),
+        "inbox_delete" => crate::todo_ops::delete_item(state, &req_str(&args, "item")?),
         "inbox_confirm_done" => {
             let id = req_str(&args, "item")?;
             let warning = crate::bridge::confirm_done(state, &id)?;
@@ -2520,15 +2520,18 @@ mod tests {
         assert!(f.state.todos.list().todos.is_empty());
     }
 
-    /// 인박스 항목 삭제 (2026-11-30): dispatcher-only `inbox_delete` archives the item, takes its
-    /// todos out and tells the owner Manager once (the underway todos named — a waiting one was
-    /// never sent) — a done item with no underway todo is deleted silently.
+    /// 인박스 항목 삭제 (2026-11-30; 기록 완전 삭제 12-02): dispatcher-only `inbox_delete`
+    /// removes the item's record (no archive copy), takes its todos out and tells the owner
+    /// Manager once (the underway todos named — a waiting one was never sent) — a done item with
+    /// no underway todo is deleted silently.
     #[test]
-    fn inbox_delete_archives_cancels_todos_and_tells_the_owner_once() {
+    fn inbox_delete_removes_the_record_cancels_todos_and_tells_the_owner_once() {
         assert!(allowed("inbox_delete", Role::Dispatcher));
         for r in [Role::Manager, Role::Handover, Role::Lead, Role::Member] {
             assert!(!allowed("inbox_delete", r), "{}", r.as_str());
         }
+        let desc = list(Role::Dispatcher).into_iter().find(|t| t.name == "inbox_delete").unwrap().description;
+        assert!(desc.contains("기록이 완전히 지워지고 되돌릴 수 없습니다") && !desc.contains("보관"), "{desc}");
         let f = fx(TWO_MANAGERS);
         let b = post(&f, "billing", "B 항목");
         let o = post(&f, "ops", "O");
@@ -2543,12 +2546,16 @@ mod tests {
         assert_eq!((r["deleted"].as_str(), r["cancelled"].as_u64()), (Some(b.as_str()), Some(2)));
         assert_eq!(r["warnings"].as_array().unwrap().len(), 0, "{r}");
         assert!(f.state.inbox.get(&b).is_none());
+        let dir = f.state.inbox.dir().to_path_buf();
+        assert!(!dir.join(format!("{b}.json")).exists(), "the record is gone");
+        let archived = std::fs::read_dir(dir.join(crate::inbox::ARCHIVE_DIR)).map(|d| d.count()).unwrap_or(0);
+        assert_eq!(archived, 0, "no archive copy");
         assert_eq!(todo_ids(&f), ["t2"], "the waiting t4 left too");
         let q = queued(&f, "billing");
         assert_eq!(q.len(), n + 1, "one notice");
         assert_eq!(
             q.last().unwrap(),
-            &format!("[AgentBoard] 인박스 항목 삭제 — 항목 {b} (billing): B 항목\n사용자가 이 항목을 삭제했다(보관). 이 항목 일은 멈춘다.\n함께 취소된 할일: t1 b1, t3 b2")
+            &format!("[AgentBoard] 인박스 항목 삭제 — 항목 {b} (billing): B 항목\n사용자가 이 항목을 삭제했다(기록 삭제). 이 항목 일은 멈춘다.\n함께 취소된 할일: t1 b1, t3 b2")
         );
         assert!(queued(&f, "dispatcher").is_empty());
         // a done item with only a waiting todo: deleted, nobody told

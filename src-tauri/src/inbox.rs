@@ -88,12 +88,16 @@ pub enum TimelineKind {
     CloseProposed { opinion: String },
     Reopened,
     Done,
-    /// Deleted (archived): the last entry of a file in `inbox/archive/` (2026-11-30).
+    /// Deleted (archived): the last entry of an old archive file in `inbox/archive/` (deleted
+    /// 2026-11-30 ~ 12-01). No longer written — a delete removes the record since 12-02 — but
+    /// kept so those files still read.
     Deleted,
 }
 
-/// Sub-folder of the inbox dir that keeps deleted items (`<id>.json`, never loaded). Moving a
-/// file back into the inbox dir restores the item at the next start.
+/// Sub-folder of the inbox dir with old archive files (`<id>.json`, items deleted 2026-11-30 ~
+/// 12-01, before a delete removed the record). Never loaded and never written any more; left as
+/// it is (user data). Moving such a file back into the inbox dir restores the item at the next
+/// start.
 pub const ARCHIVE_DIR: &str = "archive";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -487,25 +491,22 @@ impl Inbox {
         write_item(&self.dir, item)
     }
 
-    /// Delete = archive (2026-11-30): append a `deleted` entry, write the item into
-    /// [`ARCHIVE_DIR`], then remove its inbox file and drop it from memory. Any state. Returns
-    /// the item as it was before (the caller decides on notices from its state). Nothing
-    /// changes if the archive copy cannot be written; if the inbox file cannot be removed the
-    /// archive copy is taken back and the item stays.
-    pub fn delete(&self, id: &str, who: &str) -> Result<InboxItem, String> {
+    /// Delete = the record goes for good (2026-12-02; 11-30~12-01 it was archived): remove the
+    /// item's file (already missing counts as removed), then drop it from memory and publish. Any
+    /// state. No copy is kept and [`ARCHIVE_DIR`] is never touched. Returns the item as it was
+    /// (the caller decides on notices from its state). If the file cannot be removed nothing
+    /// changes and the item stays.
+    pub fn delete(&self, id: &str) -> Result<InboxItem, String> {
         let mut g = self.inner.lock().unwrap();
-        let before = g.items.get(id).ok_or_else(|| not_found(id))?.clone();
-        let mut gone = before.clone();
-        gone.timeline.push(entry(who, TimelineKind::Deleted, ""));
-        let archive = self.dir.join(ARCHIVE_DIR);
-        write_item(&archive, &gone)?;
+        if !g.items.contains_key(id) {
+            return Err(not_found(id));
+        }
         if let Err(e) = std::fs::remove_file(self.dir.join(format!("{id}.json"))) {
             if e.kind() != std::io::ErrorKind::NotFound {
-                let _ = std::fs::remove_file(archive.join(format!("{id}.json")));
                 return Err(format!("인박스 항목을 삭제할 수 없습니다: {id} — {e}"));
             }
         }
-        g.items.remove(id);
+        let before = g.items.remove(id).expect("checked above under the same lock");
         self.publish(g);
         Ok(before)
     }
@@ -1138,42 +1139,69 @@ mod tests {
         Fx { inbox, dir, last }
     }
 
-    /// 삭제 = 보관 (2026-11-30): the item file moves to `inbox/archive/<id>.json` with a
-    /// `deleted` timeline entry, leaves the list and memory, and a reload does not bring it back.
-    /// Putting the file back restores it. Any state can be deleted; an unknown id is an error.
+    /// 삭제 = 기록 완전 삭제 (12-02; 11-30~12-01 it was 보관): the item file is removed — no copy
+    /// in `inbox/archive/` — the item leaves the list and memory, and a reload does not bring it
+    /// back. Files already in the archive folder (deleted before 12-02) stay exactly as they are.
+    /// Any state can be deleted; an unknown id is an error.
     #[test]
-    fn delete_archives_the_item_file() {
+    fn delete_removes_the_record_for_good() {
         let f = fx();
         let m = mgr();
         let a = f.inbox.post(&m, new_item("지울 것")).unwrap();
         let b = f.inbox.post(&m, new_item("남길 것")).unwrap();
+        let dir = f.dir.path().join("inbox");
+        let archive = dir.join(ARCHIVE_DIR);
+        std::fs::create_dir_all(&archive).unwrap();
+        let old: &[u8] = "{\"id\":\"old\",\"note\":\"12-02 이전에 보관된 파일\"}  ".as_bytes();
+        std::fs::write(archive.join("old.json"), old).unwrap();
         let v = f.last.load(Ordering::SeqCst);
-        let gone = f.inbox.delete(&a, WHO_USER).unwrap();
+        let gone = f.inbox.delete(&a).unwrap();
         assert_eq!((gone.id.as_str(), gone.state), (a.as_str(), ItemState::New), "returns the item as it was");
         assert!(f.last.load(Ordering::SeqCst) > v, "delete emits inbox-changed");
         assert!(f.inbox.get(&a).is_none());
         assert_eq!(f.inbox.list(true).items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), [b.as_str()]);
-        let dir = f.dir.path().join("inbox");
         assert!(!dir.join(format!("{a}.json")).exists());
-        let archived: InboxItem =
-            serde_json::from_str(&std::fs::read_to_string(dir.join(ARCHIVE_DIR).join(format!("{a}.json"))).unwrap()).unwrap();
-        let last = archived.timeline.last().unwrap();
-        assert_eq!((last.kind.clone(), last.who.as_str()), (TimelineKind::Deleted, WHO_USER));
-        assert!(!dir.join(ARCHIVE_DIR).join(format!("{a}.json.tmp")).exists());
-        // a reload skips the archive folder; moving the file back restores the item
+        assert!(!archive.join(format!("{a}.json")).exists(), "no archive copy");
+        assert_eq!(std::fs::read(archive.join("old.json")).unwrap(), old, "old archive files untouched");
+        assert_eq!(std::fs::read_dir(&archive).unwrap().count(), 1, "nothing new in the archive folder");
+        // a reload skips the archive folder and does not bring the item back
         let (again, errs) = Inbox::load(dir.clone(), Arc::new(|_| {}));
         assert!(errs.is_empty(), "{errs:?}");
         assert!(again.get(&a).is_none() && again.get(&b).is_some());
-        std::fs::rename(dir.join(ARCHIVE_DIR).join(format!("{a}.json")), dir.join(format!("{a}.json"))).unwrap();
-        let (back, _) = Inbox::load(dir, Arc::new(|_| {}));
-        assert_eq!(back.get(&a).unwrap().title, "지울 것");
-        // unknown id; a done item can be deleted too, by another caller name
-        assert!(f.inbox.delete(&a, WHO_USER).unwrap_err().contains(&a));
+        assert!(again.get("old").is_none());
+        // unknown id; a done item can be deleted too
+        assert!(f.inbox.delete(&a).unwrap_err().contains(&a));
         f.inbox.propose_close(&m, &b, "끝").unwrap();
         f.inbox.confirm_done(&b).unwrap();
-        let done = f.inbox.delete(&b, "dispatcher").unwrap();
+        let done = f.inbox.delete(&b).unwrap();
         assert_eq!(done.state, ItemState::Done);
         assert!(f.inbox.list(true).items.is_empty());
+        assert!(!dir.join(format!("{b}.json")).exists());
+        assert_eq!(std::fs::read(archive.join("old.json")).unwrap(), old);
+    }
+
+    /// A delete that cannot remove the file (another program holds it without share-delete)
+    /// changes nothing: the item stays in memory and on disk, nothing is published, no archive
+    /// copy is made, and the error names the item. Once released, the delete goes through.
+    #[cfg(windows)]
+    #[test]
+    fn delete_that_cannot_remove_the_file_keeps_the_item() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let f = fx();
+        let id = f.inbox.post(&mgr(), new_item("x")).unwrap();
+        let dir = f.dir.path().join("inbox");
+        let path = dir.join(format!("{id}.json"));
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        let v = f.last.load(Ordering::SeqCst);
+        let e = f.inbox.delete(&id).unwrap_err();
+        assert!(e.contains(&id) && e.contains("삭제할 수 없습니다"), "{e}");
+        assert!(f.inbox.get(&id).is_some());
+        assert_eq!(f.last.load(Ordering::SeqCst), v, "nothing published");
+        drop(lock);
+        assert!(path.exists());
+        assert!(!dir.join(ARCHIVE_DIR).exists(), "no archive copy either");
+        f.inbox.delete(&id).unwrap();
+        assert!(!path.exists() && f.inbox.get(&id).is_none());
     }
 
     #[test]

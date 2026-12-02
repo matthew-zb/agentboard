@@ -22,6 +22,7 @@ import {
   markUnknownOwners,
   splitTodoInput,
   closeConfirmText,
+  deleteConfirmText,
 } from './inbox-logic.js';
 import { fileModeKey } from './docview-logic.js';
 import { CONFIRM_ENDS_TODOS, todosEndedByConfirm } from './todo-logic.js';
@@ -550,13 +551,10 @@ export function mountInbox() {
     delete: () =>
       withItem('delete', '', (item) =>
         flow(async () => {
-          const open = item.state !== 'done';
-          const msg =
-            `'${item.title}' 항목을 삭제할까요?\n보관 폴더(.agentboard\\inbox\\archive)로 옮겨 목록에서 빠집니다(파일을 되돌리면 복구).` +
-            (open ? '\n연결된 할일도 함께 빠지고 담당 Manager에게 알립니다.' : '');
+          const msg = deleteConfirmText(item.title, item.state !== 'done');
           if (!(await deps.confirm(msg, { enterYes: false }))) return;
           const warnings = await api.inboxDelete(item.id);
-          deps.toast('삭제했습니다(보관)', 'info');
+          deps.toast('삭제했습니다', 'info');
           for (const w of warnings || []) deps.toast(w);
         }),
       ),

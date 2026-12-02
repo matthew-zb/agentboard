@@ -630,7 +630,8 @@ fn inbox_confirm_done(state: State<'_, AppState>, id: String) -> Result<Option<S
     bridge::confirm_done(&state, &id)
 }
 
-/// The user deletes an item from the inbox applet (2026-11-30): archived, its todos out, the
+/// The user deletes an item from the inbox applet (2026-11-30): its record removed for good
+/// (12-02, no archive copy), its todos out, the
 /// owner Manager told when it was not done. Returns Korean warnings (the deletion stands).
 #[tauri::command]
 fn inbox_delete(state: State<'_, AppState>, id: String) -> Result<Vec<String>, String> {
@@ -638,7 +639,7 @@ fn inbox_delete(state: State<'_, AppState>, id: String) -> Result<Vec<String>, S
 }
 
 pub(crate) fn inbox_delete_in(state: &AppState, id: &str) -> Result<Vec<String>, String> {
-    let r = todo_ops::delete_item(state, id, inbox::WHO_USER)?;
+    let r = todo_ops::delete_item(state, id)?;
     Ok(r["warnings"].as_array().map(|a| a.iter().filter_map(|w| w.as_str().map(String::from)).collect()).unwrap_or_default())
 }
 

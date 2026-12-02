@@ -191,6 +191,17 @@ export function closeConfirmText(title, endedTodos, state) {
   return `'${title}' 항목을 완료로 바꿀까요?\n${early}${n > 0 ? `끝나지 않은 할일 ${n}건도 완료됩니다.\n` : ''}담당 Manager에게 알립니다.`;
 }
 
+/**
+ * 「삭제 (d)」 dialog (12-02: the record goes for good, no archive copy). `open` = the item is not
+ * done — its todos leave too and the owner Manager is told.
+ */
+export function deleteConfirmText(title, open) {
+  return (
+    `'${title}' 항목을 삭제할까요?\n기록이 완전히 지워지고 되돌릴 수 없습니다.` +
+    (open ? '\n연결된 할일도 함께 빠지고 담당 Manager에게 알립니다.' : '')
+  );
+}
+
 /** 경로: how the item reached its owner. */
 export function routeText(item) {
   if (item.source === 'app') return `앱 → ${ownerLabel(item)}`;
