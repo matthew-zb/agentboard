@@ -712,7 +712,7 @@ configurePanes({
 });
 configureInbox({ toast, confirm, promptText, choose, onOpenFile: openDoc, pickFiles });
 configureDocView({ toast, prompt, choose });
-configureMemo({ render: renderMarkdown, loadImages, confirm, toast });
+configureMemo({ render: renderMarkdown, loadImages, confirm, toast, choose });
 // Enter / double-click on a dashboard row focuses that pane (a user action, queued like keys)
 configureDashboard({ jump: (cmd) => enqueue(() => execute([cmd])), toast });
 // Enter on a todo card: focus the inbox applet of that tab and open the item there (a user

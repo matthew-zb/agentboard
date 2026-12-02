@@ -10,7 +10,8 @@
 // notice and keeps the draft — saving then overwrites (last writer wins; the backend keeps one
 // backup in .agentboard/memo.bak).
 // Keys come from the applet element (bubble phase): app shortcuts (Alt+…) are taken by the key
-// router first and keep working while editing (the draft stays in the textarea).
+// router first and keep working while editing (the draft stays in the textarea). In the read
+// view f picks a link from a list (12-02) and does what a click does: http(s) only.
 // vi editing (spec §8, V3 b — only when config.json "memo": {"vi": true}, read with memo_settings at
 // mount and again on `config-reloaded`):
 // e opens the editor in normal mode — the textarea read-only, the character under the cursor
@@ -25,7 +26,7 @@ import * as api from './api.js';
 import { splitMemo, joinMemo, memoEol, normalizeEol, memoKeyAction } from './memo-logic.js';
 import { createVi, viKey, viKeyFromEvent, viLeaveInsert, viCommand, viSearch, viReload, viPending } from './vi-logic.js';
 import { isFocusTrapKey } from './inbox-logic.js';
-import { LINK_SELECTOR, resolveDocLink } from './docview-logic.js';
+import { LINK_SELECTOR, resolveDocLink, linkHref, docLinks, linkChoices } from './docview-logic.js';
 
 const LINE_PX = 40;
 export const MEMO_NOTICE = '외부에서 바뀜 — 저장하면 덮어씀(Esc: 취소하고 다시 읽기)';
@@ -38,10 +39,11 @@ const deps = {
   loadImages: () => {}, // (rel, images, alive): docview.js loadImages
   confirm: async () => false,
   toast: (m) => console.error('[agentboard]', m),
+  choose: async () => null, // (title, options) → value | null: the 「링크 열기」 list (f, 12-02)
   vi: null, // tests: a fixed `() => bool`; null = follow memo_settings (spec §8 V3 b)
 };
 
-/** `{render, loadImages, confirm(msg, opts), toast(msg, kind?)}` (app.js). */
+/** `{render, loadImages, confirm(msg, opts), toast(msg, kind?), choose(title, options)}` (app.js). */
 export function configureMemo(d) {
   Object.assign(deps, d);
 }
@@ -118,7 +120,7 @@ export function mountMemo(paneId) {
     notice.classList.toggle('hidden', !(editing && st.external));
     notice.textContent = st.vi ? MEMO_NOTICE_VI : MEMO_NOTICE;
     viBar.classList.toggle('hidden', !(editing && st.vi));
-    hint.textContent = !editing ? 'e 편집 · r 다시 읽기' : st.vi ? ':w 저장 · :wq 저장하고 닫기 · :q! 버리기 · :r 다시 읽기' : 'Ctrl+Enter 저장 · Esc 취소';
+    hint.textContent = !editing ? 'e 편집 · r 다시 읽기 · f 링크' : st.vi ? ':w 저장 · :wq 저장하고 닫기 · :q! 버리기 · :r 다시 읽기' : 'Ctrl+Enter 저장 · Esc 취소';
     btns.replaceChildren(
       ...(editing
         ? [button('save', '저장', 'Ctrl+Enter'), button('cancel', '취소', 'Esc')]
@@ -432,7 +434,33 @@ export function mountMemo(paneId) {
     },
     save,
     cancel,
+    links,
   };
+
+  /** f (read view): the memo's links in a list; the chosen one goes where a click would. */
+  async function links() {
+    if (st.mode !== 'read' || st.asking) return;
+    const choices = linkChoices(docLinks(content));
+    if (!choices.length) {
+      deps.toast('메모에 링크가 없습니다', 'info');
+      return;
+    }
+    st.asking = true;
+    let href = null;
+    try {
+      href = await deps.choose('링크 열기 — ↑↓ · Enter · Esc', choices);
+    } finally {
+      st.asking = false;
+    }
+    if (href != null && !st.disposed && !followLink(href)) deps.toast('메모에서는 http/https 링크만 엽니다', 'info');
+  }
+
+  /** A memo link (click or f): http(s) → the system browser (true); anything else is not opened. */
+  function followLink(href) {
+    const r = resolveDocLink(st.path, href);
+    if (r.type === 'external') api.docOpenUrl(r.url).catch((err) => deps.toast(err));
+    return r.type === 'external';
+  }
 
   const onKey = (e) => {
     if (e.defaultPrevented) return; // the app key router / an overlay owns it
@@ -464,9 +492,7 @@ export function mountMemo(paneId) {
     if (!a || !content.contains(a)) return;
     e.preventDefault();
     if (e.type !== 'click' || e.button !== 0) return;
-    const href = a.getAttribute('href') ?? (a.getAttributeNS ? a.getAttributeNS('http://www.w3.org/1999/xlink', 'href') : null);
-    const r = resolveDocLink(st.path, href);
-    if (r.type === 'external') api.docOpenUrl(r.url).catch((err) => deps.toast(err));
+    followLink(linkHref(a));
   };
   const onDbl = (e) => {
     if (st.mode === 'read' && content.contains(e.target)) edit();

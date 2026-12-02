@@ -76,6 +76,11 @@ test('memo key map: e/r in read, Ctrl+Enter/Esc in edit, IME and modifiers ignor
   assert.equal(memoKeyAction(key('KeyH', { altKey: true }), 'read'), null);
   assert.equal(memoKeyAction(key('Enter', { ctrlKey: true, altKey: true }), 'edit'), null);
   assert.equal(memoKeyAction(null, 'read'), null);
+  // f = 링크 고르기 (12-02, audit A3): read view only, plain f, not repeated
+  assert.equal(memoKeyAction(key('KeyF'), 'read'), 'links');
+  assert.equal(memoKeyAction(key('KeyF', { shiftKey: true }), 'read'), null);
+  assert.equal(memoKeyAction(key('KeyF', { repeat: true }), 'read'), null);
+  assert.equal(memoKeyAction(key('KeyF'), 'edit'), null, 'typing in the editor');
 });
 
 // ---------------------------------------------------------------- MF2: the applet (fake DOM)
@@ -151,6 +156,11 @@ function fakeDocument() {
       },
       closest() {
         return null;
+      },
+      // links only (the memo asks for LINK_SELECTOR): <a> elements below this one, in order
+      querySelectorAll() {
+        const below = (e) => (e.children || []).flatMap((c) => [c, ...below(c)]);
+        return below(this).filter((e) => e.tagName === 'A');
       },
       focus() {
         doc.activeElement = this;
@@ -653,5 +663,73 @@ test('vi follows memo_settings: read at mount, again on config-reloaded', async 
   t.emit('config-reloaded', null);
   await settle();
   assert.equal(t.cmds('memo_settings').length, 2, 'not after dispose');
+  teardown();
+});
+
+test('memo f (read view, 12-02 audit A3): pick a link — http(s) opens in the browser, others only say so', async () => {
+  const t = setup(HEADER + BODY);
+  const asked = [];
+  let pick = 'https://github.com/x/y/pull/1';
+  configureMemo({
+    render: async () => {
+      const d = document.createElement('div');
+      const a = (text, href) => {
+        const e = document.createElement('a');
+        e.textContent = text;
+        e.setAttribute('href', href);
+        return e;
+      };
+      d.append(a('PR', 'https://github.com/x/y/pull/1'), a('설치', 'docs/01-install.md'), a('PR', 'https://github.com/x/y/pull/1'));
+      return { frag: d, images: [] };
+    },
+    choose: async (title, options) => (asked.push([title, options]), pick),
+  });
+  const m = mountMemo('p-memo');
+  await settle();
+  assert.ok(press(m.el, 'KeyF').defaultPrevented);
+  await settle();
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0][0], '링크 열기 — ↑↓ · Enter · Esc');
+  assert.deepEqual(asked[0][1], [
+    { label: 'PR', hint: 'https://github.com/x/y/pull/1', value: 'https://github.com/x/y/pull/1' },
+    { label: '설치', hint: 'docs/01-install.md', value: 'docs/01-install.md' },
+  ]);
+  assert.deepEqual(t.cmds('doc_open_url'), [['doc_open_url', { url: 'https://github.com/x/y/pull/1' }]]);
+  // a non-http link: nothing opens (as a click), the memo says why
+  pick = 'docs/01-install.md';
+  press(m.el, 'KeyF');
+  await settle();
+  assert.equal(t.cmds('doc_open_url').length, 1);
+  assert.equal(t.toasts.at(-1), '메모에서는 http/https 링크만 엽니다');
+  // Esc in the list: nothing
+  pick = null;
+  const n = t.toasts.length;
+  press(m.el, 'KeyF');
+  await settle();
+  assert.equal(t.cmds('doc_open_url').length, 1);
+  assert.equal(t.toasts.length, n);
+  // editing: f is typing, no list
+  press(m.el, 'KeyE');
+  await settle();
+  press(byClass(m.el, 'memo-edit'), 'KeyF');
+  await settle();
+  assert.equal(asked.length, 3);
+  m.dispose();
+  configureMemo({ choose: async () => null });
+  teardown();
+});
+
+test('memo f with no links says so', async () => {
+  const t = setup(HEADER + BODY);
+  const asked = [];
+  configureMemo({ choose: async (title, options) => (asked.push(options), null) });
+  const m = mountMemo('p-memo');
+  await settle();
+  press(m.el, 'KeyF');
+  await settle();
+  assert.equal(asked.length, 0);
+  assert.equal(t.toasts.at(-1), '메모에 링크가 없습니다');
+  m.dispose();
+  configureMemo({ choose: async () => null });
   teardown();
 });
