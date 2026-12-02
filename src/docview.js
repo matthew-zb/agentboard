@@ -119,7 +119,30 @@ function engine() {
 
 let mermaidPromise = null;
 
-/** The mermaid IIFE build (≈3.5 MB), injected once on first use; securityLevel 'strict'. */
+/** Mermaid's theme for `<html data-theme>` (plan 261202 상태바버튼 §1.3): light → default, else dark. */
+export function mermaidTheme(dataTheme) {
+  return dataTheme === 'light' ? { theme: 'default', darkMode: false } : { theme: 'dark', darkMode: true };
+}
+
+/**
+ * One MutationObserver on `root`'s data-theme: `onChange()` only when the mermaid theme flips (an
+ * unset attribute counts as dark). Returns the observer, or null without MutationObserver (Node).
+ */
+export function watchMermaidTheme(root, onChange, MO = globalThis.MutationObserver) {
+  if (typeof MO !== 'function') return null;
+  let last = mermaidTheme(root.dataset.theme).theme;
+  const mo = new MO(() => {
+    const now = mermaidTheme(root.dataset.theme).theme;
+    if (now === last) return;
+    last = now;
+    onChange();
+  });
+  mo.observe(root, { attributes: true, attributeFilter: ['data-theme'] });
+  return mo;
+}
+
+/** The mermaid IIFE build (≈3.5 MB), injected once on first use; securityLevel 'strict'. Initialized
+ *  with the theme of the moment; a theme change drops the promise so the next use initializes again. */
 function loadMermaid() {
   if (!mermaidPromise) {
     mermaidPromise = new Promise((resolve, reject) => {
@@ -137,8 +160,7 @@ function loadMermaid() {
         // labels as SVG text: no foreignObject HTML (DOMPurify drops foreignObject anyway)
         htmlLabels: false,
         flowchart: { htmlLabels: false },
-        theme: 'dark',
-        darkMode: true,
+        ...mermaidTheme(document.documentElement.dataset.theme),
         fontFamily: '"Segoe UI", "Malgun Gothic", sans-serif',
       });
       return m;
@@ -371,8 +393,17 @@ export function configureDocView(d) {
 
 const views = new Map(); // paneId → view
 let unlisten = null;
+let themeWatch = null;
 
 function listen() {
+  // the theme (status bar ☀/🌙): mermaid initializes again and every open document redraws
+  // (v.changed() = reload, scroll kept). Made once, on first use; kept for the page's life.
+  if (!themeWatch) {
+    themeWatch = watchMermaidTheme(document.documentElement, () => {
+      mermaidPromise = null;
+      for (const v of views.values()) v.changed();
+    });
+  }
   if (unlisten) return;
   unlisten = api.on('doc-changed', (p) => {
     const v = p && views.get(p.paneId);
