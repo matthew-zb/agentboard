@@ -83,7 +83,7 @@ const ACTIONS = [
   ['todo', '할일로 (i)'],
   ['save', '자료 저장 (s)'],
   ['issue', '이슈 등록 (u)'],
-  ['close', '종료 확인 (c)'],
+  ['close', '종료 (c)'],
   ['delete', '삭제 (d)'],
 ];
 
@@ -533,14 +533,14 @@ export function mountInbox() {
         }),
       ),
     close: () =>
-      withItem('close', '종료 제안된 항목만 종료 확인할 수 있습니다', (item) =>
+      withItem('close', '이미 완료된 항목입니다', (item) =>
         flow(async () => {
           // the confirm also ends the item's unfinished todos (policy ②): say how many — read
           // fresh (todo_list, remote rpc too); unreadable → the dialog without that line
           const ended = CONFIRM_ENDS_TODOS
             ? await api.todoList().then((r) => todosEndedByConfirm(r && r.todos, item.id), () => null)
             : 0;
-          const ok = await deps.confirm(closeConfirmText(item.title, ended), { enterYes: false });
+          const ok = await deps.confirm(closeConfirmText(item.title, ended, item.state), { enterYes: false });
           if (!ok) return;
           const warning = await api.inboxConfirmDone(item.id);
           deps.toast('완료로 바꿨습니다', 'info');

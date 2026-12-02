@@ -118,13 +118,13 @@ test('keyAction maps plain keys by code; modifiers, composing and repeats of one
   assert.equal(keyAction(key('Space', { shiftKey: true })), null);
 });
 
-test('canDo: c only for close_proposed; nothing but viewing on done items', () => {
+test('canDo: c (종료) on any open item (직접 종료, 12-02); nothing but viewing on done items', () => {
   const np = item('10:00', 'new', false);
   const ip = item('10:00', 'in_progress', true);
   const cp = item('10:00', 'close_proposed', true);
   const dn = item('10:00', 'done', true);
-  for (const it of [np, ip, dn]) assert.equal(canDo('close', it), false, it.state);
-  assert.equal(canDo('close', cp), true);
+  for (const it of [np, ip, cp]) assert.equal(canDo('close', it), true, it.state);
+  assert.equal(canDo('close', dn), false);
   for (const a of ['todo', 'save', 'issue']) {
     assert.equal(canDo(a, np), true, a);
     assert.equal(canDo(a, cp), true, a);
@@ -300,7 +300,7 @@ test('close proposals stay easy to find without moving up: badge, bar, bold and 
   assert.equal(part(buildList(fakeDoc(), rows.slice(0, 2), {}), 'inbox-proposed'), undefined, 'none: no note');
 });
 
-test('detail buttons follow canDo (c only when close_proposed) and show their keys', () => {
+test('detail buttons follow canDo (c on any open item, not done) and show their keys', () => {
   const doc = fakeDoc();
   const d = buildDetail(doc, item('10:00', 'in_progress', true), { focused: false });
   const btns = all(d).filter((e) => e.tagName === 'BUTTON');
@@ -308,7 +308,10 @@ test('detail buttons follow canDo (c only when close_proposed) and show their ke
   assert.deepEqual(Object.keys(byAction).sort(), ['close', 'delete', 'issue', 'read', 'save', 'todo']);
   assert.equal(byAction.delete.disabled, false);
   assert.equal(byAction.delete.textContent, '삭제 (d)');
-  assert.equal(byAction.close.disabled, true);
+  assert.equal(byAction.close.disabled, false);
+  assert.equal(byAction.close.textContent, '종료 (c)');
+  const done = all(buildDetail(fakeDoc(), item('10:00', 'done', true), {})).find((e) => e.dataset && e.dataset.action === 'close');
+  assert.equal(done.disabled, true);
   assert.equal(byAction.todo.disabled, false);
   assert.equal(byAction.todo.textContent, '할일로 (i)');
   // 읽음 (Space) first; on a read item it turns the bold back on
@@ -417,4 +420,22 @@ test('종료 확인 (c) dialog: 「끝나지 않은 할일 N건도 완료됩니�
   const plain = "'정산 배치' 항목을 완료로 바꿀까요?\n담당 Manager에게 알립니다.";
   assert.equal(closeConfirmText('정산 배치', 0), plain, 'no unfinished todo: the dialog as before');
   assert.equal(closeConfirmText('정산 배치', null), plain, 'todo list unread: the dialog as before');
+});
+
+test('종료 (c) dialog before a close proposal: 「종료 제안 전입니다 — 그래도 종료합니다.」 as the second line (12-02)', () => {
+  const note = '종료 제안 전입니다 — 그래도 종료합니다.';
+  for (const s of ['new', 'in_progress']) {
+    assert.equal(
+      closeConfirmText('t', 0, s),
+      `'t' 항목을 완료로 바꿀까요?\n${note}\n담당 Manager에게 알립니다.`,
+      s,
+    );
+  }
+  assert.equal(
+    closeConfirmText('t', 2, 'new'),
+    `'t' 항목을 완료로 바꿀까요?\n${note}\n끝나지 않은 할일 2건도 완료됩니다.\n담당 Manager에게 알립니다.`,
+    'the todo and Manager lines as they were',
+  );
+  assert.ok(!closeConfirmText('t', 0, 'close_proposed').includes(note));
+  assert.equal(closeConfirmText('t', 0, 'close_proposed'), "'t' 항목을 완료로 바꿀까요?\n담당 Manager에게 알립니다.");
 });

@@ -367,7 +367,7 @@ fn implemented() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "inbox_confirm_done",
-            description: "사용자가 그 항목의 종료를 확인했다고 이 창에서 말할 때만 씁니다(앱 인박스의 「종료 확인 (c)」와 같은 일). 종료 제안된 항목만 완료로 바뀌고, 그 밖의 상태는 거부합니다. 집중근무 중 들어온 항목은 사용자 인박스에 보이지 않으니 이 도구로 받습니다. 바뀐 뒤 앱이 이 창에 「[AgentBoard] 인박스 종료 확인 …」 알림을 보내니 평소처럼 담당 Manager에게 전달합니다. 반환: {item, state, warning?}.",
+            description: "사용자가 그 항목을 종료하라고 이 창에서 말할 때만 씁니다(앱 인박스 「종료 (c)」와 같은 일). 종료 제안 전이어도 완료로 바뀝니다(완료된 항목은 거부). 그 항목의 끝나지 않은 할일도 완료됩니다. 집중근무 중 들어온 항목은 사용자 인박스에 보이지 않으니 이 도구로 받습니다. 바뀐 뒤 앱이 이 창에 「[AgentBoard] 인박스 종료 확인 …」 알림을 보내니 평소처럼 담당 Manager에게 전달합니다. 반환: {item, state, warning?}.",
             input_schema: json!({
                 "type": "object",
                 "properties": { "item": { "type": "string", "description": "인박스 항목 id" } },
@@ -2563,24 +2563,28 @@ mod tests {
         assert!(f.call("billing", "inbox_delete", json!({"item": b})).unwrap_err().contains("inbox_delete"));
     }
 
-    /// 종료 확인을 사용자 말로 (2026-12-01, expense 항목): dispatcher-only `inbox_confirm_done`
-    /// does what the inbox's 「종료 확인 (c)」 does — `close_proposed` → `done` (recorded as the
-    /// user's), the usual 「인박스 종료 확인」 notice to the dispatcher for the owner — and
-    /// refuses every other state, like the app.
+    /// 종료를 사용자 말로 (2026-12-01, expense 항목; 직접 종료 12-02): dispatcher-only
+    /// `inbox_confirm_done` does what the inbox's 「종료 (c)」 does — any open state → `done`
+    /// (recorded as the user's), the item's unfinished todos done too, one 「인박스 종료 확인」
+    /// notice to the dispatcher for the owner (「종료 제안 전」 when the Manager had not proposed)
+    /// — and refuses a done item.
     #[test]
-    fn inbox_confirm_done_is_the_users_close_confirmation_through_the_dispatcher() {
+    fn inbox_confirm_done_is_the_users_close_through_the_dispatcher() {
         assert!(allowed("inbox_confirm_done", Role::Dispatcher));
         for r in [Role::Manager, Role::Handover, Role::Lead, Role::Member] {
             assert!(!allowed("inbox_confirm_done", r), "{}", r.as_str());
         }
+        let desc = list(Role::Dispatcher).into_iter().find(|t| t.name == "inbox_confirm_done").unwrap().description;
+        assert!(desc.contains("「종료 (c)」") && desc.contains("종료 제안 전이어도 완료로 바뀝니다"), "{desc}");
+        assert!(!desc.contains("종료 제안된 항목만"), "{desc}");
         let f = fx(TWO_MANAGERS);
         let b = post(&f, "billing", "B 항목");
-        // not proposed yet: refused, nothing recorded or sent
-        let e = f.call("dispatcher", "inbox_confirm_done", json!({"item": b})).unwrap_err();
-        assert!(e.contains("종료 제안"), "{e}");
+        let o = post(&f, "ops", "O 항목");
+        add_todo(&f, "billing", "b1", &b);
+        add_todo(&f, "billing", "b2", &b);
+        add_todo(&f, "ops", "o1", &o);
+        // not proposed yet (new, todos waiting): closed all the same
         assert_eq!(f.state.inbox.get(&b).unwrap().state, ItemState::New);
-        assert!(queued(&f, "dispatcher").is_empty());
-        f.call("billing", "inbox_propose_close", json!({"item": b, "final_opinion": "끝"})).unwrap();
         let r = f.call("dispatcher", "inbox_confirm_done", json!({"item": b})).unwrap();
         assert_eq!(r, json!({"item": b, "state": "done"}));
         let it = f.state.inbox.get(&b).unwrap();
@@ -2588,11 +2592,21 @@ mod tests {
         assert!(it.read);
         let last = it.timeline.last().unwrap();
         assert_eq!((last.who.as_str(), &last.kind), (crate::inbox::WHO_USER, &TimelineKind::Done));
+        assert_eq!([todo_state(&f, "t1"), todo_state(&f, "t2")], [TodoState::Done, TodoState::Done], "its open todos end too");
+        assert_eq!(todo_state(&f, "t3"), TodoState::Waiting, "another item's todo stays");
         let q = queued(&f, "dispatcher");
-        assert_eq!(q.len(), 1, "the app's own close notice, as after 「종료 확인 (c)」");
+        assert_eq!(q.len(), 1, "the app's own close notice, as after 「종료 (c)」");
         assert!(q[0].contains("인박스 종료 확인") && q[0].contains(&b) && q[0].contains("@billing"), "{}", q[0]);
-        // done already, unknown id, wrong role, missing argument
-        assert!(f.call("dispatcher", "inbox_confirm_done", json!({"item": b})).unwrap_err().contains("종료 제안"));
+        assert!(q[0].contains("사용자가 종료 처리했다(종료 제안 전)"), "{}", q[0]);
+        // proposed: the usual wording
+        f.call("ops", "inbox_propose_close", json!({"item": o, "final_opinion": "끝"})).unwrap();
+        f.call("dispatcher", "inbox_confirm_done", json!({"item": o})).unwrap();
+        let q = queued(&f, "dispatcher");
+        assert_eq!(q.len(), 2);
+        assert!(q[1].contains("사용자가 종료를 확인했다") && !q[1].contains("종료 제안 전"), "{}", q[1]);
+        // done already: refused, nothing sent; unknown id, wrong role, missing argument
+        assert_eq!(f.call("dispatcher", "inbox_confirm_done", json!({"item": b})).unwrap_err(), "이미 완료된 항목입니다");
+        assert_eq!(queued(&f, "dispatcher").len(), 2);
         assert!(f.call("dispatcher", "inbox_confirm_done", json!({"item": "20990101-000000-0000"})).is_err());
         assert!(f.call("billing", "inbox_confirm_done", json!({"item": b})).unwrap_err().contains("inbox_confirm_done"));
         assert!(f.call("dispatcher", "inbox_confirm_done", json!({})).unwrap_err().contains("item"));

@@ -601,17 +601,18 @@ pub fn notify_files_saved(state: &AppState, id: &str, files: &[String]) -> Resul
     send(state, &disp, &msg)
 }
 
-/// `inbox_confirm_done`: `close_proposed` → `done` (Err otherwise); with
-/// [`crate::todo_ops::CONFIRM_ENDS_TODOS`] the item's open todos (waiting ones too) end as well,
-/// silently; then tell the owner Manager via the dispatcher. The item stays done if the todos or
-/// the notice fail; the returned warning says so (`Ok(None)` = all done, notice queued).
+/// `inbox_confirm_done`: any open state → `done` (직접 종료, 2026-12-02; Err for a done item);
+/// with [`crate::todo_ops::CONFIRM_ENDS_TODOS`] the item's open todos (waiting ones too) end as
+/// well, silently; then tell the owner Manager via the dispatcher (「종료 제안 전」 when it had not
+/// proposed). The item stays done if the todos or the notice fail; the returned warning says so
+/// (`Ok(None)` = all done, notice queued).
 pub fn confirm_done(state: &AppState, id: &str) -> Result<Option<String>, String> {
     confirm_done_with(state, id, crate::todo_ops::CONFIRM_ENDS_TODOS)
 }
 
 /// [`confirm_done`] with the policy given (tests cover both values).
 pub(crate) fn confirm_done_with(state: &AppState, id: &str, end_todos: bool) -> Result<Option<String>, String> {
-    state.inbox.confirm_done(id)?;
+    let was = state.inbox.confirm_done(id)?;
     let mut warnings = Vec::new();
     if end_todos {
         if let Err(e) = state.todos.finish_item(id, chrono::Local::now()) {
@@ -622,7 +623,7 @@ pub(crate) fn confirm_done_with(state: &AppState, id: &str, end_todos: bool) -> 
         let it = state.inbox.get(id).ok_or_else(|| format!("인박스 항목을 찾을 수 없습니다: {id}"))?;
         let owner = owner_session(state, &it)?;
         let disp = dispatcher_pane(state)?;
-        send(state, &disp, &inbox::done_message(&it, &owner))
+        send(state, &disp, &inbox::done_message(&it, &owner, was))
     })();
     if let Err(e) = notice {
         warnings.push(format!("완료로 바꿨지만 담당 Manager에게 알리지 못했습니다 — {e}"));

@@ -4,8 +4,9 @@
 //! file, e.g. an indexer or sync client — this wait happens under the item lock).
 //!
 //! # Item lifecycle
-//! `new` → `in_progress` → `close_proposed` → `done`. Only the user (Tauri command
-//! [`Inbox::confirm_done`]) moves an item to `done`, and only from `close_proposed`. Adding a
+//! `new` → `in_progress` → `close_proposed` → `done`. Only the user (Tauri command / dispatcher
+//! tool `inbox_confirm_done`, [`Inbox::confirm_done`]) moves an item to `done`, from any open
+//! state — a Manager's close proposal is not required (직접 종료, 2026-12-02). Adding a
 //! todo (`todo_add`, [`Inbox::todo_added`]) only records it; starting one (`todo_start`,
 //! [`Inbox::todo_started`]) moves `new`/`close_proposed` to `in_progress` (from
 //! `close_proposed` it records `reopened` first). `done` is final.
@@ -429,12 +430,15 @@ pub fn files_saved_message(it: &InboxItem, files: &[String]) -> String {
 }
 
 /// After `inbox_confirm_done` → dispatcher (spec §5 "완료로 전환, 담당 Manager에게 알림").
-pub fn done_message(it: &InboxItem, owner_session: &str) -> String {
-    format!(
-        "{}\n사용자가 종료를 확인했다. 담당 Manager(@{})에게 알려라.",
-        head("인박스 종료 확인", it),
-        one_line(owner_session)
-    )
+/// `was` = the item's state before it became done: a close the Manager had not proposed yet
+/// says so (직접 종료, 2026-12-02).
+pub fn done_message(it: &InboxItem, owner_session: &str, was: ItemState) -> String {
+    let what = if was == ItemState::CloseProposed {
+        "사용자가 종료를 확인했다."
+    } else {
+        "사용자가 종료 처리했다(종료 제안 전)."
+    };
+    format!("{}\n{what} 담당 Manager(@{})에게 알려라.", head("인박스 종료 확인", it), one_line(owner_session))
 }
 
 impl Inbox {
@@ -796,17 +800,22 @@ impl Inbox {
         })
     }
 
-    /// The user confirms a proposed close: `close_proposed` → `done` (the only way to `done`).
-    pub fn confirm_done(&self, id: &str) -> Result<(), String> {
+    /// The user closes an item (the only way to `done`): any open state — new, in_progress or
+    /// close_proposed (직접 종료, 2026-12-02) — becomes `done`; a done item is refused. Returns
+    /// the state it had (the notice says whether the Manager had proposed the close).
+    pub fn confirm_done(&self, id: &str) -> Result<ItemState, String> {
+        let mut was = None;
         self.update(id, |it| {
-            if it.state != ItemState::CloseProposed {
-                return Err("종료 제안된 항목만 완료할 수 있습니다".into());
+            if it.state == ItemState::Done {
+                return Err("이미 완료된 항목입니다".into());
             }
+            was = Some(it.state);
             it.state = ItemState::Done;
             it.timeline.push(entry(WHO_USER, TimelineKind::Done, ""));
             it.read = true;
             Ok(true)
-        })
+        })?;
+        Ok(was.expect("set by the update"))
     }
 
     pub fn mark_read(&self, id: &str) -> Result<(), String> {
@@ -1182,11 +1191,9 @@ mod tests {
         let parts: Vec<&str> = id.split('-').collect();
         assert_eq!((parts.len(), parts[0].len(), parts[1].len(), parts[2].len()), (3, 8, 6, 4), "{id}");
 
-        // done only from close_proposed, and only through the user path
-        assert!(f.inbox.confirm_done(&id).unwrap_err().contains("종료 제안"));
+        // done only through the user path (any open state: confirm_done_closes_any_open_state)
         f.inbox.todo_started(&id, "금액").unwrap();
         assert_eq!(f.inbox.get(&id).unwrap().state, ItemState::InProgress);
-        assert!(f.inbox.confirm_done(&id).is_err());
         f.inbox.propose_close(&m, &id, "환불 완료, 종료해도 됨").unwrap();
         let it = f.inbox.get(&id).unwrap();
         assert_eq!(it.state, ItemState::CloseProposed, "a Manager can only propose");
@@ -1216,7 +1223,7 @@ mod tests {
         assert!(f.inbox.note(&m, &id, "x").is_err());
         assert!(f.inbox.todo_added(&id, "x", "").is_err());
         assert!(f.inbox.todo_started(&id, "x").is_err());
-        assert!(f.inbox.confirm_done(&id).is_err());
+        assert_eq!(f.inbox.confirm_done(&id).unwrap_err(), "이미 완료된 항목입니다");
         // list hides done unless asked
         assert!(f.inbox.list(false).items.is_empty());
         assert_eq!(f.inbox.list(true).items.len(), 1);
@@ -1224,6 +1231,43 @@ mod tests {
         let (again, errs) = Inbox::load(f.dir.path().join("inbox"), Arc::new(|_| {}));
         assert!(errs.is_empty());
         assert_eq!(again.get(&id).unwrap(), it);
+    }
+
+    /// 직접 종료 (12-02): the user closes an item in any open state — new, in_progress or
+    /// close_proposed → done (「나 · 완료」, read) — and gets back the state it had (the notice
+    /// wording depends on it); a done item is refused with nothing written.
+    #[test]
+    fn confirm_done_closes_any_open_state() {
+        let f = fx();
+        let m = mgr();
+        let n = f.inbox.post(&m, new_item("새 것")).unwrap();
+        let p = f.inbox.post(&m, new_item("진행 중인 것")).unwrap();
+        f.inbox.todo_started(&p, "할일").unwrap();
+        let c = f.inbox.post(&m, new_item("제안된 것")).unwrap();
+        f.inbox.propose_close(&m, &c, "끝").unwrap();
+        for (id, was) in [(&n, ItemState::New), (&p, ItemState::InProgress), (&c, ItemState::CloseProposed)] {
+            f.inbox.mark_unread(id).unwrap();
+            assert_eq!(f.inbox.get(id).unwrap().state, was);
+            let v = f.last.load(Ordering::SeqCst);
+            assert_eq!(f.inbox.confirm_done(id).unwrap(), was, "returns the state it had");
+            assert!(f.last.load(Ordering::SeqCst) > v, "emits inbox-changed");
+            let it = f.inbox.get(id).unwrap();
+            assert_eq!((it.state, it.read), (ItemState::Done, true), "{was:?}");
+            let last = it.timeline.last().unwrap();
+            assert_eq!((last.kind.clone(), last.who.as_str()), (TimelineKind::Done, WHO_USER));
+            // done already: refused, nothing written or emitted
+            let (len, v) = (it.timeline.len(), f.last.load(Ordering::SeqCst));
+            assert_eq!(f.inbox.confirm_done(id).unwrap_err(), "이미 완료된 항목입니다");
+            assert_eq!(f.inbox.get(id).unwrap().timeline.len(), len);
+            assert_eq!(f.last.load(Ordering::SeqCst), v);
+        }
+        assert!(f.inbox.confirm_done("nope").unwrap_err().contains("nope"));
+        // persisted
+        let (again, errs) = Inbox::load(f.dir.path().join("inbox"), Arc::new(|_| {}));
+        assert!(errs.is_empty(), "{errs:?}");
+        for id in [&n, &p, &c] {
+            assert_eq!(again.get(id).unwrap().state, ItemState::Done);
+        }
     }
 
     /// Contract §7: adding a todo only records 「등록: …」 (state kept, even close_proposed);
@@ -1693,10 +1737,19 @@ mod tests {
             "[AgentBoard] 항목 20261025-140307-a1b2에 자료 저장: C:\\w\\issues\\x\\input\\a.md, C:\\w\\issues\\x\\input\\b.pdf — 담당 Manager에게 알려라"
         );
         assert_eq!(
-            done_message(&it, "billing"),
+            done_message(&it, "billing", ItemState::CloseProposed),
             "[AgentBoard] 인박스 종료 확인 — 항목 20261025-140307-a1b2 (billing): 정산 배치 지연\n\
              사용자가 종료를 확인했다. 담당 Manager(@billing)에게 알려라."
         );
+        // 직접 종료 (12-02): closed before the Manager proposed
+        for was in [ItemState::New, ItemState::InProgress] {
+            assert_eq!(
+                done_message(&it, "billing", was),
+                "[AgentBoard] 인박스 종료 확인 — 항목 20261025-140307-a1b2 (billing): 정산 배치 지연\n\
+                 사용자가 종료 처리했다(종료 제안 전). 담당 Manager(@billing)에게 알려라.",
+                "{was:?}"
+            );
+        }
     }
 
     #[test]

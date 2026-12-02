@@ -623,7 +623,7 @@ fn inbox_mark_unread(state: State<'_, AppState>, id: String) -> Result<(), Strin
     state.inbox.mark_unread(&id)
 }
 
-/// The user confirms a proposed close (`close_proposed` → `done`) and the owner Manager is told
+/// The user closes an item (any open state → `done`, 12-02) and the owner Manager is told
 /// via the dispatcher. Returns a Korean warning when that notice could not be queued.
 #[tauri::command]
 fn inbox_confirm_done(state: State<'_, AppState>, id: String) -> Result<Option<String>, String> {
