@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { focusFlag, focusPaletteItems, inboxFocusView, FOCUS_HELD_LINE, FOCUS_HIDDEN_NOTE } from '../../src/focus-logic.js';
 import { paletteItems } from '../../src/overlay-logic.js';
-import { buildList } from '../../src/inbox.js';
+import { buildList, buildHead } from '../../src/inbox.js';
 
 const item = (id, created, state = 'new', read = false) => ({ id, created, state, read, title: `제목 ${id}`, ownerName: 'billing', source: 'handover' });
 const ITEMS = [
@@ -70,14 +70,14 @@ test('after release: the "집중근무 중 들어온 항목" group on top — de
   const seen = ITEMS.map((it) => (it.id === 'c' || it.id === 'e' ? { ...it, read: true } : it.id === 'd' ? { ...it, state: 'done' } : it));
   const after = inboxFocusView(seen, rel, { hideDone: true });
   assert.deepEqual(after.released, []);
-  assert.deepEqual(after.rest.map((i) => i.id), ['b', 'e', 'a', 'c'], 'back in the usual order (a read new item sorts after in progress)');
+  assert.deepEqual(after.rest.map((i) => i.id), ['e', 'c', 'b', 'a'], 'back in the usual order (newest first)');
   const doc = fakeDoc();
   assert.ok(!tree(buildList(doc, after.rest, { released: after.released })).some((e) => e.classList.contains('inbox-group')), 'no group line');
   // no mode, nothing released: the usual list
   const plain = inboxFocusView(ITEMS, { mode: 'normal' }, { hideDone: false });
   assert.deepEqual(plain.released, []);
   assert.equal(plain.rest.length, 6);
-  assert.deepEqual(inboxFocusView(ITEMS, null, { hideDone: true }).rest.map((i) => i.id), ['d', 'c', 'b', 'e', 'a'], 'the usual order (sortItems)');
+  assert.deepEqual(inboxFocusView(ITEMS, null, { hideDone: true }).rest.map((i) => i.id), ['e', 'd', 'c', 'b', 'a'], 'the usual order (sortItems: newest first)');
 });
 
 // ---- the inbox list draws the line and the group (text only)
@@ -136,8 +136,10 @@ test('buildList: the held line and the released group, rows in view order', () =
 // ---- the inbox head names every reason an item is missing (2026-12-01, expense 항목: under 집중근무
 // it said 「h: 완료 보기 (숨김 4)」 for four hidden new items — h never shows them)
 const headOf = (doc, v, hideDone = true) => {
-  const l = buildList(doc, v.rest, { hideDone, held: v.held, focusHidden: v.hidden, doneHidden: v.doneHidden, released: v.released });
-  const head = tree(l).find((e) => e.classList.contains('inbox-head'));
+  const opts = { hideDone, held: v.held, focusHidden: v.hidden, doneHidden: v.doneHidden, released: v.released };
+  const l = buildList(doc, v.rest, opts);
+  // the head spans the inbox since 12-02 (todo-actions): drawn by buildHead, same options
+  const head = buildHead(doc, v.rest, opts);
   const part = (c) => head.children.find((e) => e.classList.contains(c))?.textContent ?? null;
   const rows = tree(l).filter((e) => e.classList.contains('inbox-row')).map((r) => r.dataset.id);
   const empty = tree(l).find((e) => e.classList.contains('inbox-empty'))?.textContent ?? null;

@@ -1,12 +1,16 @@
 //! Attention (spec §5-1, Task 9): making "this agent needs the user" visible.
 //!
 //! * **Notification hook**: only `notification_type == "permission_prompt"` flags the pane
-//!   (reason [`PERMISSION_REASON`]); `idle_prompt` and everything else is ignored (R7: a
-//!   standing agent sends idle prompts all the time). A notification of the *focused* pane
-//!   (focused group → its active tab → that tab's last focused pane, whether or not the window
-//!   has OS focus — the backend cannot know) is ignored: the user is looking at it.
+//!   (reason [`PERMISSION_REASON`], kind `permission`); `idle_prompt` and everything else is
+//!   ignored (R7: a standing agent sends idle prompts all the time). A notification of the
+//!   *focused* pane (focused group → its active tab → that tab's last focused pane, whether or
+//!   not the window has OS focus — the backend cannot know) is ignored: the user is looking at
+//!   it. So is one while the pane's question window (`AskUserQuestion`) is open: that window
+//!   brings the same `permission_prompt` ~6 s later (manual check 2), and stays a question
+//!   (the board's asking, an icon only — decision ㉮).
 //! * **`need_user(reason)`** (MCP, every role, see `mcp_tools`): flags the calling pane with
-//!   the cleaned reason (`workspace::clean_reason`, ≤ 200 chars, no control characters).
+//!   the cleaned reason (`workspace::clean_reason`, ≤ 200 chars, no control characters), kind
+//!   `question`, and the board's asking ([`raise_question`]).
 //! * **Folder-trust warning** (ledger R5): every spawn of a role pane arms a timer for its
 //!   generation ([`arm_trust`]); SessionStart of that generation disarms it. When
 //!   [`TRUST_TIMEOUT`] passes without one, the pane gets attention with [`TRUST_REASON`]
@@ -21,7 +25,7 @@
 
 use crate::control::{Caller, HookRouter};
 use crate::launcher;
-use crate::workspace::{clean_reason, PaneId, Workspace, WsCommand};
+use crate::workspace::{clean_reason, AttentionKind, PaneId, Workspace, WsCommand};
 use crate::AppState;
 use serde_json::Value;
 use std::time::{Duration, Instant};
@@ -76,24 +80,47 @@ pub fn on_session_start(state: &AppState, caller: &Caller, body: &Value) {
 fn clear_trust_warning(state: &AppState, pane: &str) {
     let warned = {
         let ws = state.ws.lock().unwrap();
-        ws.pane_by_id(pane).is_some_and(|p| p.attention && p.attention_reason.as_deref() == Some(TRUST_REASON))
+        ws.pane_by_id(pane).is_some_and(|p| p.attention && p.attention_kind == Some(AttentionKind::Trust))
     };
     if warned {
-        let _ = launcher::execute(state, WsCommand::SetAttention { pane: pane.to_string(), on: false, reason: None });
+        let _ = launcher::execute(state, WsCommand::SetAttention { pane: pane.to_string(), on: false, reason: None, kind: None });
     }
 }
 
-/// Notification: `permission_prompt` → attention (unless the pane is focused).
+/// Notification: `permission_prompt` → attention (unless the pane is focused, or its question
+/// window is open — see the module doc).
 pub fn on_notification(state: &AppState, caller: &Caller, body: &Value) {
     let kind = body.get("stdin").and_then(|s| s.get("notification_type")).and_then(Value::as_str);
     if kind != Some("permission_prompt") {
         return;
     }
+    if crate::board::question_window_open(state, &caller.pane) {
+        return; // the question window's own notification: a question, not a permission
+    }
     if focused_pane(&state.ws.lock().unwrap()) == Some(&caller.pane) {
         return; // the user is looking at it
     }
-    let cmd = WsCommand::SetAttention { pane: caller.pane.clone(), on: true, reason: Some(PERMISSION_REASON.into()) };
+    let cmd = WsCommand::SetAttention {
+        pane: caller.pane.clone(),
+        on: true,
+        reason: Some(PERMISSION_REASON.into()),
+        kind: Some(AttentionKind::Permission),
+    };
     let _ = launcher::execute(state, cmd);
+}
+
+/// A `need_user` question shows (at once, or when the focus mode releases it): attention with
+/// the (cleaned) reason and kind `question`, and the board's asking until the answer.
+pub fn raise_question(state: &AppState, pane: &str, reason: String) -> Result<(), String> {
+    let cmd = WsCommand::SetAttention {
+        pane: pane.to_string(),
+        on: true,
+        reason: Some(reason.clone()),
+        kind: Some(AttentionKind::Question),
+    };
+    launcher::execute(state, cmd)?;
+    crate::board::ask_user(state, pane, &reason);
+    Ok(())
 }
 
 /// MCP `need_user(reason)`: attention + reason on the caller's pane.
@@ -110,7 +137,7 @@ pub fn need_user(state: &AppState, caller: &Caller, args: &Value) -> Result<Valu
             "사용자가 집중근무(또는 전달 멈춤) 중입니다 — ⚠와 사유는 해제될 때 표시됩니다. 질문을 화면에 써 두고 기다리세요.".into(),
         ));
     }
-    launcher::execute(state, WsCommand::SetAttention { pane: caller.pane.clone(), on: true, reason: Some(reason) })?;
+    raise_question(state, &caller.pane, reason)?;
     Ok(Value::String("사용자에게 알렸습니다(탭에 ⚠와 사유 표시). 질문을 화면에 써 두고 답을 기다리세요.".into()))
 }
 
@@ -185,7 +212,12 @@ pub fn poll_trust(state: &AppState, now: Instant) -> usize {
 /// Each side checks after its own write, so one of them always sees the other. Returns
 /// whether the warning stands. `trust` is taken alone (leaf), after `execute` returned.
 fn flag_trust(state: &AppState, pane: &str, gen: u64) -> bool {
-    let cmd = WsCommand::SetAttention { pane: pane.to_string(), on: true, reason: Some(TRUST_REASON.into()) };
+    let cmd = WsCommand::SetAttention {
+        pane: pane.to_string(),
+        on: true,
+        reason: Some(TRUST_REASON.into()),
+        kind: Some(AttentionKind::Trust),
+    };
     if launcher::execute(state, cmd).is_err() {
         return false;
     }
@@ -203,7 +235,7 @@ mod tests {
     use crate::config::{ensure_dotdir, load_all};
     use crate::pty::{PtyManager, PtySink, SpawnSpec};
     use crate::roles::Role;
-    use crate::workspace::{Pane, PaneKind};
+    use crate::workspace::{AttentionKind, Pane, PaneKind};
     use crate::{Snapshot, Ui};
     use serde_json::json;
     use std::sync::{mpsc, Arc};
@@ -286,6 +318,14 @@ mod tests {
             let p = &ws.panes[pane];
             (p.attention, p.attention_reason.clone())
         }
+        fn kind(&self, pane: &str) -> Option<AttentionKind> {
+            self.state.ws.lock().unwrap().panes[pane].attention_kind
+        }
+        /// A hook through the router (the board's handlers included), as the control server.
+        fn hook(&self, event: &str, stdin: Value) {
+            let h = self.state.hooks.get(event).unwrap();
+            h(&self.state, &self.caller(), &json!({"event": event, "stdin": stdin, "socket": null, "msgToken": null, "cwd": "."}));
+        }
         fn notify(&self, kind: &str) {
             let body = json!({"event":"Notification","stdin":{"hook_event_name":"Notification","message":"m","notification_type":kind},
                               "socket":null,"msgToken":null,"cwd":"."});
@@ -321,6 +361,30 @@ mod tests {
         assert_eq!(f.att(&f.pane), (false, None));
         f.notify("permission_prompt");
         assert_eq!(f.att(&f.pane), (true, Some(PERMISSION_REASON.into())));
+        assert_eq!(f.kind(&f.pane), Some(AttentionKind::Permission));
+    }
+
+    /// ㉮ + manual check 2-a/2-b: the question window brings a `permission_prompt` ~6 s later,
+    /// word for word the permission window's. While the window is open it stays a question
+    /// (board asking, icon only) — no ⚠. Answered, or an older generation's window: a real one.
+    #[test]
+    fn permission_prompt_during_the_question_window_is_not_attention() {
+        let f = fixture();
+        f.spawn(&f.pane);
+        f.hook("UserPromptSubmit", json!({"prompt": "골라 줘"}));
+        f.hook("PreToolUse", json!({"tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": "A or B?"}]}}));
+        f.notify("permission_prompt");
+        assert_eq!((f.att(&f.pane), f.kind(&f.pane)), ((false, None), None));
+        assert_eq!(f.state.board.get(&f.pane).unwrap().asking.as_deref(), Some("선택지 질문: A or B?"));
+        f.hook("PostToolUse", json!({"tool_name": "AskUserQuestion"}));
+        f.notify("permission_prompt");
+        assert_eq!((f.att(&f.pane), f.kind(&f.pane)), ((true, Some(PERMISSION_REASON.into())), Some(AttentionKind::Permission)));
+        // a question window of the previous process does not hide the new one's prompt
+        launcher::execute(&f.state, WsCommand::SetAttention { pane: f.pane.clone(), on: false, reason: None, kind: None }).unwrap();
+        f.hook("PreToolUse", json!({"tool_name": "AskUserQuestion"}));
+        f.spawn(&f.pane);
+        f.notify("permission_prompt");
+        assert_eq!(f.kind(&f.pane), Some(AttentionKind::Permission));
     }
 
     #[test]
@@ -343,6 +407,7 @@ mod tests {
         let r = call(json!({"reason": "배포 승인\u{1b}[2J 필요\n어느 쪽?"})).unwrap();
         assert!(r.as_str().is_some_and(|s| !s.is_empty()));
         assert_eq!(f.att(&f.pane), (true, Some("배포 승인[2J 필요 어느 쪽?".into())));
+        assert_eq!(f.kind(&f.pane), Some(AttentionKind::Question));
         // long reasons are cut
         call(json!({"reason": "가".repeat(500)})).unwrap();
         assert_eq!(f.att(&f.pane).1.unwrap().chars().count(), crate::workspace::ATTENTION_REASON_MAX);
@@ -350,9 +415,9 @@ mod tests {
         for role in [Role::Dispatcher, Role::Handover, Role::Manager, Role::Lead, Role::Member] {
             assert!(crate::mcp_tools::list(role).iter().any(|t| t.name == "need_user"), "{role:?}");
         }
-        // focusing the pane clears attention and reason
+        // focusing the pane clears attention, reason and kind
         f.focus(&f.pane);
-        assert_eq!(f.att(&f.pane), (false, None));
+        assert_eq!((f.att(&f.pane), f.kind(&f.pane)), ((false, None), None));
     }
 
     #[test]
@@ -365,6 +430,7 @@ mod tests {
         assert_eq!(f.att(&f.pane), (false, None));
         assert_eq!(poll_trust(&f.state, t0 + TRUST_TIMEOUT), 1);
         assert_eq!(f.att(&f.pane), (true, Some(TRUST_REASON.into())));
+        assert_eq!(f.kind(&f.pane), Some(AttentionKind::Trust));
         assert!(trust_timed_out(&f.state, &f.pane), "the env check sees the timeout");
         assert_eq!(poll_trust(&f.state, t0 + TRUST_TIMEOUT * 3), 0, "flagged once");
         // focusing the pane clears the ⚠ but not the env item (trust still unanswered)

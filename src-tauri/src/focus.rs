@@ -15,7 +15,7 @@
 
 use crate::control::Caller;
 use crate::roles::Role;
-use crate::workspace::{PaneId, WsCommand};
+use crate::workspace::PaneId;
 use crate::AppState;
 use chrono::{Local, SecondsFormat};
 use serde::{Deserialize, Serialize};
@@ -179,7 +179,7 @@ pub fn set(state: &AppState, mode: FocusMode) -> Result<FocusStatus, String> {
     }
     for (pane, reason) in released {
         // a pane closed meanwhile is simply gone
-        let _ = crate::launcher::execute(state, WsCommand::SetAttention { pane, on: true, reason: Some(reason) });
+        let _ = crate::attention::raise_question(state, &pane, reason);
     }
     state.ui.focus_changed(&st);
     Ok(st)
@@ -363,12 +363,29 @@ mod tests {
         let body = json!({"event": "Notification", "stdin": {"notification_type": "permission_prompt"}});
         crate::attention::on_notification(&f.state, &f.caller(Role::Manager), &body);
         assert!(f.attention(Role::Manager).0, "permission prompt ⚠ shows");
-        crate::launcher::execute(&f.state, crate::workspace::WsCommand::SetAttention { pane: f.pane_of(Role::Manager), on: false, reason: None }).unwrap();
+        crate::launcher::execute(&f.state, crate::workspace::WsCommand::SetAttention { pane: f.pane_of(Role::Manager), on: false, reason: None, kind: None }).unwrap();
+        // tab status (1e8d C3): held back with the ⚠, the ? comes back on release too
+        let mgr = f.pane_of(Role::Manager);
+        let spec = crate::pty::SpawnSpec {
+            cmd: "cmd.exe".into(),
+            args: vec!["/q".into(), "/k".into(), "prompt $G".into()],
+            env: vec![],
+            env_remove: vec![],
+            cwd: std::env::temp_dir(),
+            cols: 80,
+            rows: 24,
+        };
+        f.state.pty.spawn(&mgr, spec).unwrap();
+        assert!(f.state.board.get(&mgr).is_none(), "no asking while held");
         set(&f.state, FocusMode::Normal).unwrap();
         assert_eq!(f.attention(Role::Manager), (true, Some("배포 승인 필요(재요청)".into())), "back on release");
+        let kind = f.state.ws.lock().unwrap().panes[&mgr].attention_kind;
+        assert_eq!(kind, Some(crate::workspace::AttentionKind::Question));
+        assert_eq!(f.state.board.get(&mgr).unwrap().asking.as_deref(), Some("배포 승인 필요(재요청)"));
+        f.state.pty.remove(&mgr);
         // the hold mode defers too
         set(&f.state, FocusMode::Hold).unwrap();
-        crate::launcher::execute(&f.state, crate::workspace::WsCommand::SetAttention { pane: f.pane_of(Role::Manager), on: false, reason: None }).unwrap();
+        crate::launcher::execute(&f.state, crate::workspace::WsCommand::SetAttention { pane: f.pane_of(Role::Manager), on: false, reason: None, kind: None }).unwrap();
         f.call(Role::Manager, "need_user", json!({"reason": "확인"})).unwrap();
         assert!(!f.attention(Role::Manager).0);
     }

@@ -1,13 +1,16 @@
-// 할일 창 (spec 2026-11-30 todo design §6, 2차 개편 contract §11.2): 보기 전용. 조작은 dispatcher의
-// MCP 도구로만 — 상태(대기 → 진행 ⇄ 보류 → 완료)는 사용자 말을 들은 dispatcher만 바꾸므로 여기엔
-// 상태를 바꾸는 키·버튼이 없다. 머리줄 `할일 N · 진행 · 대기 · 보류` 아래 좌우 반: 왼쪽 카드 = 진행
-// 중인 할일 하나(경과는 매 분), 오른쪽 목록 = 전체 한 줄씩(진행 → 보류 → 대기(흐림) → 완료 접기).
+// 할일 창 (spec 2026-11-30 todo design §6, 2차 개편 contract §11.2, plan 261202 할일목록_상태변경).
+// 상태(대기 → 진행 ⇄ 보류 → 완료)는 dispatcher(MCP todo_*, 사용자 말) 또는 이 창의 s·b·c·버튼으로
+// 바뀐다 — 확인창(Y만) 뒤 todo_change, 규칙·알림은 todo_* 와 같다(빼기·순서·추가·초기화는 dispatcher만).
+// 머리줄 `할일 N · 진행 · 대기 · 보류` + 오른쪽 키 안내, 그 아래 좌우 반: 왼쪽 카드 = 진행 중인 할일
+// 하나(경과는 매 분, 상태 버튼), 오른쪽 목록 = 전체 한 줄씩(진행 → 보류 → 대기(흐림) → 완료 접기).
 // 칸이 좁으면(< 520px) style.css 의 container query 가 위아래로 쌓는다(JS 분기 없음).
 // Mounted by pane.js into an applet pane `{type:'applet', kind:'todo'}` (dispatcher 오른쪽 열,
 // 인박스와 메모 사이). todo_list를 todo-changed 때, 진행 메모용 인박스 항목을 inbox-changed 때
 // 다시 읽고, 경과 글자는 매 분 정각 타이머로만 고친다(파일·IPC 없음). 키는 애플릿 요소에서
-// (bubble, 수식키 없는 것만): 앱 단축키(Alt+h/l 등)가 먼저. h/← 카드, l/→ 목록, Tab 카드↔목록,
-// 목록에서 j/k·↑/↓ 고르기, Enter 카드의 진행 할일 / 고른 줄의 인박스 항목으로, z 완료 접기/펴기.
+// (bubble, 수식키 없는 것만): 앱 단축키(Alt+h/l 등)가 먼저. 들어오면 목록 쪽. h/← 카드, l/→ 목록,
+// Tab 카드↔목록, 목록에서 j/k·↑/↓ 고르기, Enter 그 자리 펼침(카드 쪽이면 목록의 진행 줄을 펼침),
+// o 카드의 진행 할일 / 고른 줄의 인박스 항목으로, s 진행(재개)·b 보류·c 완료, z 완료 접기/펴기,
+// p 카드·고른 줄의 PR 을 브라우저로(없으면 안내).
 // 모든 글자는 textContent로만 넣는다(제목·메모는 Manager가 쓴 글 — innerHTML 금지).
 // No top-level DOM access (Node-importable): buildTodo takes a `doc` and is unit-tested in Node.
 import * as api from './api.js';
@@ -22,21 +25,31 @@ import {
   todoHeadline,
   latestNote,
   prSegments,
+  prUrlOf,
+  todoDetail,
   todoKeyAction,
   msToNextMinute,
+  todoActionCheck,
+  todoConfirmText,
+  todoButtons,
+  todoKeysHint,
+  entersFromOtherPane,
+  DONE_TOAST,
 } from './todo-logic.js';
 import { moveSelection, keepSelection, isFocusTrapKey, focusLost } from './inbox-logic.js';
 
 export const TODO_EMPTY = '할일 없음 — dispatcher에게 말하면 추가합니다';
-export const TODO_CARD_EMPTY = '진행 중인 할일 없음 — dispatcher에게 「N번 처리 시작」이라고 말하면 여기에 보입니다';
+export const TODO_CARD_EMPTY = '진행 중인 할일 없음 — 목록에서 고르고 s, 또는 dispatcher에게 「N번 처리 시작」';
 
 const deps = {
   openItem: () => {}, // (itemId, fromPane): app.js focuses the inbox applet and opens the item
   openUrl: () => {}, // (url): system browser
   toast: (m) => console.error('[agentboard]', m),
+  confirm: async () => false, // (msg, {enterYes}): app.js Y/N dialog → bool
+  change: (id, action) => api.todoChange(id, action), // todo_change: warning string | null, rejects with the refusal
 };
 
-/** `{openItem(itemId, fromPane), openUrl(url), toast(msg, kind?)}` (app.js). */
+/** `{openItem(itemId, fromPane), openUrl(url), toast(msg, kind?), confirm(msg, opts)}` (app.js). */
 export function configureTodo(d) {
   Object.assign(deps, d);
 }
@@ -60,7 +73,25 @@ function numberSpan(doc, no) {
   return no == null ? [] : [el(doc, 'span', 'todo-no', `${no}번`)];
 }
 
-/** The card: head (▶ 진행 · 번호 · 종료 제안 · 담당), title, 시작 · 경과, ↳ the latest note. */
+/**
+ * The state buttons of a todo ({@link todoButtons}): `button.todo-btn` with `data-action`
+ * (start | hold | done), tabIndex -1 (the keys stay letter keys); nothing for a done one.
+ */
+function buttonRow(doc, todo) {
+  const btns = todoButtons(todo);
+  if (!btns.length) return [];
+  const row = el(doc, 'div', 'todo-btns');
+  for (const { action, label } of btns) {
+    const b = el(doc, 'button', 'todo-btn', label);
+    b.type = 'button';
+    b.tabIndex = -1;
+    b.dataset.action = action;
+    row.appendChild(b);
+  }
+  return [row];
+}
+
+/** The card: head (▶ 진행 · 번호 · 종료 제안 · 담당), title, 시작 · 경과, ↳ the latest note, buttons. */
 function runningCard(doc, todo, { items, nowMs, today }) {
   const card = el(doc, 'div', 'todo-card active');
   card.dataset.id = todo.id;
@@ -82,22 +113,41 @@ function runningCard(doc, todo, { items, nowMs, today }) {
   card.append(head, title, time);
   // ↳ 10:30 the owner Manager's latest progress note since the todo started (PR links shortened)
   const note = latestNote(item, todo.started);
-  if (note) {
-    const line = el(doc, 'div', 'todo-note');
-    line.appendChild(doc.createTextNode(`↳ ${clockText(note.at, today)} `));
-    for (const s of prSegments(note.text)) {
-      if (s.pr == null) {
-        line.appendChild(el(doc, 'span', '', s.text));
-        continue;
-      }
-      const a = el(doc, 'a', 'todo-pr', `PR #${s.pr}`);
-      a.dataset.url = s.url; // no href: the WebView never navigates, mousedown opens the browser
-      a.title = s.url;
-      line.appendChild(a);
-    }
-    card.appendChild(line);
-  }
+  if (note) card.appendChild(noteLine(doc, note, today));
+  card.append(...buttonRow(doc, todo));
   return card;
+}
+
+/** `↳ 10:30 text` with PR links shortened to `PR #n` (mousedown or p opens the browser). */
+function noteLine(doc, note, today) {
+  const line = el(doc, 'div', 'todo-note');
+  line.appendChild(doc.createTextNode(`↳ ${clockText(note.at, today)} `));
+  for (const s of prSegments(note.text)) {
+    if (s.pr == null) {
+      line.appendChild(el(doc, 'span', '', s.text));
+      continue;
+    }
+    const a = el(doc, 'a', 'todo-pr', `PR #${s.pr}`);
+    a.dataset.url = s.url; // no href: the WebView never navigates, mousedown opens the browser
+    a.title = `${s.url} (p)`;
+    line.appendChild(a);
+  }
+  return line;
+}
+
+/** The opened line's details (K5): label · value lines (지시 wraps; the rest one line, whole on hover), the ↳ note, the buttons. */
+function detailBox(doc, detail, today, todo) {
+  const box = el(doc, 'div', 'todo-detail');
+  for (const l of detail.lines) {
+    const r = el(doc, 'div', l.wrap ? 'todo-dl wrap' : 'todo-dl');
+    const v = el(doc, 'span', 'todo-dtext', l.text);
+    v.title = l.text;
+    r.append(el(doc, 'span', 'todo-dlabel', l.label), v);
+    box.appendChild(r);
+  }
+  if (detail.note) box.appendChild(noteLine(doc, detail.note, today));
+  box.append(...buttonRow(doc, todo));
+  return box;
 }
 
 const ROW_ICON = { active: '▶', held: '⏸', waiting: '○', done: '✅' };
@@ -118,9 +168,11 @@ function rowTail(todo, kind, { nowMs, today }) {
  * One list line: `▶ 6번 제목 · 담당` · `⏸ … · 담당 · 보류` · `○ … · 담당 · 등록 오늘|N일` (dimmed) ·
  * `✅ … · 담당 · 걸린 시간 … · 10:40 끝`; an unfinished one whose inbox item is close_proposed gets
  * ` · 종료 제안` (warn, like the card) before the owner. No note, no timer; hover = the line with the
- * whole title.
+ * whole title. The selected line while the list has the keys opens in place (K5, `open`; unless
+ * folded with Enter — `opened` false): the line in `.todo-line`, then `.todo-detail`
+ * ({@link todoDetail}) with the state buttons.
  */
-function listRow(doc, todo, { items, selected, nowMs, today }) {
+function listRow(doc, todo, { items, selected, nowMs, today, focus, itemsReady, opened }) {
   const kind = Object.hasOwn(ROW_ICON, todo.state) ? todo.state : 'waiting'; // as todoCards groups
   const row = el(doc, 'div', `todo-row ${kind}`);
   row.classList.toggle('sel', todo.id === selected);
@@ -130,32 +182,51 @@ function listRow(doc, todo, { items, selected, nowMs, today }) {
   const item = items && items[todo.item];
   const proposed = kind !== 'done' && !!item && item.state === 'close_proposed';
   const mark = proposed ? [' · ', el(doc, 'span', 'todo-close', '종료 제안')] : [];
-  row.append(`${ROW_ICON[kind]} `, ...numberSpan(doc, no), `${no == null ? '' : ' '}${rest}`, ...mark, tail);
-  row.title = `${ROW_ICON[kind]} ${todo.title ?? ''}${proposed ? ' · 종료 제안' : ''}${tail}`;
+  const parts = [`${ROW_ICON[kind]} `, ...numberSpan(doc, no), `${no == null ? '' : ' '}${rest}`, ...mark, tail];
+  const hover = `${ROW_ICON[kind]} ${todo.title ?? ''}${proposed ? ' · 종료 제안' : ''}${tail}`;
+  if (focus !== 'list' || todo.id !== selected || !opened) {
+    row.append(...parts);
+    row.title = hover;
+    return row;
+  }
+  row.classList.add('open');
+  const line = el(doc, 'div', 'todo-line');
+  line.append(...parts);
+  line.title = hover;
+  row.append(line, detailBox(doc, todoDetail(todo, item, { today, itemsReady }), today, todo));
   return row;
 }
 
 /**
- * The todo view: `할일 없음 …` alone while there is no todo at all; else the head line
- * `할일 N · 진행 a · 대기 b · 보류 c` (only while something is unfinished), then two sides
- * (`.todo-split`, side by side or stacked by the container query): the card side — the one 진행
- * todo as a card, else `TODO_CARD_EMPTY` — and the list side — every todo one line each,
- * 진행 → 보류 → 대기 (list order inside a group; `할일 없음 …` when none), then `완료한 업무 (N) ▸|▾`
- * and — when `showDone` — the done lines, newest end first. Rows carry `data-id` and
- * `active|held|waiting|done` + `sel`; the side named by `focus` gets `focus`.
+ * The todo view: `할일 없음 …` alone while there is no todo at all; else the head line — the
+ * counts `할일 N · 진행 a · 대기 b · 보류 c` (`.todo-count`, only while something is unfinished)
+ * and on the right the key hint of the `focus` side (`.todo-keys`, like the memo's; title = the
+ * whole hint) — then two sides (`.todo-split`, side by side or stacked by the container query): the
+ * card side — the one 진행 todo as a card with its buttons, else `TODO_CARD_EMPTY` — and the list
+ * side — every todo one line each, 진행 → 보류 → 대기 (list order inside a group; `할일 없음 …` when
+ * none), then `완료한 업무 (N) ▸|▾` and — when `showDone` — the done lines, newest end first. Rows
+ * carry `data-id` and `active|held|waiting|done` + `sel`; the side named by `focus` gets `focus`;
+ * the selected line opens while the list has the keys and `open` (Enter folds it).
  */
-export function buildTodo(doc, { todos = [], items = {}, selected = null, showDone = false, nowMs = Date.now(), today = '', error = null, focus = null } = {}) {
+export function buildTodo(doc, { todos = [], items = {}, selected = null, showDone = false, nowMs = Date.now(), today = '', error = null, focus = null, itemsReady = true, open: opened = true } = {}) {
   const root = el(doc, 'div', 'todo');
   const { current, open, done, counts } = todoCards(todos);
-  const head = todoHeadline(counts);
-  if (head) root.appendChild(el(doc, 'div', 'todo-summary', head));
+  if (open.length || done.length) {
+    const summary = el(doc, 'div', 'todo-summary');
+    const head = todoHeadline(counts);
+    if (head) summary.appendChild(el(doc, 'span', 'todo-count', head));
+    const keys = el(doc, 'span', 'todo-keys', todoKeysHint(focus));
+    keys.title = keys.textContent;
+    summary.appendChild(keys);
+    root.appendChild(summary);
+  }
   if (error) root.appendChild(el(doc, 'div', 'todo-error', `할일 목록을 읽을 수 없습니다: ${error}`));
   // no todo at all: just the one line (no halves, no empty card)
   if (!open.length && !done.length) {
     root.appendChild(el(doc, 'div', 'todo-empty', TODO_EMPTY));
     return root;
   }
-  const ctx = { items, selected, nowMs, today };
+  const ctx = { items, selected, nowMs, today, focus, itemsReady, opened };
   const cardSide = el(doc, 'div', 'todo-side todo-cardside');
   cardSide.appendChild(current ? runningCard(doc, current, ctx) : el(doc, 'div', 'todo-card-empty', TODO_CARD_EMPTY));
   const listSide = el(doc, 'div', 'todo-side todo-listside');
@@ -176,6 +247,8 @@ export function buildTodo(doc, { todos = [], items = {}, selected = null, showDo
 // ---------------------------------------------------------------- mounted applet
 
 const SHOW_DONE_KEY = 'agentboard.todo.showDone';
+// what a state button's data-action may name (the key actions s / b / c)
+const BUTTON_ACTIONS = { start: true, hold: true, done: true };
 // scrolled parts whose position survives a redraw (the split stacks and scrolls when narrow)
 const SCROLLERS = ['.todo-split', '.todo-cardside', '.todo-listside'];
 function loadShowDone() {
@@ -216,7 +289,9 @@ export function mountTodo(paneId) {
     seq: 0,
     itemsVersion: -1,
     itemsSeq: 0,
-    side: 'card', // where the keys are: 'card' (the 진행 todo) | 'list'
+    side: 'list', // where the keys are: 'card' (the 진행 todo) | 'list' — the list first (plan 261202 §8)
+    open: true, // the selected list line opened (Enter folds / unfolds it; j/k keep it)
+    busy: false, // a Y/N dialog flow is running (one at a time)
   };
 
   // what j/k walk over on the list side: 진행 → 보류 → 대기, then (unfolded) done rows — the drawn order
@@ -242,6 +317,8 @@ export function mountTodo(paneId) {
       today: st.today,
       error: st.error,
       focus: st.side,
+      itemsReady: st.itemsVersion >= 0, // before inbox_list answers: 「읽는 중…」, not 「삭제됨」
+      open: st.open,
     });
     root.replaceChildren(view);
     [root, ...SCROLLERS.map((q) => root.querySelector(q))].forEach((n, i) => n && (n.scrollTop = scrolls[i]));
@@ -318,16 +395,78 @@ export function mountTodo(paneId) {
   // j/k on the card side only step over to the list (the selection stays where it was)
   const move = (step) => (st.side === 'list' ? select(moveSelection(selectable(), st.sel, step)) : toSide('list'));
 
+  // the todo the keys / buttons act on: the card's 진행 one, or the selected line
+  const target = () => (st.side === 'card' ? todoCards(st.todos).current : selected());
+
+  /** One dialog flow at a time (like the inbox); a rejection (core's refusal) is toasted as it comes. */
+  const flow = async (fn) => {
+    if (st.busy) return;
+    st.busy = true;
+    try {
+      await fn();
+    } catch (err) {
+      deps.toast(err);
+    } finally {
+      st.busy = false;
+    }
+  };
+
+  /**
+   * s / b / c and the buttons (`action` = start | hold | done): check against the list on screen
+   * (info toast, no dialog), then Y/N (Y only: Enter does not answer) → todo_change (core picks
+   * start / resume and still decides) → the success toast, and the warning when the owner
+   * Manager could not be told.
+   */
+  const change = (action) => {
+    if (st.busy) return;
+    const card = st.side === 'card';
+    const t = target();
+    const c = todoActionCheck(st.todos, t, action, { card });
+    if (!c.ok) {
+      deps.toast(c.msg, 'info');
+      return;
+    }
+    flow(async () => {
+      if (!(await deps.confirm(todoConfirmText(t, c.call), { enterYes: false }))) return;
+      const warning = await deps.change(t.id, action);
+      deps.toast(DONE_TOAST[c.call], 'info');
+      if (warning) deps.toast(warning);
+    });
+  };
+
   const actions = {
     down: () => move(1),
     up: () => move(-1),
     card: () => toSide('card'),
     list: () => toSide('list'),
     swap: () => toSide(st.side === 'card' ? 'list' : 'card'),
-    // Enter: the card's 진행 todo (nothing without one), or the selected row's
+    // Enter stays in the pane: on the card, to the list with the 진행 line selected and open (no
+    // 진행 one: just the list, its line open); on the list, fold / unfold the selected line
     open: () => {
-      const t = st.side === 'card' ? todoCards(st.todos).current : selected();
+      if (st.side === 'card') {
+        const cur = todoCards(st.todos).current;
+        if (cur) st.sel = cur.id;
+        st.side = 'list';
+        st.open = true;
+      } else st.open = !st.open;
+      render();
+    },
+    // o: the card's 진행 todo (nothing without one) or the selected line → its inbox item
+    inbox: () => {
+      const t = target();
       if (t) deps.openItem(t.item, paneId);
+    },
+    start: () => change('start'),
+    hold: () => change('hold'),
+    done: () => change('done'),
+    // p: the PR of the note shown for the card's 진행 todo / the selected line (K4)
+    pr: () => {
+      const card = st.side === 'card';
+      const t = target();
+      if (!t) return;
+      const url = prUrlOf(t, st.items[t.item], card ? t.started : null);
+      if (url) deps.openUrl(url);
+      else deps.toast('이 할일에는 PR 이 없습니다', 'info');
     },
     toggleDone,
   };
@@ -350,6 +489,20 @@ export function mountTodo(paneId) {
     if (pr && root.contains(pr)) {
       e.preventDefault(); // keep DOM focus where it is
       if (e.button === 0 && pr.dataset.url) deps.openUrl(pr.dataset.url);
+      return;
+    }
+    // a state button: pick its side (and line), then the same way as the key (check → Y/N)
+    const btn = t && t.closest ? t.closest('button[data-action]') : null;
+    if (btn && root.contains(btn)) {
+      e.preventDefault(); // the button never takes DOM focus
+      if (e.button !== 0 || !Object.hasOwn(BUTTON_ACTIONS, btn.dataset.action)) return;
+      // from another pane: the keys (and the dialog's way back) belong to the applet now
+      if (!root.contains(document.activeElement)) root.focus({ preventScroll: true });
+      const row = btn.closest('.todo-row[data-id]');
+      st.side = row ? 'list' : 'card';
+      if (row) st.sel = row.dataset.id;
+      render();
+      change(btn.dataset.action);
       return;
     }
     const toggle = t && t.closest ? t.closest('.todo-done-toggle') : null;
@@ -396,6 +549,13 @@ export function mountTodo(paneId) {
   return {
     el: root,
     focus() {
+      // arriving from another pane: the keys start on the list with its line open (§8); back from
+      // a dialog / the palette (focus on body or nowhere) the side stays where the user left it
+      if (entersFromOtherPane(document.activeElement, root) && (st.side !== 'list' || !st.open)) {
+        st.side = 'list';
+        st.open = true;
+        render();
+      }
       if (!root.contains(document.activeElement)) root.focus({ preventScroll: true });
     },
     dispose() {

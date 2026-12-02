@@ -22,6 +22,8 @@ import {
   imgAltText,
   mermaidId,
   rewriteMermaidRefs,
+  linkChoices,
+  docLinks,
 } from '../../src/docview-logic.js';
 import { docChoices, paletteItems } from '../../src/overlay-logic.js';
 
@@ -356,4 +358,105 @@ test('tag cleaning is linear on long whitespace runs', () => {
   assert.equal(prefilterHtml('<img src=x onerror=alert(1) alt="o n=1">'), '<img src=x alt="o n=1">');
   assert.equal(prefilterHtml("<a href='javascript:x' ONMOUSEOVER='y'>l</a>"), "<a href='blocked:x'>l</a>");
   assert.equal(prefilterHtml('<svg/onload=alert(1)>'), '<svg/>');
+});
+
+// ---- mermaid follows <html data-theme> (plan 261202 상태바버튼 Task 7)
+import { mermaidTheme, watchMermaidTheme } from '../../src/docview.js';
+
+test('mermaidTheme: light → default, anything else (dark, unset, junk) → dark', () => {
+  assert.deepEqual(mermaidTheme('light'), { theme: 'default', darkMode: false });
+  assert.deepEqual(mermaidTheme('dark'), { theme: 'dark', darkMode: true });
+  assert.deepEqual(mermaidTheme(undefined), { theme: 'dark', darkMode: true });
+  assert.deepEqual(mermaidTheme('blue'), { theme: 'dark', darkMode: true });
+});
+
+test('watchMermaidTheme: one observer on data-theme; fires only when the mermaid theme flips', () => {
+  const made = [];
+  class FakeMO {
+    constructor(cb) { this.cb = cb; made.push(this); }
+    observe(target, opts) { this.target = target; this.opts = opts; }
+  }
+  const root = { dataset: {} };
+  let calls = 0;
+  const mo = watchMermaidTheme(root, () => calls++, FakeMO);
+  assert.equal(made.length, 1);
+  assert.equal(mo, made[0]);
+  assert.equal(mo.target, root);
+  assert.deepEqual(mo.opts, { attributes: true, attributeFilter: ['data-theme'] });
+  const set = (t) => {
+    if (t === undefined) delete root.dataset.theme;
+    else root.dataset.theme = t;
+    mo.cb([]);
+  };
+  set('dark'); // unset → dark: same diagrams, no redraw
+  assert.equal(calls, 0);
+  set('light');
+  assert.equal(calls, 1);
+  set('light'); // the same value written again
+  assert.equal(calls, 1);
+  set(undefined); // back to dark
+  assert.equal(calls, 2);
+  assert.equal(watchMermaidTheme(root, () => {}, undefined), null, 'no MutationObserver (Node) → nothing');
+});
+
+test('f = 링크 고르기 (12-02, audit A2): plain f only, never repeated', () => {
+  assert.equal(docKeyAction(key('KeyF')), 'links');
+  assert.equal(docKeyAction(key('KeyF', { shiftKey: true })), null);
+  assert.equal(docKeyAction(key('KeyF', { ctrlKey: true })), null);
+  assert.equal(docKeyAction(key('KeyF', { altKey: true })), null);
+  assert.equal(docKeyAction(key('KeyF', { isComposing: true })), null);
+  assert.equal(docKeyAction(key('KeyF', { repeat: true })), null, 'a held f opens the list once');
+});
+
+test('linkChoices: label = link text (else href), hint/value = href; duplicates and empty hrefs out', () => {
+  const out = linkChoices([
+    { text: '설치', href: '01-install.md' },
+    { text: '', href: 'https://x' },
+    { text: '설치', href: '01-install.md' },
+    { text: 'a', href: '' },
+  ]);
+  assert.deepEqual(out, [
+    { label: '설치', hint: '01-install.md', value: '01-install.md' },
+    { label: 'https://x', hint: 'https://x', value: 'https://x' },
+  ]);
+  // anchors stay (same-document jumps); the same href with other words is another row;
+  // whitespace in the text is folded; document order kept
+  assert.deepEqual(
+    linkChoices([{ text: ' 맨\n 위 ', href: '#top' }, { text: '설치 안내', href: '01-install.md' }, { text: '설치', href: '01-install.md' }]).map((c) => c.label),
+    ['맨 위', '설치 안내', '설치'],
+  );
+  assert.deepEqual(linkChoices([{ text: 'x', href: '   ' }, null, { href: 'b.md' }]), [{ label: 'b.md', hint: 'b.md', value: 'b.md' }]);
+  assert.deepEqual(linkChoices(null), []);
+});
+
+test('linkChoices: the hint is shown decoded (the renderer percent-encodes hrefs); the value stays as rendered', () => {
+  const enc = '#%EC%84%A4%EC%B9%98-%EC%88%9C%EC%84%9C'; // #설치-순서
+  assert.deepEqual(linkChoices([{ text: '아래 절로', href: enc }]), [{ label: '아래 절로', hint: '#설치-순서', value: enc }]);
+  assert.equal(linkChoices([{ text: 'x', href: 'guide/%EC%84%A4%EC%B9%98.md' }])[0].hint, 'guide/설치.md');
+  // a broken escape is shown as it is (no throw), the value unchanged
+  assert.deepEqual(linkChoices([{ text: 'y', href: '#100%' }]), [{ label: 'y', hint: '#100%', value: '#100%' }]);
+});
+
+test('docLinks: every link of the rendered content in order, mermaid diagram refs left out; xlink:href read too', () => {
+  const link = (text, attrs, inMermaid = false) => ({
+    textContent: text,
+    getAttribute: (k) => attrs[k] ?? null,
+    getAttributeNS: (ns, k) => (ns === 'http://www.w3.org/1999/xlink' ? attrs[`xlink:${k}`] ?? null : null),
+    closest: (sel) => (sel === '.mermaid' && inMermaid ? {} : null),
+  });
+  const items = [
+    link('설치', { href: '01-install.md' }),
+    link('', { 'xlink:href': '#arrowhead' }, true),
+    link('도식 밖 svg', { 'xlink:href': '#sec' }),
+    link('PR', { href: 'https://github.com/x/y/pull/1' }),
+  ];
+  let asked = null;
+  const root = { querySelectorAll: (sel) => ((asked = sel), items) };
+  assert.deepEqual(docLinks(root), [
+    { text: '설치', href: '01-install.md' },
+    { text: '도식 밖 svg', href: '#sec' },
+    { text: 'PR', href: 'https://github.com/x/y/pull/1' },
+  ]);
+  assert.equal(asked, LINK_SELECTOR, 'the same elements a click treats as links');
+  assert.deepEqual(docLinks(null), []);
 });

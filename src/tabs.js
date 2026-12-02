@@ -1,33 +1,18 @@
 // Tab bar rendering (one per group). Drag-and-drop itself lives in dnd.js (delegated on #groups).
 // No top-level DOM access: the pure helpers are unit-tested in Node.
-import { leafIds } from './layout.js';
-
-/** True when any pane of the tab shows ⚠ (attention or prompt warning). */
-export function tabHasAttention(tab, panes) {
-  return leafIds(tab.layout).some((id) => {
-    const p = panes && panes[id];
-    return !!p && (p.attention || p.promptWarning);
-  });
-}
-
-/** Tooltip of a tab's ⚠: a fixed line plus `pane name: reason` for each pane with a reason. */
-export function tabAttentionTitle(tab, panes) {
-  const lines = ['주의가 필요한 창이 있습니다'];
-  for (const id of leafIds(tab.layout)) {
-    const p = panes && panes[id];
-    if (p && p.attention && p.attentionReason) lines.push(`${p.name}: ${p.attentionReason}`);
-  }
-  return lines.join('\n');
-}
+import { tabActivity } from './status-logic.js';
 
 /**
  * Tab bar for `group`. `tabs` are the group's Tab objects in order. `focused` = this is the
  * focused group; otherwise the bar gets `.dim`.
- * opts: `panes` (Workspace.panes, for the attention badge), `onSelect(tabId)` (tab click),
- * `onRefocus()` (after a click: DOM focus back to the pane).
+ * opts: `panes` (Workspace.panes), `board` (board_status(), null before it answers) — the tab's
+ * activity icon (status-logic tabActivity) goes before the name and its pane lines into the
+ * tooltip; `proposed` (`{[tabName]: n}`, dashboard-logic closeProposedByTab) — `✓N` after the
+ * name; `nowMs` (tests); `onSelect(tabId)` (tab click), `onRefocus()` (after a click: DOM focus
+ * back to the pane).
  */
 export function renderTabBar(group, tabs, focused, opts = {}) {
-  const { panes = {}, onSelect, onRefocus } = opts;
+  const { panes = {}, board = null, proposed = {}, nowMs = Date.now(), onSelect, onRefocus } = opts;
   const bar = document.createElement('div');
   bar.className = focused ? 'tabbar focused' : 'tabbar dim';
   bar.dataset.group = group.id;
@@ -50,18 +35,29 @@ export function renderTabBar(group, tabs, focused, opts = {}) {
       icon.title = 'Dispatcher (고정 탭)';
       el.appendChild(icon);
     }
+    const act = tabActivity(tab, panes, board, nowMs);
+    if (act) {
+      const mark = document.createElement('span');
+      mark.className = `tab-act act st-${act.cls}`;
+      mark.textContent = act.sym;
+      el.appendChild(mark);
+    }
     const label = document.createElement('span');
     label.className = 'tab-name';
     label.textContent = tab.name;
     el.appendChild(label);
-    if (tabHasAttention(tab, panes)) {
-      const badge = document.createElement('span');
-      badge.className = 'tab-badge';
-      badge.textContent = '⚠';
-      badge.title = tabAttentionTitle(tab, panes);
-      el.appendChild(badge);
+    // ③ the session finished and waits for the user's check: apart from the activity icon (⚠ =
+    // the session stopped for the user), so neither Alt+a nor the status bar list counts it
+    const n = proposed && proposed[tab.name];
+    if (n > 0) {
+      const done = document.createElement('span');
+      done.className = 'tab-done';
+      done.textContent = `✓${n}`;
+      done.title = `종료 제안 ${n}건 — 인박스에서 c`;
+      el.appendChild(done);
     }
-    el.title = tab.dir ? `${tab.name} — ${tab.dir}` : tab.name;
+    const base = tab.dir ? `${tab.name} — ${tab.dir}` : tab.name;
+    el.title = act ? [base, ...act.lines].join('\n') : base;
     // draggable: a mousedown preventDefault would suppress the drag, and a command sent on
     // mousedown would re-render (and detach) the tab before dragstart. So select on click; the
     // terminal loses DOM focus on mousedown and gets it back right after.

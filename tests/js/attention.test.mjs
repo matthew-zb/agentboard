@@ -2,7 +2,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { hiddenAttentionTabs, statusEntryText, REASON_SHOW } from '../../src/attention-logic.js';
 import { warnTitle } from '../../src/pane.js';
-import { tabAttentionTitle } from '../../src/tabs.js';
 
 const leaf = (id) => ({ leaf: id });
 const split = (dir, sizes, children) => ({ split: dir, sizes, children });
@@ -52,15 +51,16 @@ test('hidden_attention_tabs: a maximized group hides the other groups’ ⚠ tab
   ps.p3.attention = true; // bell: no reason
   ps.p2.attention = true; // g1 is on screen: its tab bar shows the ⚠ itself
   ps.p1.promptWarning = true; // prompt warnings are not "needs the user"
+  // kind 'attention': no attentionKind (an older backend) counts as ⚠ (1e8d)
   assert.deepEqual(hiddenAttentionTabs(s), [
-    { group: 'g2', tab: 't3', name: 'api', pane: 'p3' },
-    { group: 'g2', tab: 't4', name: 'ops', pane: 'p4', reason: '배포 승인 필요' },
+    { group: 'g2', tab: 't3', name: 'api', pane: 'p3', kind: 'attention' },
+    { group: 'g2', tab: 't4', name: 'ops', pane: 'p4', kind: 'attention', reason: '배포 승인 필요' },
   ]);
   // also accepts a bare workspace; the reason comes from the first flagged pane that has one
   s.workspace.groupMaximized = 'g2';
   ps.p5.attention = true;
   ps.p5.attentionReason = '질문 있음';
-  assert.deepEqual(hiddenAttentionTabs(s.workspace), [{ group: 'g1', tab: 't2', name: 'billing', pane: 'p2', reason: '질문 있음' }]);
+  assert.deepEqual(hiddenAttentionTabs(s.workspace), [{ group: 'g1', tab: 't2', name: 'billing', pane: 'p2', kind: 'attention', reason: '질문 있음' }]);
   assert.deepEqual(hiddenAttentionTabs(null), []);
 });
 
@@ -81,7 +81,6 @@ test('⚠ tooltips show the reason', () => {
   assert.equal(warnTitle({ attention: true, attentionReason: '배포 승인 필요' }), '주의: 배포 승인 필요');
   assert.equal(warnTitle({ attention: true }), '주의: 이 창에서 알림(벨)이 왔습니다');
   assert.equal(warnTitle({ attention: false, attentionReason: null }), null);
-  const panes = { a: { id: 'a', name: 'pane-1', attention: true, attentionReason: '질문' }, b: { id: 'b', name: 'pane-2', attention: true } };
-  const t = { layout: split('vertical', [50, 50], [leaf('a'), leaf('b')]) };
-  assert.equal(tabAttentionTitle(t, panes), '주의가 필요한 창이 있습니다\npane-1: 질문');
+  // the tab ⚠ badge and its tooltip are gone (1e8d): the tab icon's tooltip has a line per pane
+  // (status.test.mjs 'tab bar: …')
 });

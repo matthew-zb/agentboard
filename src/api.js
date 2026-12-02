@@ -201,6 +201,40 @@ export async function readClipboardText() {
   return typeof t === 'string' ? t : '';
 }
 
+export const FULLSCREEN_UNSUPPORTED = '이 브라우저에서는 전체화면을 쓸 수 없습니다';
+export const FULLSCREEN_REFUSED = '브라우저가 전체화면을 허락하지 않았습니다';
+
+/** Fullscreen (status bar ⛶ / F11): this PC = the Tauri window, remote = the browser's Fullscreen API. Client side only (no RPC). */
+export async function isFullscreen() {
+  const w = tauri() && tauri().window;
+  if (w) return w.getCurrentWindow().isFullscreen();
+  return !!globalThis.document?.fullscreenElement;
+}
+
+/** Toggle fullscreen; resolves to the state after the change. */
+export async function fullscreenToggle() {
+  const w = tauri() && tauri().window;
+  if (w) {
+    const win = w.getCurrentWindow();
+    const next = !(await win.isFullscreen());
+    await win.setFullscreen(next);
+    return next;
+  }
+  const d = globalThis.document;
+  if (d.fullscreenElement) {
+    await d.exitFullscreen();
+    return false;
+  }
+  // iPhone Safari has no Fullscreen API for pages
+  if (typeof d.documentElement.requestFullscreen !== 'function') throw new Error(FULLSCREEN_UNSUPPORTED);
+  try {
+    await d.documentElement.requestFullscreen();
+  } catch (_) {
+    throw new Error(FULLSCREEN_REFUSED); // the browser's own text ("not granted") says little
+  }
+  return true;
+}
+
 export function runningCount() {
   return invoke('running_count');
 }
@@ -229,12 +263,17 @@ export function inboxMarkRead(id) {
   return invoke('inbox_mark_read', { id });
 }
 
+/** 읽음 off again (Space on a read item): the item is shown bold. */
+export function inboxMarkUnread(id) {
+  return invoke('inbox_mark_unread', { id });
+}
+
 /** close_proposed → done; resolves to a Korean warning (string) when the Manager was not told, else null. */
 export function inboxConfirmDone(id) {
   return invoke('inbox_confirm_done', { id });
 }
 
-/** Delete (archive) an item; resolves to Korean warnings (string[]) — the deletion stands. */
+/** Delete an item (its record removed for good, 12-02); resolves to Korean warnings (string[]) — the deletion stands. */
 export function inboxDelete(id) {
   return invoke('inbox_delete', { id });
 }
@@ -274,6 +313,15 @@ export function inboxTodoRequest(id, title, text) {
 /** 할일 목록 `{version, todos}` (array order = priority, done ones included). */
 export function todoList() {
   return invoke('todo_list');
+}
+
+/**
+ * The user changes a todo from the 할일 applet: `action` = 'start' (대기 → 진행, 보류 → 재개)
+ * | 'hold' | 'done' — the dispatcher's todo_* rules and notices. Resolves to a warning string
+ * (the owner Manager could not be told; the change stands) or null; rejects with the refusal.
+ */
+export function todoChange(id, action) {
+  return invoke('todo_change', { id, action });
 }
 
 /** Ask (via the dispatcher) the owner Manager to create an issue for the item. */

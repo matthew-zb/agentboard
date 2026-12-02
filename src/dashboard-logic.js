@@ -4,6 +4,7 @@
 // No DOM, no Tauri: unit-tested in Node. The view (not built yet) draws these rows.
 import { leafIds } from './layout.js';
 import { inboxFocusView } from './focus-logic.js';
+import { paneActivity } from './status-logic.js';
 
 /** Context size above this is shown as too large (the cap the psmux session board used). */
 export const CONTEXT_CAP = 400000;
@@ -106,10 +107,11 @@ function orderedPanes(ws, t, board) {
  * `board_status()`: one entry per role tab — dispatcher, handover, then Manager tabs in reading
  * order (groups → tabs) — `{tab, group, name, role, inbox: counts, rows, hidden: 0}`; a row per
  * agent pane `{pane, tab, group, name, role, team, sessionName, depth (0 standing · 1 lead ·
- * 2 member), status, attention, reason, idle, lastPrompt, lastReply, context, model, updatedAt}`.
+ * 2 member), status, attention, reason, activity, idle, lastPrompt, lastReply, context, model,
+ * updatedAt}` (`activity` = status-logic paneActivity: the mark the pane's header and tab show).
  * Plain tabs (role 'plain') come last and only when a pane of theirs has a board entry (D3b).
  */
-export function dashboardRows(snapshot, { inbox = [], board = null, focus = null } = {}) {
+export function dashboardRows(snapshot, { inbox = [], board = null, focus = null, nowMs = Date.now() } = {}) {
   const ws = snapshot && (snapshot.workspace || snapshot);
   if (!ws || !ws.groups || !ws.groupLayout || !ws.tabs || !ws.panes) return [];
   const counts = inboxOpenCounts(inbox, focus);
@@ -132,6 +134,7 @@ export function dashboardRows(snapshot, { inbox = [], board = null, focus = null
         status: p.status || {},
         attention: !!p.attention,
         reason: p.attentionReason || null,
+        activity: paneActivity(p, boardEntry(board, p.id), nowMs),
         ...boardFields(board, p.id),
       }));
       if (role === 'plain' && !rows.length) continue; // no claude session there
@@ -199,4 +202,15 @@ export function nightlySummary(n) {
   const day = typeof n.lastRun === 'string' && /^\d{4}-\d\d-\d\d$/.test(n.lastRun) ? n.lastRun.slice(5) : n.lastRun;
   parts.push(day ? `마지막 ${day}` : '실행 기록 없음');
   return parts.join(' · ');
+}
+
+/**
+ * Open close proposals per owner tab name `{[tabName]: n}`, only tabs with n > 0 — the tab
+ * bar's ✓N (plan 261202 탭상태아이콘 ③). The same items as inboxOpenCounts, so the same
+ * 집중근무 / 전달 멈춤 rule (`focus`) as the inbox list.
+ */
+export function closeProposedByTab(items, focus = null) {
+  const out = {};
+  for (const [name, c] of Object.entries(inboxOpenCounts(items, focus))) if (c.closeProposed > 0) out[name] = c.closeProposed;
+  return out;
 }

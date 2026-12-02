@@ -141,6 +141,22 @@ pub(crate) fn resume_with(state: &AppState, id: &str, hold_active: bool) -> Resu
     Ok(with_warning(v, warnings))
 }
 
+/// The user changes a todo in the 할일 applet (s·b·c or its buttons, `todo_change`, 2026-12-02):
+/// the same bodies, rules and notices as the dispatcher's todo_* tools. `start` resumes a held
+/// todo and starts any other ([`start`] refuses all but a waiting one), so one key covers both
+/// and the app — not the screen's possibly stale list — picks. Only `start`·`hold`·`done`.
+pub fn user_change(state: &AppState, id: &str, action: &str) -> Result<Value, String> {
+    match action {
+        "start" => match state.todos.get(id).ok_or_else(|| todo::not_found(id))?.state {
+            TodoState::Held => resume(state, id),
+            _ => start(state, id),
+        },
+        "hold" => hold(state, id),
+        "done" => done(state, id),
+        _ => Err(format!("알 수 없는 동작입니다: {action}")),
+    }
+}
+
 pub fn remove(state: &AppState, id: &str) -> Result<Value, String> {
     let t = state.todos.remove(id)?;
     let warning = if t.is_underway() { tell(state, &t, &todo::notice_message(Notice::Cancel, &t)) } else { None };
@@ -156,12 +172,13 @@ pub fn clear(state: &AppState) -> Result<Value, String> {
     Ok(json!({"removed": all.len(), "cancelled": underway.len(), "warnings": warnings}))
 }
 
-/// 인박스 항목 삭제 (`inbox_delete` tool / Tauri command, 2026-11-30): archive the item, take
+/// 인박스 항목 삭제 (`inbox_delete` tool / Tauri command, 2026-11-30; since 12-02 the record is
+/// removed for good, no archive copy): delete the item, take
 /// its todos out and — when the item was not done or underway todos went with it — tell the
 /// owner Manager once (`cancelled` = the underway ones). The deletion stands even when the todo
 /// list or the notice fails (warnings).
-pub fn delete_item(state: &AppState, id: &str, who: &str) -> Result<Value, String> {
-    let it = state.inbox.delete(id, who)?;
+pub fn delete_item(state: &AppState, id: &str) -> Result<Value, String> {
+    let it = state.inbox.delete(id)?;
     let mut warnings = Vec::new();
     let removed = state.todos.remove_item(id).unwrap_or_else(|e| {
         warnings.push(format!("항목은 삭제했지만 연결된 할일을 지우지 못했습니다 — {e}"));
