@@ -503,6 +503,9 @@ mod tests {
         // never ends a todo itself
         has(Role::Dispatcher, &["사용자가 말할 때만", "할일 추가 요청", "todo_add", "대기", "「N번 처리 시작」·「N번 진행」", "todo_start", "todo_done", "다시 보내지 않고"]);
         has(Role::Dispatcher, &["진행은 하나만", "앱이 거부하니 그 안내를 사용자에게", "「N번 완료」·「N번 종료」면 todo_done"]);
+        // 할일 칸에서 직접 바꾸기 (2026-12-02 todo-actions §11): the user changes todos in the
+        // applet too — the dispatcher checks with todo_list instead of calling todo_* again
+        has(Role::Dispatcher, &["할일 칸에서도", "같은 일로 todo_*를 다시 부르지 말고 todo_list로 확인한다"]);
         has(Role::Manager, &["[AgentBoard] 할일", "inbox_note", "inbox_propose_close", "먼저·보류·재개·취소 알림", "할일 완료는 사용자가 정한다", "「할일 등록」"]);
         has(Role::Manager, &["완료 알림이 오면 마무리 정리하고 항목 전체가 끝났으면 inbox_propose_close"]);
         assert!(!default_role_prompt(Role::Dispatcher).contains("인박스 지시"));

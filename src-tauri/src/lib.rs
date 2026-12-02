@@ -649,6 +649,19 @@ fn todo_list(state: State<'_, AppState>) -> todo::TodoList {
     state.todos.list()
 }
 
+/// The user starts (대기 → 진행, 보류 → 재개) / holds / finishes a todo from the 할일 applet
+/// (`action` = `start`|`hold`|`done`, 2026-12-02) — the dispatcher's todo_* rules and notices.
+/// Returns a Korean warning when the owner Manager could not be told (the change stands).
+#[tauri::command]
+fn todo_change(state: State<'_, AppState>, id: String, action: String) -> Result<Option<String>, String> {
+    todo_change_in(&state, &id, &action)
+}
+
+pub(crate) fn todo_change_in(state: &AppState, id: &str, action: &str) -> Result<Option<String>, String> {
+    let v = todo_ops::user_change(state, id, action)?;
+    Ok(v["warning"].as_str().map(String::from))
+}
+
 /// 인박스 「할일로 (i)」: record 「할일 추가 요청」 and ask the dispatcher to `todo_add`
 /// (`title` empty = the item's title; `text` may be empty).
 #[tauri::command]
@@ -1072,6 +1085,7 @@ pub fn run() {
             inbox_todo_request,
             inbox_request_issue,
             todo_list,
+            todo_change,
             inbox_issue_files,
             doc_read,
             doc_list_md,

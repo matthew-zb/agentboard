@@ -2520,6 +2520,165 @@ mod tests {
         assert!(f.state.todos.list().todos.is_empty());
     }
 
+    // ── 할일 칸에서 직접 바꾸기 (2026-12-02 todo-actions §1·§2): `todo_ops::user_change` ──
+
+    fn change(f: &Fx, id: &str, action: &str) -> Result<Value, String> {
+        crate::todo_ops::user_change(&f.state, id, action)
+    }
+
+    /// s on a waiting todo = todo_start: 진행, the item in progress with 「시작: …」 last, one start
+    /// message straight to the owner (not via the dispatcher).
+    #[test]
+    fn user_change_start_on_a_waiting_todo_is_todo_start() {
+        let f = fx(TWO_MANAGERS);
+        let id = post(&f, "billing", "정산 배치");
+        add_todo(&f, "billing", "6. 재실행", &id);
+        assert_eq!(change(&f, "t1", "start").unwrap(), json!({"todo": "t1", "state": "active"}));
+        assert_eq!(todo_state(&f, "t1"), TodoState::Active);
+        let it = f.state.inbox.get(&id).unwrap();
+        assert_eq!(it.state, ItemState::InProgress);
+        let last = it.timeline.last().unwrap();
+        assert_eq!((last.kind.clone(), last.who.as_str(), last.text.as_str()), (TimelineKind::Todo, "user", "시작: 6. 재실행"));
+        let q = queued(&f, "billing");
+        assert_eq!(q.len(), 1, "start = 1 message: {q:?}");
+        assert!(q[0].starts_with(&format!("[AgentBoard] 할일 — 항목 {id} (billing): 6. 재실행")), "{}", q[0]);
+        assert!(queued(&f, "dispatcher").is_empty(), "not through the dispatcher");
+    }
+
+    /// s on a held todo = todo_resume (the app picks by the state): 진행 and the owner hears 「재개」.
+    #[test]
+    fn user_change_start_on_a_held_todo_resumes_it() {
+        let f = fx(TWO_MANAGERS);
+        let x = post(&f, "billing", "X");
+        add_todo(&f, "billing", "a", &x);
+        change(&f, "t1", "start").unwrap();
+        change(&f, "t1", "hold").unwrap();
+        let n = queued(&f, "billing").len();
+        assert_eq!(change(&f, "t1", "start").unwrap(), json!({"todo": "t1", "state": "active"}));
+        assert_eq!(todo_state(&f, "t1"), TodoState::Active);
+        assert_eq!(queued(&f, "billing")[n..], [format!("[AgentBoard] 할일 재개 — 항목 {x}: a")]);
+    }
+
+    /// One 진행 at a time: s while another todo is active is the core's busy refusal — nothing
+    /// recorded (todo list and version, the item) and nothing sent; the same for a held one.
+    #[test]
+    fn user_change_start_refuses_while_another_is_active_and_records_nothing() {
+        let f = fx(TWO_MANAGERS);
+        let x = post(&f, "billing", "X");
+        let o = post(&f, "ops", "O");
+        add_todo(&f, "billing", "6. Keep-alive", &x);
+        add_todo(&f, "ops", "b", &o);
+        add_todo(&f, "ops", "c", &o);
+        change(&f, "t3", "start").unwrap();
+        change(&f, "t3", "hold").unwrap();
+        change(&f, "t1", "start").unwrap();
+        let snap = || {
+            let l = f.state.todos.list();
+            (f.state.inbox.get(&x).unwrap(), f.state.inbox.get(&o).unwrap(), l.todos, l.version, queued(&f, "billing"), queued(&f, "ops"))
+        };
+        let before = snap();
+        let busy = "먼저 6번을 보류나 완료하세요 (진행 중: t1 6. Keep-alive)";
+        assert_eq!(change(&f, "t2", "start").unwrap_err(), busy, "waiting");
+        assert_eq!(change(&f, "t3", "start").unwrap_err(), busy, "held");
+        assert_eq!(change(&f, "t1", "start").unwrap_err(), "이미 진행 중인 할일입니다: t1");
+        assert_eq!(snap(), before, "nothing recorded, nothing sent");
+    }
+
+    /// b = todo_hold: 진행 → 보류 and the owner hears 「보류」; a waiting todo is the core's refusal.
+    #[test]
+    fn user_change_hold_holds_an_active_todo_and_refuses_a_waiting_one() {
+        let f = fx(TWO_MANAGERS);
+        let x = post(&f, "billing", "X");
+        add_todo(&f, "billing", "a", &x);
+        add_todo(&f, "billing", "b", &x);
+        change(&f, "t1", "start").unwrap();
+        let n = queued(&f, "billing").len();
+        assert_eq!(change(&f, "t1", "hold").unwrap(), json!({"todo": "t1", "state": "held"}));
+        assert_eq!(todo_state(&f, "t1"), TodoState::Held);
+        assert_eq!(queued(&f, "billing")[n..], [format!("[AgentBoard] 할일 보류 — 항목 {x}: a")]);
+        let before = (f.state.todos.list(), queued(&f, "billing"));
+        assert!(change(&f, "t2", "hold").unwrap_err().contains("대기 중인 할일입니다"));
+        assert!(change(&f, "t1", "hold").unwrap_err().contains("이미 보류"));
+        let after = f.state.todos.list();
+        assert_eq!((after.todos, after.version, queued(&f, "billing")), (before.0.todos, before.0.version, before.1));
+    }
+
+    /// c = todo_done from 대기·진행·보류, the owner hears 「완료」 each time; a done one is refused.
+    #[test]
+    fn user_change_done_ends_a_todo_from_any_open_state() {
+        let f = fx(TWO_MANAGERS);
+        let x = post(&f, "billing", "X");
+        for t in ["a", "b", "c"] {
+            add_todo(&f, "billing", t, &x);
+        }
+        change(&f, "t3", "start").unwrap();
+        change(&f, "t3", "hold").unwrap();
+        change(&f, "t2", "start").unwrap();
+        let n = queued(&f, "billing").len();
+        for (i, id) in ["t1", "t2", "t3"].into_iter().enumerate() {
+            assert_eq!(change(&f, id, "done").unwrap(), json!({"todo": id, "state": "done"}));
+            assert_eq!(todo_state(&f, id), TodoState::Done);
+            assert_eq!(queued(&f, "billing").len(), n + i + 1, "{id}: 1 notice");
+            assert!(queued(&f, "billing").last().unwrap().starts_with(&format!("[AgentBoard] 할일 완료 — 항목 {x}: ")));
+        }
+        assert_eq!(change(&f, "t1", "done").unwrap_err(), "끝난 할일입니다: t1");
+        assert_eq!(change(&f, "t1", "start").unwrap_err(), "끝난 할일입니다: t1");
+        assert!(change(&f, "t1", "hold").unwrap_err().contains("끝난 할일"));
+        assert_eq!(f.state.inbox.get(&x).unwrap().state, ItemState::InProgress, "the item is the user's 종료 (c in the inbox)");
+    }
+
+    /// Only start / hold / done; an unknown id is the core's not_found. Nothing recorded.
+    #[test]
+    fn user_change_refuses_an_unknown_action_or_todo() {
+        let f = fx(TWO_MANAGERS);
+        let x = post(&f, "billing", "X");
+        add_todo(&f, "billing", "a", &x);
+        let before = f.state.todos.list();
+        for a in ["x", "resume", "remove", "", "START"] {
+            assert_eq!(change(&f, "t1", a).unwrap_err(), format!("알 수 없는 동작입니다: {a}"));
+        }
+        for a in ["start", "hold", "done"] {
+            assert_eq!(change(&f, "nope", a).unwrap_err(), "할일을 찾을 수 없습니다: nope", "{a}");
+        }
+        let after = f.state.todos.list();
+        assert_eq!((after.todos, after.version), (before.todos, before.version));
+        assert!(queued(&f, "billing").is_empty());
+    }
+
+    /// The Tauri command body (`todo_change_in`) returns the warning only: None when the owner
+    /// was told, Some(reason) when the notice could not be queued (the change stands).
+    #[test]
+    fn todo_change_command_returns_the_warning_only() {
+        let f = fx(TWO_MANAGERS);
+        let x = post(&f, "billing", "X");
+        add_todo(&f, "billing", "a", &x);
+        assert_eq!(crate::todo_change_in(&f.state, "t1", "start"), Ok(None));
+        set_status(&f, "billing", PaneStatus::Exited { code: 0 });
+        let w = crate::todo_change_in(&f.state, "t1", "hold").unwrap().expect("a warning");
+        assert!(w.contains("담당 Manager에게 알리지 못했습니다"), "{w}");
+        assert_eq!(todo_state(&f, "t1"), TodoState::Held, "the hold stands");
+        assert!(crate::todo_change_in(&f.state, "t1", "x").unwrap_err().contains("알 수 없는 동작입니다"));
+    }
+
+    /// Remote rpc (plan §3): `todo_change` runs the same body from a remote client — a waiting
+    /// todo goes 진행, the reply is the warning (null), refusals come back as the Korean text.
+    #[test]
+    fn remote_rpc_todo_change_runs_the_same_body() {
+        use crate::remote::rpc;
+        let f = fx(TWO_MANAGERS);
+        let x = post(&f, "billing", "X");
+        add_todo(&f, "billing", "a", &x);
+        add_todo(&f, "billing", "b", &x);
+        let r = rpc::dispatch(&f.state, "todo_change", &json!({"id": "t1", "action": "start"})).unwrap();
+        assert_eq!(r, Value::Null);
+        assert_eq!(todo_state(&f, "t1"), TodoState::Active);
+        assert_eq!(queued(&f, "billing").len(), 1);
+        let e = rpc::dispatch(&f.state, "todo_change", &json!({"id": "t2", "action": "start"})).unwrap_err();
+        assert_eq!(e, json!("먼저 t1 할일을 보류나 완료하세요 (진행 중: t1 a)"));
+        let e = rpc::dispatch(&f.state, "todo_change", &json!({"id": "t2"})).unwrap_err();
+        assert_eq!(e, json!("인자가 잘못되었습니다: action"));
+    }
+
     /// 인박스 항목 삭제 (2026-11-30; 기록 완전 삭제 12-02): dispatcher-only `inbox_delete`
     /// removes the item's record (no archive copy), takes its todos out and tells the owner
     /// Manager once (the underway todos named — a waiting one was never sent) — a done item with

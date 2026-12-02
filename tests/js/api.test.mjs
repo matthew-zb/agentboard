@@ -85,6 +85,23 @@ test('focusGet / focusSet invoke focus_get and focus_set { mode }', async () => 
   delete globalThis.__TAURI__;
 });
 
+// ---- 할일 칸에서 직접 바꾸기 (todo-actions A1): todo_change { id, action }, resolves to the warning
+import { todoChange } from '../../src/api.js';
+
+test('todoChange invokes todo_change { id, action } and resolves to its warning', async () => {
+  const calls = [];
+  globalThis.__TAURI__ = { core: { invoke: async (cmd, args) => (calls.push([cmd, args]), args.action === 'hold' ? '경고' : null) } };
+  assert.equal(await todoChange('t1', 'start'), null);
+  assert.equal(await todoChange('t1', 'hold'), '경고');
+  await todoChange('t2', 'done');
+  assert.deepEqual(calls, [
+    ['todo_change', { id: 't1', action: 'start' }],
+    ['todo_change', { id: 't1', action: 'hold' }],
+    ['todo_change', { id: 't2', action: 'done' }],
+  ]);
+  delete globalThis.__TAURI__;
+});
+
 // ---- 원격 접속 (remote F3): Tauri or the WebSocket transport, remote differences
 import * as api from '../../src/api.js';
 

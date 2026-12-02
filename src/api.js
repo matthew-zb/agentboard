@@ -315,6 +315,15 @@ export function todoList() {
   return invoke('todo_list');
 }
 
+/**
+ * The user changes a todo from the 할일 applet: `action` = 'start' (대기 → 진행, 보류 → 재개)
+ * | 'hold' | 'done' — the dispatcher's todo_* rules and notices. Resolves to a warning string
+ * (the owner Manager could not be told; the change stands) or null; rejects with the refusal.
+ */
+export function todoChange(id, action) {
+  return invoke('todo_change', { id, action });
+}
+
 /** Ask (via the dispatcher) the owner Manager to create an issue for the item. */
 export function inboxRequestIssue(id) {
   return invoke('inbox_request_issue', { id });

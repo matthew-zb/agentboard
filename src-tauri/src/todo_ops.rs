@@ -141,6 +141,22 @@ pub(crate) fn resume_with(state: &AppState, id: &str, hold_active: bool) -> Resu
     Ok(with_warning(v, warnings))
 }
 
+/// The user changes a todo in the 할일 applet (s·b·c or its buttons, `todo_change`, 2026-12-02):
+/// the same bodies, rules and notices as the dispatcher's todo_* tools. `start` resumes a held
+/// todo and starts any other ([`start`] refuses all but a waiting one), so one key covers both
+/// and the app — not the screen's possibly stale list — picks. Only `start`·`hold`·`done`.
+pub fn user_change(state: &AppState, id: &str, action: &str) -> Result<Value, String> {
+    match action {
+        "start" => match state.todos.get(id).ok_or_else(|| todo::not_found(id))?.state {
+            TodoState::Held => resume(state, id),
+            _ => start(state, id),
+        },
+        "hold" => hold(state, id),
+        "done" => done(state, id),
+        _ => Err(format!("알 수 없는 동작입니다: {action}")),
+    }
+}
+
 pub fn remove(state: &AppState, id: &str) -> Result<Value, String> {
     let t = state.todos.remove(id)?;
     let warning = if t.is_underway() { tell(state, &t, &todo::notice_message(Notice::Cancel, &t)) } else { None };
