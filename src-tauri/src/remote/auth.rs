@@ -207,7 +207,7 @@ mod tests {
 
     const PORT: u16 = 47615;
     fn settings() -> RemoteSettings {
-        RemoteSettings { port: PORT, ts_host: "pc.tn.ts.net".into(), allowed_logins: vec!["Me@Example.com".into()], slack: None }
+        RemoteSettings { port: PORT, ts_host: "pc.tn.ts.net".into(), allowed_logins: vec!["Me@Example.com".into()], ..Default::default() }
     }
     fn h(pairs: &[(&str, &str)]) -> HeaderMap {
         let mut m = HeaderMap::new();

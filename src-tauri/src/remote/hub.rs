@@ -133,7 +133,9 @@ impl RemoteHub {
         *self.listener.lock().unwrap() = Some(f);
     }
 
-    fn notify_status(&self) {
+    /// Call the status listener (outside every lock): clients came or went, input arrived, or —
+    /// from the tunnel's watcher — the tunnel program ended by itself.
+    pub fn notify_status(&self) {
         let f = self.listener.lock().unwrap().clone();
         if let Some(f) = f {
             f();

@@ -96,7 +96,7 @@ fn fixture_with(slack: Option<SlackSettings>) -> Fx {
     let (addr, token) = rt.block_on(async {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
-        let settings = RemoteSettings { port: addr.port(), ts_host: TS.into(), allowed_logins: vec![ME.into()], slack };
+        let settings = RemoteSettings { port: addr.port(), ts_host: TS.into(), allowed_logins: vec![ME.into()], slack, ..Default::default() };
         server.start_on(state.clone(), Arc::new(DirAssets(assets.clone())), l, settings).await.unwrap();
         (addr, server.token().unwrap())
     });

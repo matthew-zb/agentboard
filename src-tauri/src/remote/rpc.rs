@@ -77,6 +77,7 @@ pub const TABLE: &[(&str, Rule)] = &[
     ("remote_set", r(D, false)),
     ("remote_token", r(D, false)),
     ("remote_token_reset", r(D, false)),
+    ("remote_start_on_set", r(D, false)),
 ];
 
 pub fn lookup(cmd: &str) -> Option<Rule> {
@@ -194,7 +195,7 @@ mod tests {
         let denied: Vec<&str> = TABLE.iter().filter(|(_, r)| r.kind == Kind::Deny).map(|(n, _)| *n).collect();
         assert_eq!(
             denied,
-            ["pty_resize", "app_exit", "inbox_add_files", "doc_open_url", "autostart_set", "remote_get", "remote_set", "remote_token", "remote_token_reset"]
+            ["pty_resize", "app_exit", "inbox_add_files", "doc_open_url", "autostart_set", "remote_get", "remote_set", "remote_token", "remote_token_reset", "remote_start_on_set"]
         );
         assert_eq!(deny_message("app_exit"), "원격에서는 할 수 없는 동작입니다: app_exit");
         assert_eq!(unknown_message("inbox_get"), "알 수 없는 명령입니다: inbox_get");

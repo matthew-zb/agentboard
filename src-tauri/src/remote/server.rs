@@ -13,6 +13,7 @@ use super::auth::{self, AuthLimiter, Sessions, Via};
 use super::hub::{ClientInfo, RemoteHub};
 use super::settings::{self, RemoteSettings};
 use super::slack;
+use super::tunnel::{self, Tunnel, TunnelStatus};
 use super::upload;
 use crate::control::StateHost;
 use crate::{bridge, inbox, mcp_tools};
@@ -167,6 +168,10 @@ pub struct RemoteStatus {
     pub input_at: Option<String>,
     pub error: Option<String>,
     pub settings_path: String,
+    /// `remote.json` `startOn` as the file says now (it can change while on).
+    pub start_on: bool,
+    /// The tunnel program (`remote.json` `tunnel`): none / off / running / exited / error.
+    pub tunnel: TunnelStatus,
 }
 
 struct Running {
@@ -177,11 +182,13 @@ struct Running {
 }
 
 /// On/off switch of the remote server (spec §9). Off at app start; `start` reads `remote.json`.
+/// `turn_on` / `turn_off` add the tunnel program (plan 261204 §4.3).
 pub struct RemoteServer {
     hub: Arc<RemoteHub>,
     dir: PathBuf,
     run: Mutex<Option<Running>>,
     last_error: Mutex<Option<String>>,
+    tunnel: Tunnel,
 }
 
 /// `remote.json` as it is now, without creating it (the off status).
@@ -193,7 +200,38 @@ fn read_settings(dir: &Path) -> Option<RemoteSettings> {
 impl RemoteServer {
     /// `dir` = where `remote.json` and `remote-token` live (`%APPDATA%/agentboard`).
     pub fn new(hub: Arc<RemoteHub>, dir: PathBuf) -> Self {
-        RemoteServer { hub, dir, run: Mutex::new(None), last_error: Mutex::new(None) }
+        let tunnel = Tunnel::new(dir.join(tunnel::LOG_FILE));
+        let h = hub.clone();
+        tunnel.set_notify(Arc::new(move || h.notify_status())); // the program ended by itself
+        RemoteServer { hub, dir, run: Mutex::new(None), last_error: Mutex::new(None), tunnel }
+    }
+
+    /// 「원격 접속 켜기」 (and `startOn` at app start): the server, then — when this call turned
+    /// it on and `remote.json` has `tunnel` — the tunnel program. A tunnel problem leaves the
+    /// server on (`status().tunnel`). Already on → nothing changes (the tunnel as it is: an
+    /// ended one comes back with off and on).
+    pub async fn turn_on<H: StateHost>(&self, host: H, assets: Arc<dyn Assets>) -> RemoteStatus {
+        if self.run.lock().unwrap().is_some() {
+            return self.status();
+        }
+        if self.start(host, assets).await.on {
+            let spec = self.run.lock().unwrap().as_ref().and_then(|r| r.settings.tunnel.clone()); // released first
+            if let Some(spec) = spec {
+                self.tunnel.start(&spec);
+            }
+        }
+        self.status()
+    }
+
+    /// 「원격 접속 끄기」: the tunnel program first (no new way in), then the server.
+    pub fn turn_off(&self) -> RemoteStatus {
+        self.tunnel.stop();
+        self.stop()
+    }
+
+    /// App exit: the tunnel program ends (its job would end it anyway when the app process goes).
+    pub fn tunnel_stop(&self) {
+        self.tunnel.stop();
     }
 
     pub fn hub(&self) -> &Arc<RemoteHub> {
@@ -298,10 +336,12 @@ impl RemoteServer {
         let running = self.run.lock().unwrap().as_ref().map(|r| (r.settings.clone(), r.port));
         let error = self.last_error.lock().unwrap().clone();
         let settings_path = self.dir.join(settings::SETTINGS_FILE).to_string_lossy().into_owned();
+        let file = read_settings(&self.dir);
+        let start_on = file.as_ref().is_some_and(|s| s.start_on);
         let (on, s, port) = match running {
             Some((s, port)) => (true, s, port),
             None => {
-                let s = read_settings(&self.dir).unwrap_or_default();
+                let s = file.unwrap_or_default();
                 let port = s.port;
                 (false, s, port)
             }
@@ -316,6 +356,8 @@ impl RemoteServer {
             input_at: if on { self.hub.input_at() } else { None },
             error,
             settings_path,
+            start_on,
+            tunnel: self.tunnel.status(s.tunnel.is_some()),
         }
     }
 
@@ -662,6 +704,9 @@ mod tests {
         assert_eq!(st.allowed_logins, ["a@b.c"]);
         assert_eq!(std::fs::read_to_string(d.path().join(settings::SETTINGS_FILE)).unwrap(), text);
         assert!(!d.path().join(settings::TOKEN_FILE).exists(), "status() never makes a token");
+        assert!(!st.start_on);
+        std::fs::write(d.path().join(settings::SETTINGS_FILE), r#"{"startOn": true}"#).unwrap();
+        assert!(server.status().start_on, "startOn is read from the file");
     }
 
     /// Off: no Slack notice, and asking never creates remote.json or a token.

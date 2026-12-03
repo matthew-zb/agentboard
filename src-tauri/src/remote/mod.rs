@@ -8,4 +8,5 @@ pub mod rpc;
 pub mod upload;
 pub mod server;
 pub mod slack;
+pub mod tunnel;
 pub mod ws;

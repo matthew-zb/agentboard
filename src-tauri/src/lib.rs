@@ -973,13 +973,20 @@ fn remote_get(srv: State<'_, remote::server::RemoteServer>) -> remote::server::R
 /// A failure to start is in the returned status's `error` (`on: false`).
 #[tauri::command]
 async fn remote_set(app: AppHandle, on: bool) -> Result<remote::server::RemoteStatus, String> {
+    remote_turn(&app, on).await
+}
+
+/// The one on/off path (plan 261204 §4.3): 「원격 접속 켜기/끄기」 (`remote_set`) and
+/// `remote.json` `startOn` at app start. The status goes to this PC's window; turning on also
+/// starts the Slack notice.
+async fn remote_turn(app: &AppHandle, on: bool) -> Result<remote::server::RemoteStatus, String> {
     let srv = app.try_state::<remote::server::RemoteServer>().ok_or("앱 상태가 아직 준비되지 않았습니다")?;
     let was_on = srv.status().on;
     let st = if on {
         let assets = app.try_state::<RemoteAssets>().ok_or("앱 상태가 아직 준비되지 않았습니다")?.0.clone();
-        srv.start(app.clone(), assets).await
+        srv.turn_on(app.clone(), assets).await
     } else {
-        srv.stop()
+        srv.turn_off()
     };
     let _ = app.emit(REMOTE_STATUS, &st);
     if on && !was_on && st.on {
@@ -990,6 +997,16 @@ async fn remote_set(app: AppHandle, on: bool) -> Result<remote::server::RemoteSt
             let _ = h.emit(REMOTE_NOTICE, &n);
         });
     }
+    Ok(st)
+}
+
+/// 「앱 시작 때 원격 켜기」: set `remote.json` `startOn` (only that key). This PC's window only —
+/// refused from a remote client (`remote/rpc.rs`), like every `remote_*` command.
+#[tauri::command]
+fn remote_start_on_set(app: AppHandle, srv: State<'_, remote::server::RemoteServer>, on: bool) -> Result<remote::server::RemoteStatus, String> {
+    remote::settings::set_start_on(&appdata_dir(), on)?;
+    let st = srv.status();
+    let _ = app.emit(REMOTE_STATUS, &st);
     Ok(st)
 }
 
@@ -1118,6 +1135,7 @@ pub fn run() {
             remote_set,
             remote_token,
             remote_token_reset,
+            remote_start_on_set,
         ])
         .setup(move |app| {
             // load_all = load_settings + ensure_dotdir (incl. powershell profile) + load
@@ -1225,6 +1243,17 @@ pub fn run() {
                 }
             });
 
+            // remote access at app start (remote.json `startOn`, default off): the same path as
+            // 「원격 접속 켜기」. A failure is the remote status's error, like a manual start.
+            if remote::settings::read_start_on(&appdata) {
+                let h = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(e) = remote_turn(&h, true).await {
+                        eprintln!("[agentboard] 원격 자동 켜기 실패: {e}");
+                    }
+                });
+            }
+
             if let Some(w) = app.get_webview_window("main") {
                 webview::disable_browser_accelerators(&w);
                 webview::maybe_open_devtools(&w);
@@ -1244,6 +1273,10 @@ pub fn run() {
             if matches!(event, tauri::RunEvent::Exit) {
                 if let Some(state) = app.try_state::<AppState>() {
                     state.nightly.stop(); // the scheduler thread ends at its next wake
+                }
+                // the tunnel program ends with the app (its job would end it as the process goes)
+                if let Some(srv) = app.try_state::<remote::server::RemoteServer>() {
+                    srv.tunnel_stop();
                 }
             }
         });
@@ -1278,13 +1311,13 @@ mod tests {
     #[test]
     fn it_builds() {}
 
-    /// The Tauri command list has the four local-only remote commands (front F6 calls them).
+    /// The Tauri command list has the local-only remote commands (front F6 calls them).
     #[test]
     fn remote_commands_are_registered() {
         let lib = include_str!("lib.rs");
         let start = lib.find("generate_handler![").unwrap();
         let list = &lib[start..start + lib[start..].find(']').unwrap()];
-        for n in ["remote_get,", "remote_set,", "remote_token,", "remote_token_reset,"] {
+        for n in ["remote_get,", "remote_set,", "remote_token,", "remote_token_reset,", "remote_start_on_set,"] {
             assert!(list.contains(n), "{n}");
         }
     }
@@ -1298,13 +1331,48 @@ mod tests {
         let lib = include_str!("lib.rs").replace("\r\n", "\n");
         let code = &lib[..lib.find("#[cfg(test)]\nmod tests {").unwrap()];
         assert!(code.contains("pub const REMOTE_NOTICE: &str = \"remote-notice\";"));
-        let f = &code[code.find("async fn remote_set(").unwrap()..];
+        let f = &code[code.find("async fn remote_turn(").unwrap()..];
         let f = &f[..f.find("\n}\n").unwrap()];
         assert!(f.contains("let was_on = srv.status().on;"), "{f}");
         assert!(f.contains("if on && !was_on && st.on {"), "{f}");
         assert!(f.contains("remote::slack::spawn_send(srv.login_notice_plan()"), "{f}");
         assert!(f.contains(".emit(REMOTE_NOTICE, &n)"), "{f}");
         assert!(!code.contains("event(REMOTE_NOTICE") && !code.contains("event(\"remote-notice\""), "never to the hub");
+    }
+
+    /// plan 261204 §4.3: 「원격 접속 켜기/끄기」 and `startOn` at app start are one path
+    /// (`remote_turn`); `startOn` is read without creating remote.json, after the app state
+    /// exists, and only this PC's window changes it (`remote_start_on_set`, refused remotely).
+    #[test]
+    fn start_on_uses_the_remote_set_path_and_is_set_locally_only() {
+        // line ends as LF: a Windows checkout with core.autocrlf=true (the CI runner) has CRLF
+        let lib = include_str!("lib.rs").replace("\r\n", "\n");
+        let code = &lib[..lib.find("#[cfg(test)]\nmod tests {").unwrap()];
+        let body = |sig: &str| {
+            let f = &code[code.find(sig).unwrap_or_else(|| panic!("{sig}"))..];
+            f[..f.find("\n}\n").unwrap()].to_string()
+        };
+        let set = body("async fn remote_set(");
+        assert!(set.contains("remote_turn(&app, on).await"), "{set}");
+        let setup = &code[code.find(".setup(move |app| {").unwrap()..];
+        let setup = &setup[..setup.find("\n        })\n").unwrap()];
+        let read = setup.find("remote::settings::read_start_on(&appdata)").expect("setup reads startOn");
+        assert!(setup[read..].contains("remote_turn(&h, true).await"), "{setup}");
+        assert!(setup.find("app.manage(AppState::new(").unwrap() < read, "startOn after the app state exists");
+        // plan 261204 §4.3: on = server then tunnel (`turn_on`), off = tunnel then server
+        // (`turn_off`), and the tunnel ends on the real exit
+        let turn = body("async fn remote_turn(");
+        assert!(turn.contains("srv.turn_on(app.clone(), assets).await") && turn.contains("srv.turn_off()"), "{turn}");
+        let srv = include_str!("remote/server.rs").replace("\r\n", "\n");
+        let off = &srv[srv.find("pub fn turn_off(&self)").unwrap()..];
+        let off = &off[..off.find("\n    }\n").unwrap()];
+        assert!(off.find("self.tunnel.stop();").unwrap() < off.find("self.stop()").unwrap(), "{off}");
+        let exit = &code[code.find("if matches!(event, tauri::RunEvent::Exit) {").unwrap()..];
+        assert!(exit[..exit.find("\n        });").unwrap()].contains("srv.tunnel_stop();"), "{exit}");
+        let start_on = body("fn remote_start_on_set(");
+        assert!(start_on.contains("remote::settings::set_start_on("), "{start_on}");
+        assert!(start_on.contains(".emit(REMOTE_STATUS"), "{start_on}");
+        assert_eq!(remote::rpc::lookup("remote_start_on_set").map(|r| r.kind), Some(remote::rpc::Kind::Deny));
     }
 
     /// R29 legacy migration: the stored name wins; a tab id is trusted only in a restored
