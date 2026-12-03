@@ -309,7 +309,8 @@ fn calls_denials_and_events_reach_every_client() {
         let snap = call(&mut a, 1, "ws_snapshot", json!({})).await;
         assert_eq!(snap["ok"], true);
         assert!(snap["value"]["version"].is_u64());
-        for (i, n) in ["app_exit", "autostart_set", "pty_resize", "doc_open_url", "inbox_add_files", "remote_token"].iter().enumerate() {
+        // plan 261204: 「앱 시작 때 원격 켜기」 and turning remote on/off (with its tunnel) are this PC only
+        for (i, n) in ["app_exit", "autostart_set", "pty_resize", "doc_open_url", "inbox_add_files", "remote_token", "remote_start_on_set", "remote_set"].iter().enumerate() {
             let r = call(&mut a, 10 + i as u32, n, json!({})).await;
             assert_eq!(r["ok"], false);
             assert_eq!(r["error"], format!("원격에서는 할 수 없는 동작입니다: {n}"));

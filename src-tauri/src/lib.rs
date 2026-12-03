@@ -416,12 +416,13 @@ fn pty_write(state: State<'_, AppState>, sink: State<'_, Arc<AppSink>>, pane: St
     Ok(())
 }
 
-/// A pane as the input record shows it: `tab · pane` (the pane name alone when they match).
+/// A pane as the input record shows it: `tab/pane` (the pane name alone when they match) — not
+/// ` · `, which separates the fields of a 「최근 입력」 line.
 pub(crate) fn pane_label(state: &AppState, pane: &str) -> Option<String> {
     let ws = state.ws.lock().unwrap();
     let p = ws.panes.get(pane)?;
     let tab = ws.tabs.get(&p.tab).map(|t| t.name.as_str()).unwrap_or("");
-    Some(if tab.is_empty() || tab == p.name { p.name.clone() } else { format!("{tab} · {}", p.name) })
+    Some(if tab.is_empty() || tab == p.name { p.name.clone() } else { format!("{tab}/{}", p.name) })
 }
 
 /// IPC contract: terminal replies (UTF-8 bytes) and `term.onBinary` (one byte per char), as a

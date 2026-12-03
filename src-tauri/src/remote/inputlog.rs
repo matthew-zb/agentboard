@@ -39,7 +39,7 @@ pub struct Entry {
     pub source: Source,
     pub login: Option<String>,
     pub pane: Option<String>,
-    /// The pane as this PC shows it (tab · pane), looked up once when the line starts.
+    /// The pane as this PC shows it (tab/pane), looked up once when the line starts.
     pub pane_name: Option<String>,
     pub kind: Kind,
     pub command: Option<String>,
@@ -174,7 +174,7 @@ mod tests {
     use super::*;
 
     fn input(log: &InputLog, at: Instant, source: Source, pane: &str) {
-        log.record_at(at, source, None, Some(pane), Kind::Input, None, || Some(format!("tab · {pane}")));
+        log.record_at(at, source, None, Some(pane), Kind::Input, None, || Some(format!("tab/{pane}")));
     }
 
     #[test]
@@ -202,7 +202,7 @@ mod tests {
                 (Source::Tunnel, Some("p1"), Kind::Input, None, 6),
             ]
         );
-        assert_eq!(r[4].pane_name.as_deref(), Some("tab · p1"), "the name is looked up for a new line");
+        assert_eq!(r[4].pane_name.as_deref(), Some("tab/p1"), "the name is looked up for a new line");
         // over a minute after that line's last input: a new line
         input(&log, t0 + Duration::from_secs(50 + 61), Source::Tunnel, "p1");
         assert_eq!(log.recent()[0].count, 1);
@@ -249,7 +249,7 @@ mod tests {
         let lines: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0]["source"], "tailnet");
-        assert_eq!(lines[0]["paneName"], "tab · p1");
+        assert_eq!(lines[0]["paneName"], "tab/p1");
         assert_eq!(lines[1]["command"], "memo_save");
         assert_eq!(lines[1]["login"], "me@example.com");
         assert!(lines[0].get("count").is_none(), "the count lives in memory only");
