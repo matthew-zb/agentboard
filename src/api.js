@@ -436,8 +436,16 @@ export function remoteGet() {
 export function remoteSet(on) {
   return invoke('remote_set', { on: !!on });
 }
+/** `remote.json` `startOn` (turn remote on when the app starts) → `RemoteStatus`. Remote: denied by the server. */
+export function remoteStartOnSet(on) {
+  return invoke('remote_start_on_set', { on: !!on });
+}
 export function remoteToken() {
   return invoke('remote_token');
+}
+/** Recent input/command record (plan/261204 §4.5): newest first, time·source·pane only. Read-only, remote allowed. */
+export function remoteInputLog() {
+  return invoke('remote_input_log');
 }
 export function remoteTokenReset() {
   return invoke('remote_token_reset');

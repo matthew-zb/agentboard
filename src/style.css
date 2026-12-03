@@ -205,6 +205,7 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .flag.remote-conn { color: var(--bad); font-weight: 600; cursor: help; }
 .flag.remote-on { color: var(--accent); cursor: help; }
 .flag.remote-on.remote-input { color: var(--warn); font-weight: 600; }
+.flag.remote-on.remote-warn { color: var(--warn); font-weight: 600; } /* tunnel ended / failed, remote still on */
 
 /* ---- sidebar ---- */
 #sidebar { flex: 0 0 220px; overflow: auto; background: var(--chrome); border-right: 1px solid var(--line); font-size: 12px; user-select: none; }

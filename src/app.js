@@ -70,7 +70,9 @@ import { configureCopyMode, toggleCopyMode, copyActive, pruneCopySessions } from
 import { pickCommands, paletteItems, missingDirsFlow, closeFlow, envStatusFlag, reloadFlow, closeTabInfo, closeTabFlow, appletTarget, focusCommands } from './overlay-logic.js';
 import { hiddenAttentionTabs, statusEntryText, attentionGroups } from './attention-logic.js';
 import { focusFlag, makeFocusSync } from './focus-logic.js';
-import { connectionFlag, reconnectEvents, remoteFlags, remoteInfoLines, remoteNoticeToast, qrPayload, INPUT_SHOW_MS } from './remote-logic.js';
+import {
+  connectionFlag, reconnectEvents, remoteFlags, remoteInfoLines, inputLogLines, remoteNoticeToast, remoteSetToast, remoteStartOnToast, qrPayload, INPUT_SHOW_MS,
+} from './remote-logic.js';
 import { THEME_KEY, FONT_KEY, readPrefs, writePref, nextTheme, stepFont, focusMenuOptions, statusButtons } from './ui-prefs-logic.js';
 import { applyTheme } from './theme.js';
 
@@ -248,9 +250,12 @@ function renderRemoteFlag() {
 }
 
 async function showRemoteInfo() {
-  const st = await api.remoteGet();
+  // 「최근 입력」 (plan/261204 §4.5) shows whether remote is on or off; a backend without
+  // remote_input_log (older build) or a failed read → the info without those lines
+  const [st, log] = await Promise.all([api.remoteGet(), api.remoteInputLog().catch(() => null)]);
   setRemote(st);
-  return remoteInfo(remoteInfoLines(st), {
+  const lines = remoteInfoLines(st);
+  return remoteInfo(Array.isArray(log) ? [...lines, ...inputLogLines(log)] : lines, {
     reveal: () => api.remoteToken(),
     copy: (t) => api.writeClipboardText(t),
     // phone-login QR (spec §5.2): only with a Tailscale address; the encoder loads on first use
@@ -263,14 +268,19 @@ async function showRemoteInfo() {
   });
 }
 
-/** Palette 「원격 접속 켜기/끄기 · 정보 · 토큰 새로 만들기」. */
-async function remoteAction(op) {
+/** Palette 「원격 접속 켜기/끄기 · 정보 · 앱 시작 때 원격 켜기 · 토큰 새로 만들기」 (`on`: startOn only). */
+async function remoteAction(op, on) {
   try {
     if (op === 'on' || op === 'off') {
       const st = await api.remoteSet(op === 'on');
       setRemote(st);
-      if (st.error) toast(st.error);
-      else toast(st.on ? `원격 접속을 켰습니다 — ${st.localUrl}` : '원격 접속을 껐습니다', 'info');
+      const t = remoteSetToast(st);
+      toast(t.text, t.kind);
+    } else if (op === 'startOn') {
+      const st = await api.remoteStartOnSet(on);
+      setRemote(st);
+      const t = remoteStartOnToast(st);
+      toast(t.text, t.kind);
     } else if (op === 'info') {
       await showRemoteInfo();
     } else if (op === 'reset') {
@@ -308,7 +318,7 @@ function runPaletteAction(a) {
     case 'closeTab':
       return closeCurrentTab(a.tab);
     case 'remote':
-      return remoteAction(a.op);
+      return remoteAction(a.op, a.on);
     default:
       return undefined;
   }
@@ -774,7 +784,7 @@ function renderStatus(snap) {
     if (rc) flags.appendChild(flag(rc, 'remote-conn', '이 PC 와의 연결이 끊겨 다시 연결하는 중입니다'));
   } else {
     const rf = remoteFlags(remoteStatus, Date.now()); // null while off/unknown: nothing, as before
-    if (rf) flags.appendChild(flag(rf.text, rf.input ? 'remote-on remote-input' : 'remote-on', rf.title));
+    if (rf) flags.appendChild(flag(rf.text, ['remote-on', rf.input && 'remote-input', rf.warn && 'remote-warn'].filter(Boolean).join(' '), rf.title));
   }
   const fm = focusFlag(focusSync.state);
   if (fm) flags.appendChild(flag(fm.text, 'focus-mode', fm.title));

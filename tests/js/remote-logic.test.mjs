@@ -76,6 +76,198 @@ test('info lines name what to fix when Tailscale access cannot work', () => {
   assert.ok(remoteInfoLines({ ...off, error: '포트 47615를 열 수 없습니다 — x' }).some((l) => l.includes('포트 47615')));
 });
 
+// ---- 앱 시작 때 원격 켜기 (plan/261204 §4.3, RemoteStatus.startOn): this PC only, older backends have no field
+test('palette: start-on entry right after 「원격 접속 정보」, flips the current value', () => {
+  const ops = (st) => remotePaletteItems(st).map((i) => i.action.op);
+  assert.deepEqual(ops({ ...off, startOn: false }), ['on', 'info', 'startOn', 'reset']);
+  assert.deepEqual(remotePaletteItems({ ...off, startOn: false })[2], {
+    label: '앱 시작 때 원격 켜기 켜기', hint: '현재: 끔', action: { type: 'remote', op: 'startOn', on: true },
+  });
+  assert.deepEqual(remotePaletteItems({ ...on, startOn: true })[2], {
+    label: '앱 시작 때 원격 켜기 끄기', hint: '현재: 켬', action: { type: 'remote', op: 'startOn', on: false },
+  });
+  assert.deepEqual(ops(off), ['on', 'info', 'reset'], 'older backend (no startOn): no entry');
+  assert.deepEqual(ops(on), ['off', 'info', 'reset']);
+  assert.deepEqual(remotePaletteItems(null), [], 'remote browser (never asks): nothing');
+});
+
+test('info lines: start-on line after the state/error lines, only when the backend sends it', () => {
+  assert.deepEqual(remoteInfoLines({ ...off, startOn: false }).slice(0, 2), ['상태: 꺼짐', '앱 시작 때 자동 켜기: 끔']);
+  const err = remoteInfoLines({ ...on, startOn: true, error: '포트 47615를 열 수 없습니다 — x' });
+  assert.deepEqual(err.slice(1, 3), ['오류: 포트 47615를 열 수 없습니다 — x', '앱 시작 때 자동 켜기: 켬']);
+  assert.ok(!remoteInfoLines(off).some((l) => l.includes('앱 시작 때')), 'older backend: no line');
+  assert.ok(!remoteInfoLines(on).some((l) => l.includes('앱 시작 때')));
+  const line = remoteInfoLines({ ...on, startOn: true }).find((l) => l.startsWith('앱 시작 때'));
+  assert.ok(!/[0-9a-f]{64}/.test(line) && !line.includes('C:\\'), 'no token, no path in the new line');
+});
+
+// ---- 터널 (plan/261204 §4.2·§4.3·§6, RemoteStatus.tunnel): older backends have no field
+import { tunnelText, remoteSetToast } from '../../src/remote-logic.js';
+
+const T = {
+  none: { state: 'none' },
+  off: { state: 'off' },
+  running: { state: 'running', pid: 4242, since: '2026-12-04T07:40:00+09:00' },
+  exited: { state: 'exited', code: 1, at: '2026-12-04T07:41:00+09:00' },
+  exitedNoCode: { state: 'exited', code: null, at: '2026-12-04T07:41:00+09:00' },
+  error: { state: 'error', message: '같은 프로그램이 이미 돌고 있음 PID 77 — 끄고 다시' },
+};
+
+test('tunnelText: one phrase per state, null when the backend sends none', () => {
+  assert.equal(tunnelText(T.none), '없음');
+  assert.equal(tunnelText(T.off), '꺼짐');
+  assert.equal(tunnelText(T.running), '켜짐(PID 4242)');
+  assert.equal(tunnelText(T.exited), '끝남(코드 1)');
+  assert.equal(tunnelText({ ...T.exited, code: 0 }), '끝남(코드 0)');
+  assert.equal(tunnelText(T.exitedNoCode), '끝남(코드 없음)');
+  assert.equal(tunnelText(T.error), '오류 — 같은 프로그램이 이미 돌고 있음 PID 77 — 끄고 다시');
+  assert.equal(tunnelText(undefined), null);
+  assert.equal(tunnelText(null), null);
+});
+
+test('info lines: tunnel line right before the start-on line, none from an older backend', () => {
+  const l = remoteInfoLines({ ...on, startOn: false, tunnel: T.running });
+  assert.deepEqual(l.slice(0, 3), ['상태: 켜짐 · 접속 2', '터널: 켜짐(PID 4242)', '앱 시작 때 자동 켜기: 끔']);
+  const e = remoteInfoLines({ ...on, error: 'x', tunnel: T.exited });
+  assert.deepEqual(e.slice(0, 3), ['상태: 켜짐 · 접속 2', '오류: x', '터널: 끝남(코드 1)']);
+  assert.equal(remoteInfoLines({ ...off, tunnel: T.none })[1], '터널: 없음');
+  assert.ok(!remoteInfoLines(on).some((l2) => l2.startsWith('터널')), 'older backend: no line');
+  const line = remoteInfoLines({ ...on, tunnel: T.running }).find((x) => x.startsWith('터널'));
+  assert.ok(!/[0-9a-f]{64}/.test(line) && !line.includes('C:\\'), 'no token, no path');
+});
+
+test('status bar: a tunnel that ended or failed while remote is on warns (before 「원격 입력 중」)', () => {
+  const t = Date.parse(on.inputAt);
+  assert.deepEqual(remoteFlags({ ...on, clients: [], tunnel: T.exited }, t + 10_000), { text: '원격 켜짐 · 터널 끝남(코드 1)', title: '접속 없음', input: false, warn: true });
+  assert.equal(remoteFlags({ ...on, tunnel: T.exitedNoCode }, t + 10_000).text, '원격 2 · 터널 끝남(코드 없음)');
+  const f = remoteFlags({ ...on, tunnel: T.error }, t + 1000);
+  assert.equal(f.text, '원격 2 · 터널 오류 · 원격 입력 중');
+  assert.equal(f.warn, true);
+  assert.equal(f.input, true);
+  for (const tn of [T.none, T.off, T.running, undefined]) {
+    const g = remoteFlags({ ...on, tunnel: tn }, t + 10_000);
+    assert.equal(g.text, '원격 2', `tunnel ${tn && tn.state}`);
+    assert.ok(!g.warn);
+  }
+  assert.equal(remoteFlags({ ...off, tunnel: T.exited }, t), null, 'off: no flag at all');
+});
+
+test('remoteSetToast: on/off result, tunnel trouble is not an info toast', () => {
+  const u = on.localUrl;
+  assert.deepEqual(remoteSetToast({ ...off, error: '포트 47615를 열 수 없습니다 — x' }), { text: '포트 47615를 열 수 없습니다 — x', kind: '' });
+  assert.deepEqual(remoteSetToast({ ...off, tunnel: T.off }), { text: '원격 접속을 껐습니다', kind: 'info' });
+  assert.deepEqual(remoteSetToast({ ...on, tunnel: T.error }), { text: `원격 접속을 켰습니다 — ${u} · 터널 오류: ${T.error.message}`, kind: '' });
+  assert.deepEqual(remoteSetToast({ ...on, tunnel: T.exited }), { text: `원격 접속을 켰습니다 — ${u} · 터널 끝남(코드 1)`, kind: '' });
+  assert.deepEqual(remoteSetToast({ ...on, tunnel: T.running }), { text: `원격 접속을 켰습니다 — ${u} · 터널 켜짐`, kind: 'info' });
+  for (const tn of [T.none, T.off, undefined]) {
+    assert.deepEqual(remoteSetToast({ ...on, tunnel: tn }), { text: `원격 접속을 켰습니다 — ${u}`, kind: 'info' }, `tunnel ${tn && tn.state}`);
+  }
+});
+
+test('remoteSetToast: on with an error (tunnel-only port not opened) still says remote is on', () => {
+  const u = on.localUrl;
+  const e = '터널 전용 포트 50000를 열 수 없습니다 — x';
+  assert.deepEqual(remoteSetToast({ ...on, error: e }), { text: `원격 접속을 켰습니다 — ${u} · ${e}`, kind: '' });
+  const bad = 'tunnelPort 47615 는 쓸 수 없습니다 — 1024~65535 이고 port 와 달라야 합니다';
+  assert.deepEqual(remoteSetToast({ ...on, error: bad, tunnel: T.running }), { text: `원격 접속을 켰습니다 — ${u} · ${bad}`, kind: '' });
+  assert.deepEqual(remoteSetToast({ ...off, error: e }), { text: e, kind: '' }, 'off with an error: as before');
+});
+
+import { remoteStartOnToast } from '../../src/remote-logic.js';
+
+test('remoteStartOnToast: says what happens at the next app start', () => {
+  assert.deepEqual(remoteStartOnToast({ ...off, startOn: true }), { text: '앱을 시작할 때 원격 접속을 켭니다', kind: 'info' });
+  assert.deepEqual(remoteStartOnToast({ ...on, startOn: false }), { text: '앱을 시작할 때 원격 접속을 켜지 않습니다', kind: 'info' });
+});
+
+// ---- 터널 전용 포트 — 출처 표시 (plan/261204 §4.4): ClientInfo.via, tunnelUrl, inputFrom
+import { clientName } from '../../src/remote-logic.js';
+
+test('clientName: by where the client came in; older backends (no via) keep the login rule', () => {
+  assert.equal(clientName({ via: 'tunnel', login: null }), 'SSH 터널');
+  assert.equal(clientName({ via: 'tunnel', login: 'x@example.com' }), 'SSH 터널');
+  assert.equal(clientName({ via: 'local', login: null }), '이 PC(127.0.0.1)');
+  assert.equal(clientName({ via: 'tailnet', login: 'me@example.com' }), 'me@example.com');
+  assert.equal(clientName({ via: 'tailnet', login: null }), '이 PC(127.0.0.1)', 'no login: the rule as before');
+  assert.equal(clientName({ login: 'me@example.com' }), 'me@example.com');
+  assert.equal(clientName({ login: null }), '이 PC(127.0.0.1)');
+});
+
+const viaClients = [
+  { id: 1, login: null, since: '2026-12-04T07:40:00+09:00', via: 'tunnel' },
+  { id: 2, login: null, since: '2026-12-04T07:41:00+09:00', via: 'local' },
+  { id: 3, login: 'me@example.com', since: '2026-12-04T07:42:00+09:00', via: 'tailnet' },
+];
+
+test('status bar title and info lines name each client the same way', () => {
+  const st = { ...on, clients: viaClients };
+  assert.equal(remoteFlags(st, Date.parse(on.inputAt) + 10_000).title, 'SSH 터널 · 07:40\n이 PC(127.0.0.1) · 07:41\nme@example.com · 07:42');
+  assert.deepEqual(remoteInfoLines(st).filter((l) => l.startsWith('접속:')), [
+    '접속: SSH 터널 · 2026-12-04T07:40:00+09:00', '접속: 이 PC(127.0.0.1) · 2026-12-04T07:41:00+09:00', '접속: me@example.com · 2026-12-04T07:42:00+09:00',
+  ]);
+});
+
+test('info lines: tunnel-only address right after this PC address; none from an older backend', () => {
+  const l = remoteInfoLines({ ...on, tunnelUrl: 'http://127.0.0.1:50000' });
+  const i = l.indexOf('이 PC 주소: http://127.0.0.1:47615');
+  assert.equal(l[i + 1], '터널 전용 주소: http://127.0.0.1:50000 (SSH 포워딩으로 온 기기용)');
+  const n = remoteInfoLines({ ...off, tunnelUrl: null });
+  assert.equal(n[n.indexOf('이 PC 주소: http://127.0.0.1:47615') + 1], '터널 전용 포트: 없음');
+  assert.ok(!remoteInfoLines(on).some((x) => x.startsWith('터널 전용')), 'field missing: no line');
+});
+
+test('status bar: 「원격 입력 중」 names where the last remote input came from', () => {
+  const t = Date.parse(on.inputAt);
+  assert.equal(remoteFlags({ ...on, inputFrom: { via: 'tunnel', login: null } }, t + 1000).text, '원격 2 · 원격 입력 중 · SSH 터널');
+  assert.equal(remoteFlags({ ...on, inputFrom: { via: 'tailnet', login: 'me@example.com' } }, t + 1000).text, '원격 2 · 원격 입력 중 · me@example.com');
+  assert.equal(remoteFlags({ ...on, inputFrom: { via: 'local', login: null }, tunnel: { state: 'error', message: 'x' } }, t + 1000).text, '원격 2 · 터널 오류 · 원격 입력 중 · 이 PC(127.0.0.1)');
+  assert.equal(remoteFlags({ ...on, inputFrom: null }, t + 1000).text, '원격 2 · 원격 입력 중');
+  assert.equal(remoteFlags({ ...on, inputFrom: { via: 'tunnel', login: null } }, t + 3001).text, '원격 2', 'after 3 s: no input words, no source');
+});
+
+// ---- 입력 기록 보기 (plan/261204 §4.5): remote_input_log entries, newest first
+import { inputLogLines } from '../../src/remote-logic.js';
+
+const entry = (o) => ({
+  first: '2026-12-04T07:41:00+09:00', last: '2026-12-04T07:41:00+09:00', source: 'app', login: null,
+  pane: null, paneName: null, kind: 'input', command: null, count: 1, ...o,
+});
+
+test('inputLogLines: head line, then one line per entry (time span, source, pane, kind)', () => {
+  const lines = inputLogLines([
+    entry({ last: '2026-12-04T07:43:10+09:00', source: 'tunnel', pane: 'p3', paneName: '작업 1/manager', count: 12 }),
+    entry({ first: '2026-12-04T07:44:00+09:00', last: '2026-12-04T07:44:00+09:00', source: 'local', pane: 'p9', paneName: '인박스', kind: 'command', command: 'inbox_confirm_done' }),
+    entry({ source: 'tailnet', login: 'me@example.com', pane: 'p7', kind: 'command', command: 'todo_set', count: 3 }),
+    entry({ first: '2026-12-04T07:45:05+09:00', last: '2026-12-04T07:45:50+09:00', source: 'app', count: 2 }),
+  ]);
+  assert.deepEqual(lines, [
+    '최근 입력',
+    '07:41~07:43 · SSH 터널 · 작업 1/manager · 입력 12회',
+    '07:44 · 이 PC(127.0.0.1) · 인박스 · 명령:inbox_confirm_done',
+    '07:41 · me@example.com · p7 · 명령:todo_set 3회',
+    '07:45 · 앱 창 · 입력 2회',
+  ]);
+});
+
+test('inputLogLines: empty → one line; at most n entries (default 20), in the given order', () => {
+  assert.deepEqual(inputLogLines([]), ['최근 입력: 없음']);
+  const many = Array.from({ length: 25 }, (_, i) => entry({ paneName: `창 ${i}` }));
+  const d = inputLogLines(many);
+  assert.equal(d.length, 21);
+  assert.equal(d[1], '07:41 · 앱 창 · 창 0 · 입력 1회');
+  assert.equal(d[20], '07:41 · 앱 창 · 창 19 · 입력 1회');
+  assert.equal(inputLogLines(many, 3).length, 4);
+});
+
+test('inputLogLines: only the known fields reach the lines (no input text, no arguments)', () => {
+  const mark = 'MARK-q7z9';
+  const lines = inputLogLines([
+    entry({ text: mark, data: mark, args: { x: mark } }),
+    entry({ kind: 'command', command: 'inbox_confirm_done', input: mark, params: [mark] }),
+  ]);
+  assert.ok(!lines.join('\n').includes(mark));
+});
+
 // ---- phone login QR (remote F7)
 import { qrPayload } from '../../src/remote-logic.js';
 

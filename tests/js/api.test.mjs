@@ -197,7 +197,12 @@ test('with __TAURI__ nothing changes (resize, exit go to invoke)', async () => {
     await api.resize('p1', 100, 30);
     await api.appExit();
     await api.remoteSet(true);
-    assert.deepEqual(seen, [['pty_resize', { pane: 'p1', cols: 100, rows: 30 }], ['app_exit', undefined], ['remote_set', { on: true }]]);
+    await api.remoteStartOnSet(1);
+    await api.remoteInputLog();
+    assert.deepEqual(seen, [
+      ['pty_resize', { pane: 'p1', cols: 100, rows: 30 }], ['app_exit', undefined], ['remote_set', { on: true }],
+      ['remote_start_on_set', { on: true }], ['remote_input_log', undefined],
+    ]);
   } finally {
     restoreGlobal('__TAURI__', saved);
   }
