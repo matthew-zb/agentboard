@@ -47,5 +47,10 @@ rqrr = { version = "0.11", default-features = false }
 name = "remote_slack"
 harness = false
 
+# the tunnel program's process path: a copy of this test's executable is the fake (see the file)
+[[test]]
+name = "tunnel"
+harness = false
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
