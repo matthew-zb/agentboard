@@ -4,6 +4,7 @@ pub mod settings;
 pub mod auth;
 pub mod frames;
 pub mod hub;
+pub mod inputlog;
 pub mod rpc;
 pub mod upload;
 pub mod server;

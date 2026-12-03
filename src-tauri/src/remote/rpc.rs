@@ -78,6 +78,8 @@ pub const TABLE: &[(&str, Rule)] = &[
     ("remote_token", r(D, false)),
     ("remote_token_reset", r(D, false)),
     ("remote_start_on_set", r(D, false)),
+    // read-only, answered by the connection from the hub (ws.rs) — plan 261204 §4.5
+    ("remote_input_log", r(O, false)),
 ];
 
 pub fn lookup(cmd: &str) -> Option<Rule> {

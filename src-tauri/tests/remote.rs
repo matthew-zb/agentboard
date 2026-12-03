@@ -453,6 +453,141 @@ fn start_reads_remote_json_port_and_token_reset_drops_sessions() {
     fx2.server.stop();
 }
 
+fn two_free_ports() -> (u16, u16) {
+    let a = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let b = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    (a.local_addr().unwrap().port(), b.local_addr().unwrap().port())
+}
+
+fn refused(addr: SocketAddr) -> bool {
+    (0..40).any(|_| {
+        let r = TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_err();
+        if !r {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        r
+    })
+}
+
+/// plan 261204 §4.4: `tunnelPort` opens a second 127.0.0.1 listener. Its connections are
+/// 「SSH 터널」 (`via: tunnel`), it refuses every other Host, its sessions are not the main
+/// port's, input through it is shown as from it, and both listeners close on stop.
+#[test]
+fn tunnel_port_listener_is_its_own_path() {
+    let fx = fixture();
+    fx.server.stop();
+    let (port, tport) = two_free_ports();
+    let dir = fx._keep.2.path().to_path_buf();
+    std::fs::write(dir.join("remote.json"), json!({"port": port, "tunnelPort": tport, "tsHost": TS, "allowedLogins": [ME]}).to_string()).unwrap();
+    let st = fx.rt.block_on(fx.server.start(fx.state.clone(), Arc::new(DirAssets(fx.assets.clone()))));
+    assert!(st.on && st.error.is_none(), "{:?}", st.error);
+    assert_eq!(st.tunnel_url, Some(format!("http://127.0.0.1:{tport}")));
+    let main: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    let tun: SocketAddr = format!("127.0.0.1:{tport}").parse().unwrap();
+    assert_eq!(get(tun, "/session", &local(tun)).0, 401, "the tunnel Host is classified (no session yet)");
+    assert_eq!(get(tun, "/session", &format!("Host: localhost:{tport}\r\n")).0, 401);
+    assert_eq!(get(tun, "/session", &local(main)).0, 403, "the main port's Host on the tunnel listener");
+    assert_eq!(get(tun, "/session", &tailnet(ME)).0, 403, "never Tailscale on the tunnel port");
+    assert_eq!(get(main, "/session", &local(tun)).0, 403, "the tunnel Host on the main listener");
+    let fxt = Fx { addr: tun, token: fx.server.token().unwrap(), ..fx };
+    let sid = login(&fxt, &local(tun), &format!("http://127.0.0.1:{tport}"));
+    let ck = |a: SocketAddr| format!("{}Cookie: ab_remote={sid}\r\n", local(a));
+    assert_eq!(get(tun, "/session", &ck(tun)).0, 204);
+    assert_eq!(get(main, "/session", &ck(main)).0, 401, "a tunnel session is not a local one");
+    fxt.rt.block_on(async {
+        let mut ws = connect(&fxt).await;
+        let st = fxt.server.status();
+        assert_eq!(st.clients.len(), 1);
+        assert_eq!(serde_json::to_value(&st.clients[0]).unwrap()["via"], "tunnel");
+        // a change command through the tunnel: 「원격 입력 중 · SSH 터널」
+        let _ = call(&mut ws, 1, "inbox_mark_read", json!({"id": "nope"})).await;
+        assert_eq!(serde_json::to_value(fxt.server.status().input_from).unwrap(), json!({"via": "tunnel", "login": null}));
+    });
+    fxt.server.stop();
+    assert!(refused(main) && refused(tun), "both listeners close on stop");
+}
+
+/// A tunnel port that cannot open (taken, or equal to `port`) is an error line; the main port
+/// serves as before.
+#[test]
+fn a_bad_tunnel_port_is_an_error_line_and_the_main_port_works() {
+    let fx = fixture();
+    fx.server.stop();
+    let dir = fx._keep.2.path().to_path_buf();
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let tport = taken.local_addr().unwrap().port();
+    let (port, _) = two_free_ports();
+    std::fs::write(dir.join("remote.json"), json!({"port": port, "tunnelPort": tport}).to_string()).unwrap();
+    let st = fx.rt.block_on(fx.server.start(fx.state.clone(), Arc::new(DirAssets(fx.assets.clone()))));
+    assert!(st.on, "{:?}", st.error);
+    assert!(st.error.as_deref().is_some_and(|e| e.contains(&format!("터널 전용 포트 {tport}"))), "{:?}", st.error);
+    let main: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    assert_eq!(get(main, "/session", &local(main)).0, 401, "the main port serves");
+    fx.server.stop();
+    std::fs::write(dir.join("remote.json"), json!({"port": port, "tunnelPort": port}).to_string()).unwrap();
+    let st = fx.rt.block_on(fx.server.start(fx.state.clone(), Arc::new(DirAssets(fx.assets.clone()))));
+    assert!(st.on && st.error.as_deref().is_some_and(|e| e.contains("port 와 달라야")), "{:?}", st.error);
+    fx.server.stop();
+    drop(taken);
+}
+
+/// plan 261204 §4.5: remote terminal input and a remote change command are recorded as when,
+/// which pane and from where — the typed text and the command's arguments are nowhere (memory,
+/// file, the `remote_input_log` reply).
+#[test]
+fn input_record_keeps_where_and_who_never_what() {
+    const MARK: &str = "MARK-zq81";
+    let fx = fixture();
+    let log_dir = tempfile::tempdir().unwrap();
+    let log_file = log_dir.path().join("input-log.jsonl");
+    fx.server.hub().input_log().set_file(log_file.clone());
+    let spec = SpawnSpec {
+        cmd: "cmd.exe".into(),
+        args: vec!["/k".into(), "prompt $G".into()],
+        env: vec![],
+        env_remove: vec![],
+        cwd: std::env::current_dir().unwrap(),
+        cols: 100,
+        rows: 30,
+    };
+    fx.state.pty.spawn("x2", spec).unwrap();
+    let reply = fx.rt.block_on(async {
+        let mut ws = connect(&fx).await;
+        for id in [5u32, 6] {
+            ws.send(Message::Binary(frames::encode(frames::IN, "x2", Some(id), format!("rem {MARK}\r\n").as_bytes()).into())).await.unwrap();
+            loop {
+                let v: Value = serde_json::from_str(&next_text(&mut ws).await).unwrap();
+                if v["t"] == "reply" && v["id"] == id {
+                    assert_eq!(v["ok"], true, "{v}");
+                    break;
+                }
+            }
+        }
+        let _ = call(&mut ws, 7, "inbox_mark_read", json!({"id": MARK})).await;
+        call(&mut ws, 8, "remote_input_log", json!({})).await
+    });
+    let _ = fx.state.pty.kill("x2");
+    assert_eq!(reply["ok"], true, "{reply}");
+    let entries = fx.server.hub().input_log().recent();
+    let shape: Vec<(String, Option<String>, String, Option<String>, u32)> = entries
+        .iter()
+        .map(|e| {
+            let v = serde_json::to_value(e).unwrap();
+            (v["source"].as_str().unwrap().into(), e.pane.clone(), v["kind"].as_str().unwrap().into(), e.command.clone(), e.count)
+        })
+        .collect();
+    assert_eq!(
+        shape,
+        [("local".into(), None, "command".into(), Some("inbox_mark_read".into()), 1), ("local".into(), Some("x2".into()), "input".into(), None, 2)]
+    );
+    assert_eq!(reply["value"], serde_json::to_value(&entries).unwrap(), "the remote reply is the same record");
+    let file = std::fs::read_to_string(&log_file).unwrap();
+    assert_eq!(file.lines().count(), 2, "{file}");
+    for (what, text) in [("memory", serde_json::to_string(&entries).unwrap()), ("file", file), ("reply", reply.to_string())] {
+        assert!(!text.contains(MARK), "{what} carries input or arguments: {text}");
+    }
+}
+
 /// POST /upload with a binary body → (status, body text).
 fn upload(addr: SocketAddr, headers: &str, body: &[u8]) -> (u16, String) {
     let mut s = TcpStream::connect(addr).unwrap();

@@ -27,6 +27,10 @@ pub struct RemoteSettings {
     /// A program run while remote access is on (`tunnel.rs`, plan 261204 §4.1); absent = none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tunnel: Option<TunnelSpec>,
+    /// The SSH tunnel's own port (plan 261204 §4.4): a second 127.0.0.1 listener whose
+    /// connections show as 「SSH 터널」. Absent = none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tunnel_port: Option<u16>,
 }
 
 /// `remote.json` `tunnel`: the program, its arguments and its start folder. Checked when it
@@ -49,7 +53,7 @@ fn default_port() -> u16 {
 
 impl Default for RemoteSettings {
     fn default() -> Self {
-        RemoteSettings { port: DEFAULT_PORT, ts_host: String::new(), allowed_logins: Vec::new(), slack: None, start_on: false, tunnel: None }
+        RemoteSettings { port: DEFAULT_PORT, ts_host: String::new(), allowed_logins: Vec::new(), slack: None, start_on: false, tunnel: None, tunnel_port: None }
     }
 }
 
@@ -69,6 +73,15 @@ impl RemoteSettings {
     /// the phone-login QR (this PC's window and the Slack notice use this same value).
     pub fn ts_url(&self) -> Option<String> {
         self.ts_host_norm().map(|h| format!("https://{h}"))
+    }
+
+    /// `tunnelPort` when usable: 1024–65535 and not `port`. Checked when remote access turns
+    /// on, not when the file is read: a bad value is an error line and the server stays on.
+    pub fn tunnel_port_check(&self) -> Result<Option<u16>, String> {
+        match self.tunnel_port {
+            Some(p) if p < 1024 || p == self.port => Err(format!("tunnelPort {p} 는 쓸 수 없습니다 — 1024~65535 이고 port 와 달라야 합니다")),
+            p => Ok(p),
+        }
     }
 
     fn validate(&self) -> Result<(), String> {
@@ -291,6 +304,22 @@ mod tests {
         let e = tempfile::tempdir().unwrap();
         load_or_create(e.path()).unwrap();
         assert!(!std::fs::read_to_string(e.path().join(SETTINGS_FILE)).unwrap().contains("tunnel"));
+    }
+
+    #[test]
+    fn tunnel_port_is_optional_and_checked_at_start() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join(SETTINGS_FILE), r#"{"port": 47001, "tunnelPort": 50000}"#).unwrap();
+        let s = load_or_create(d.path()).unwrap();
+        assert_eq!((s.tunnel_port, s.tunnel_port_check()), (Some(50000), Ok(Some(50000))));
+        let with = |p: Option<u16>| RemoteSettings { port: 47001, tunnel_port: p, ..Default::default() };
+        assert_eq!(with(None).tunnel_port_check(), Ok(None));
+        assert!(with(Some(1023)).tunnel_port_check().unwrap_err().contains("1024"));
+        assert!(with(Some(47001)).tunnel_port_check().unwrap_err().contains("port 와 달라야"));
+        assert_eq!(with(Some(1024)).tunnel_port_check(), Ok(Some(1024)));
+        let e = tempfile::tempdir().unwrap();
+        load_or_create(e.path()).unwrap();
+        assert!(!std::fs::read_to_string(e.path().join(SETTINGS_FILE)).unwrap().contains("tunnelPort"));
     }
 
     /// App start asks without creating anything; anything but a readable `true` is off.

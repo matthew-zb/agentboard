@@ -407,9 +407,21 @@ pub(crate) fn write_raw(state: &AppState, pane: &str, bytes: &[u8]) -> Result<()
 
 /// IPC contract: user input only (`term.onData` minus terminal replies, paste, sync fan-out).
 #[tauri::command]
-fn pty_write(state: State<'_, AppState>, pane: String, data: String) -> Result<(), String> {
+fn pty_write(state: State<'_, AppState>, sink: State<'_, Arc<AppSink>>, pane: String, data: String) -> Result<(), String> {
     // real keystrokes only (R4): the bridge's PTY fallback and Task 11's quiet check use it
-    write_user(&state, &pane, data.as_bytes())
+    write_user(&state, &pane, data.as_bytes())?;
+    // the input record (plan 261204 §4.5): this PC's app window — when and where, never what
+    let src = remote::hub::Source::App;
+    sink.hub.input_log().record(src, None, Some(&pane), remote::inputlog::Kind::Input, None, || pane_label(&state, &pane));
+    Ok(())
+}
+
+/// A pane as the input record shows it: `tab · pane` (the pane name alone when they match).
+pub(crate) fn pane_label(state: &AppState, pane: &str) -> Option<String> {
+    let ws = state.ws.lock().unwrap();
+    let p = ws.panes.get(pane)?;
+    let tab = ws.tabs.get(&p.tab).map(|t| t.name.as_str()).unwrap_or("");
+    Some(if tab.is_empty() || tab == p.name { p.name.clone() } else { format!("{tab} · {}", p.name) })
 }
 
 /// IPC contract: terminal replies (UTF-8 bytes) and `term.onBinary` (one byte per char), as a
@@ -1010,6 +1022,13 @@ fn remote_start_on_set(app: AppHandle, srv: State<'_, remote::server::RemoteServ
     Ok(st)
 }
 
+/// The input record (plan 261204 §4.5), newest first: when, which pane, from where — never what.
+/// Also answered to a remote client (read-only; `remote/ws.rs`).
+#[tauri::command]
+fn remote_input_log(srv: State<'_, remote::server::RemoteServer>) -> Vec<remote::inputlog::Entry> {
+    srv.hub().input_log().recent()
+}
+
 /// The app token, shown in this PC's 「원격 접속 정보」 only.
 #[tauri::command]
 fn remote_token(srv: State<'_, remote::server::RemoteServer>) -> Result<String, String> {
@@ -1136,6 +1155,7 @@ pub fn run() {
             remote_token,
             remote_token_reset,
             remote_start_on_set,
+            remote_input_log,
         ])
         .setup(move |app| {
             // load_all = load_settings + ensure_dotdir (incl. powershell profile) + load
@@ -1179,6 +1199,7 @@ pub fn run() {
 
             // remote access: off at start (spec §9.1); the hub only fans out while clients exist
             let hub = Arc::new(remote::hub::RemoteHub::new());
+            hub.input_log().set_file(appdata.join(remote::inputlog::FILE));
             app.manage(remote::server::RemoteServer::new(hub.clone(), appdata.clone()));
             app.manage(RemoteAssets(Arc::new(remote::server::TauriAssets { app: app.handle().clone(), keys: asset_keys.clone() })));
             {
@@ -1317,7 +1338,7 @@ mod tests {
         let lib = include_str!("lib.rs");
         let start = lib.find("generate_handler![").unwrap();
         let list = &lib[start..start + lib[start..].find(']').unwrap()];
-        for n in ["remote_get,", "remote_set,", "remote_token,", "remote_token_reset,", "remote_start_on_set,"] {
+        for n in ["remote_get,", "remote_set,", "remote_token,", "remote_token_reset,", "remote_start_on_set,", "remote_input_log,"] {
             assert!(list.contains(n), "{n}");
         }
     }
@@ -1373,6 +1394,20 @@ mod tests {
         assert!(start_on.contains("remote::settings::set_start_on("), "{start_on}");
         assert!(start_on.contains(".emit(REMOTE_STATUS"), "{start_on}");
         assert_eq!(remote::rpc::lookup("remote_start_on_set").map(|r| r.kind), Some(remote::rpc::Kind::Deny));
+    }
+
+    /// plan 261204 §4.5: the app window's keystrokes go to the input record as source `app`,
+    /// pane and time only — `data` is written to the PTY and never handed to the record.
+    #[test]
+    fn app_window_input_is_recorded_without_the_bytes() {
+        let lib = include_str!("lib.rs").replace("\r\n", "\n");
+        let f = &lib[lib.find("fn pty_write(state: State<'_, AppState>").unwrap()..];
+        let f = &f[..f.find("\n}\n").unwrap()];
+        let rec = &f[f.find(".input_log().record(").expect("pty_write records")..];
+        let rec = &rec[..rec.find(";\n").unwrap()];
+        assert!(f.contains("remote::hub::Source::App"), "{f}");
+        assert!(!rec.contains("data"), "the typed bytes never reach the record: {rec}");
+        assert!(f.find("write_user(&state, &pane, data.as_bytes())?").unwrap() < f.find(".input_log().record(").unwrap(), "recorded after a successful write");
     }
 
     /// R29 legacy migration: the stored name wins; a tab id is trusted only in a restored

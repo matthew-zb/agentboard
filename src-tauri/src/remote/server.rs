@@ -10,7 +10,7 @@
 //! - Logs never carry a token, a session id, a cookie or an identity header value — error kinds
 //!   only.
 use super::auth::{self, AuthLimiter, Sessions, Via};
-use super::hub::{ClientInfo, RemoteHub};
+use super::hub::{ClientInfo, RemoteHub, Who};
 use super::settings::{self, RemoteSettings};
 use super::slack;
 use super::tunnel::{self, Tunnel, TunnelStatus};
@@ -141,6 +141,8 @@ pub struct Ctx<H: StateHost> {
     pub hub: Arc<RemoteHub>,
     pub settings: RemoteSettings,
     pub port: u16,
+    /// The tunnel port's listener, when open (plan 261204 §4.4).
+    pub tunnel_port: Option<u16>,
     pub secrets: Arc<Secrets>,
     pub limiter: AuthLimiter,
     pub assets: Arc<dyn Assets>,
@@ -172,11 +174,16 @@ pub struct RemoteStatus {
     pub start_on: bool,
     /// The tunnel program (`remote.json` `tunnel`): none / off / running / exited / error.
     pub tunnel: TunnelStatus,
+    /// `http://127.0.0.1:<tunnelPort>` when `remote.json` has `tunnelPort` (「SSH 터널」).
+    pub tunnel_url: Option<String>,
+    /// Where the last remote input came from (on only).
+    pub input_from: Option<Who>,
 }
 
 struct Running {
     settings: RemoteSettings,
     port: u16,
+    tunnel_port: Option<u16>,
     stop: watch::Sender<bool>,
     secrets: Arc<Secrets>,
 }
@@ -262,8 +269,26 @@ impl RemoteServer {
                 return self.status();
             }
         };
-        if let Err(e) = self.start_on(host, assets, listener, s).await {
-            self.set_error(Some(e));
+        // the tunnel port (plan 261204 §4.4): a problem is an error line, the server stays on
+        let tunnel = match s.tunnel_port_check() {
+            Ok(None) => Ok(None),
+            Ok(Some(tp)) => tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, tp))
+                .await
+                .map(Some)
+                .map_err(|e| format!("터널 전용 포트 {tp}를 열 수 없습니다 — {e}")),
+            Err(e) => Err(e),
+        };
+        let (tunnel, tunnel_err) = match tunnel {
+            Ok(l) => (l, None),
+            Err(e) => (None, Some(e)),
+        };
+        match self.start_on_with(host, assets, listener, tunnel, s).await {
+            Err(e) => self.set_error(Some(e)),
+            Ok(()) => {
+                if tunnel_err.is_some() {
+                    self.set_error(tunnel_err);
+                }
+            }
         }
         self.status()
     }
@@ -276,7 +301,24 @@ impl RemoteServer {
         listener: tokio::net::TcpListener,
         s: RemoteSettings,
     ) -> Result<(), String> {
+        self.start_on_with(host, assets, listener, None, s).await
+    }
+
+    /// `start_on` plus the tunnel port's listener (its connections are `Via::Tunnel`). Both
+    /// serve the same router and close together on `stop`.
+    pub async fn start_on_with<H: StateHost>(
+        &self,
+        host: H,
+        assets: Arc<dyn Assets>,
+        listener: tokio::net::TcpListener,
+        tunnel: Option<tokio::net::TcpListener>,
+        s: RemoteSettings,
+    ) -> Result<(), String> {
         let port = listener.local_addr().map_err(|e| format!("원격 서버 주소를 읽을 수 없습니다 — {e}"))?.port();
+        let tunnel_port = match &tunnel {
+            Some(l) => Some(l.local_addr().map_err(|e| format!("터널 전용 포트 주소를 읽을 수 없습니다 — {e}"))?.port()),
+            None => None,
+        };
         let token = self.start_token()?;
         let secrets = Arc::new(Secrets { token: RwLock::new(token), sessions: Sessions::new(), closed: AtomicBool::new(false) });
         let ctx = Arc::new(Ctx {
@@ -284,28 +326,23 @@ impl RemoteServer {
             hub: self.hub.clone(),
             settings: s.clone(),
             port,
+            tunnel_port,
             secrets: secrets.clone(),
             limiter: AuthLimiter::new(),
             assets,
         });
-        let (tx, mut rx) = watch::channel(false);
+        let (tx, rx) = watch::channel(false);
         {
             let mut run = self.run.lock().unwrap();
             if run.is_some() {
                 return Err("원격 접속이 이미 켜져 있습니다".into());
             }
-            *run = Some(Running { settings: s, port, stop: tx, secrets });
+            *run = Some(Running { settings: s, port, tunnel_port, stop: tx, secrets });
         }
-        let app = router(ctx);
-        tokio::spawn(async move {
-            // ends on stop (true) and also when `Running` is dropped (sender gone)
-            let shutdown = async move {
-                let _ = rx.wait_for(|v| *v).await;
-            };
-            if let Err(e) = axum::serve(listener, app).with_graceful_shutdown(shutdown).await {
-                eprintln!("[agentboard] remote server stopped: {:?}", e.kind());
-            }
-        });
+        serve(listener, router(ctx.clone(), Entry::Main), rx.clone());
+        if let Some(l) = tunnel {
+            serve(l, router(ctx, Entry::Tunnel), rx);
+        }
         self.set_error(None);
         Ok(())
     }
@@ -333,17 +370,20 @@ impl RemoteServer {
     }
 
     pub fn status(&self) -> RemoteStatus {
-        let running = self.run.lock().unwrap().as_ref().map(|r| (r.settings.clone(), r.port));
+        let running = self.run.lock().unwrap().as_ref().map(|r| (r.settings.clone(), r.port, r.tunnel_port));
         let error = self.last_error.lock().unwrap().clone();
         let settings_path = self.dir.join(settings::SETTINGS_FILE).to_string_lossy().into_owned();
         let file = read_settings(&self.dir);
         let start_on = file.as_ref().is_some_and(|s| s.start_on);
-        let (on, s, port) = match running {
-            Some((s, port)) => (true, s, port),
+        let (on, s, port, tunnel_port) = match running {
+            Some((s, port, bound)) => {
+                let tp = bound.or(s.tunnel_port); // configured but not open: shown with the error
+                (true, s, port, tp)
+            }
             None => {
                 let s = file.unwrap_or_default();
-                let port = s.port;
-                (false, s, port)
+                let (port, tp) = (s.port, s.tunnel_port);
+                (false, s, port, tp)
             }
         };
         RemoteStatus {
@@ -358,6 +398,8 @@ impl RemoteServer {
             settings_path,
             start_on,
             tunnel: self.tunnel.status(s.tunnel.is_some()),
+            tunnel_url: tunnel_port.map(|p| format!("http://127.0.0.1:{p}")),
+            input_from: if on { self.hub.input_from() } else { None },
         }
     }
 
@@ -397,7 +439,26 @@ impl RemoteServer {
     }
 }
 
-pub fn router<H: StateHost>(ctx: Arc<Ctx<H>>) -> Router {
+/// Which listener a request came through: the main port, or the tunnel port (plan 261204 §4.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Entry {
+    Main,
+    Tunnel,
+}
+
+/// One listener's server; it ends on stop (true) and also when `Running` is dropped (sender gone).
+fn serve(listener: tokio::net::TcpListener, app: Router, mut rx: watch::Receiver<bool>) {
+    tokio::spawn(async move {
+        let shutdown = async move {
+            let _ = rx.wait_for(|v| *v).await;
+        };
+        if let Err(e) = axum::serve(listener, app).with_graceful_shutdown(shutdown).await {
+            eprintln!("[agentboard] remote server stopped: {:?}", e.kind());
+        }
+    });
+}
+
+pub fn router<H: StateHost>(ctx: Arc<Ctx<H>>, entry: Entry) -> Router {
     Router::new()
         .route("/", get(root::<H>))
         .route("/session", get(session::<H>))
@@ -406,15 +467,21 @@ pub fn router<H: StateHost>(ctx: Arc<Ctx<H>>) -> Router {
         .route("/upload", post(upload_post::<H>))
         .fallback(static_file::<H>)
         .layer(middleware::from_fn_with_state(ctx.clone(), guard::<H>))
+        .layer(Extension(entry)) // outermost: the guard reads it
         .with_state(ctx)
 }
 
 /// Spec §5.1 for every request, then the §5.4 headers on every answer (refusals included).
-async fn guard<H: StateHost>(State(ctx): State<Arc<Ctx<H>>>, mut req: Request, next: Next) -> Response {
+async fn guard<H: StateHost>(State(ctx): State<Arc<Ctx<H>>>, Extension(entry): Extension<Entry>, mut req: Request, next: Next) -> Response {
     let classified = if ctx.secrets.closed.load(Ordering::Acquire) {
         Err((StatusCode::SERVICE_UNAVAILABLE, "원격 접속이 꺼졌습니다"))
     } else {
-        auth::classify(req.headers(), &ctx.settings, ctx.port).map_err(|deny| (StatusCode::FORBIDDEN, deny.message()))
+        let c = match (entry, ctx.tunnel_port) {
+            (Entry::Main, _) => auth::classify(req.headers(), &ctx.settings, ctx.port),
+            (Entry::Tunnel, Some(tp)) => auth::classify_tunnel(req.headers(), tp),
+            (Entry::Tunnel, None) => Err(auth::Deny::BadHost),
+        };
+        c.map_err(|deny| (StatusCode::FORBIDDEN, deny.message()))
     };
     let mut res = match classified {
         Ok(via) => {
@@ -625,7 +692,9 @@ async fn upload_post<H: StateHost>(
         BodyRead::TooBig => return too_big(),
         BodyRead::Failed => return json_err(StatusCode::BAD_REQUEST, "파일을 받는 중에 연결이 끊겼습니다"),
     };
-    ctx.hub.note_input();
+    let who = via.who();
+    ctx.hub.note_input(&who);
+    ctx.hub.input_log().record(who.via, who.login.as_deref(), None, super::inputlog::Kind::Command, Some("upload"), || None);
     let c = ctx.clone();
     let r = tokio::task::spawn_blocking(move || -> Result<(String, Option<String>), (StatusCode, String)> {
         let state = c.host.get().ok_or((StatusCode::SERVICE_UNAVAILABLE, "앱 상태가 아직 준비되지 않았습니다".to_string()))?;
