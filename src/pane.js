@@ -8,7 +8,7 @@ import { SearchAddon } from './vendor/addon-search.mjs';
 import { WebglAddon } from './vendor/addon-webgl.mjs';
 import * as api from './api.js';
 import { remoteFontSize } from './remote-logic.js';
-import { FONT_DEFAULT, terminalColors } from './ui-prefs-logic.js';
+import { FONT_DEFAULT, terminalColors, terminalContrast } from './ui-prefs-logic.js';
 import { paneActivity } from './status-logic.js';
 
 // ---------------------------------------------------------------- pure helpers
@@ -207,6 +207,9 @@ const entries = new Map();
 /** Status bar settings (plan/261202_상태바버튼): terminal font px and xterm colors for every pane. */
 let termFont = FONT_DEFAULT;
 let termColors = terminalColors('dark');
+/** Terminal theme, and the Claude theme each pane started with (board claudeThemes): its contrast. */
+let termTheme = 'dark';
+let claudeThemes = {};
 
 /** Terminal font for every pane (this PC: refit → pty_resize when cols/rows change; remote: refit). */
 export function setTermFontSize(px) {
@@ -218,10 +221,26 @@ export function setTermFontSize(px) {
   }
 }
 
-/** xterm colors for every pane (decision ①: stays dark unless TERMINAL_FOLLOWS_THEME). */
-export function setTermColors(colors) {
+/** xterm colors of terminal theme `theme` for every pane (plan §5: the terminal follows the theme). */
+export function setTermColors(colors, theme = 'dark') {
   termColors = colors;
-  for (const e of entries.values()) if (e.term) e.term.options.theme = colors;
+  termTheme = theme;
+  for (const [id, e] of entries) {
+    if (e.term) e.term.options.theme = colors;
+    applyContrast(id, e);
+  }
+}
+
+/** The board's `claudeThemes` ({pane: 'dark' | 'light'}): a Claude pane keeps the theme it started with. */
+export function setClaudeThemes(map) {
+  claudeThemes = map && typeof map === 'object' ? map : {};
+  for (const [id, e] of entries) applyContrast(id, e);
+}
+
+function applyContrast(id, e) {
+  if (!e.term) return;
+  const ratio = terminalContrast(termTheme, claudeThemes[id]);
+  if (e.term.options.minimumContrastRatio !== ratio) e.term.options.minimumContrastRatio = ratio;
 }
 let hooks = {
   send: (cmd) => api.send(cmd),
@@ -384,6 +403,7 @@ function createEntry(id) {
     fontSize: termFont, // remote: the starting size, fitRemote then draws fit + (termFont − 14)
     allowProposedApi: true,
     theme: termColors,
+    minimumContrastRatio: terminalContrast(termTheme, claudeThemes[id]),
   });
   const fitAddon = new FitAddon();
   const search = new SearchAddon();

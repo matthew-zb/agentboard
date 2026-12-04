@@ -259,6 +259,12 @@ export function boardStatus() {
   return invoke('board_status');
 }
 
+/** This PC's terminal theme (`'dark'` | `'light'`) for the Claude panes the app starts from now on
+ * (plan 261202 §5). This PC only: a remote client is refused (its theme is its own). */
+export function termThemeSet(theme) {
+  return invoke('term_theme_set', { theme });
+}
+
 export function inboxMarkRead(id) {
   return invoke('inbox_mark_read', { id });
 }

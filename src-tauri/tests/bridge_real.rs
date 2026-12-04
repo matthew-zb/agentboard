@@ -75,7 +75,7 @@ fn real_claude_session_receives_bridge_message() {
 
     let exe = std::path::PathBuf::from(env!("CARGO_BIN_EXE_agentboard"));
     let settings = root.path().join("abverify.settings.json");
-    std::fs::write(&settings, agentcfg::settings_json(&exe).to_string()).unwrap();
+    std::fs::write(&settings, agentcfg::settings_json(&exe, app_lib::termtheme::TermTheme::Dark).to_string()).unwrap();
     let name = format!("abverify-t7-{}", std::process::id());
     let claude = which::which("claude").expect("claude on PATH");
     let mut cmd = Command::new(claude);

@@ -5,8 +5,8 @@ export const FONT_KEY = 'agentboard.ui.termFont';
 export const FONT_DEFAULT = 14;
 export const FONT_MIN = 8;
 export const FONT_MAX = 28;
-/** Decision ①: the light theme is UI only; flip this (and add the light term colors) to change. */
-export const TERMINAL_FOLLOWS_THEME = false;
+/** The terminal follows the theme too (plan §5 — decision ① was 「UI only」, changed 12-04). */
+export const TERMINAL_FOLLOWS_THEME = true;
 
 const clampFont = (n) => Math.min(FONT_MAX, Math.max(FONT_MIN, Math.round(n)));
 const get = (s, k) => {
@@ -47,8 +47,53 @@ export function stepFont(size, op) {
 
 export const termThemeOf = (theme) => (TERMINAL_FOLLOWS_THEME && theme === 'light' ? 'light' : 'dark');
 
-const TERM = { dark: { background: '#1e1e1e' } }; // add `light` here when TERMINAL_FOLLOWS_THEME
+// dark: unchanged since 0c58bc8 (xterm's own colors on #1e1e1e). light (plan §5.3): the UI light
+// values (--bg, --text, --sel) and VS Code Light+'s terminal ANSI colors, whose white/brightWhite
+// are greys — white text would vanish on the white background.
+const TERM = {
+  dark: { background: '#1e1e1e' },
+  light: {
+    background: '#ffffff',
+    foreground: '#1f1f1f',
+    cursor: '#1f1f1f',
+    cursorAccent: '#ffffff',
+    selectionBackground: '#cce0f7',
+    black: '#000000',
+    red: '#cd3131',
+    green: '#00bc00',
+    yellow: '#949800',
+    blue: '#0451a5',
+    magenta: '#bc05bc',
+    cyan: '#0598bc',
+    white: '#555555',
+    brightBlack: '#666666',
+    brightRed: '#cd3131',
+    brightGreen: '#14ce14',
+    brightYellow: '#b5ba00',
+    brightBlue: '#0451a5',
+    brightMagenta: '#bc05bc',
+    brightCyan: '#0598bc',
+    brightWhite: '#a5a5a5',
+  },
+};
 export const terminalColors = (termTheme) => TERM[termTheme] || TERM.dark;
+
+/** xterm `minimumContrastRatio` that lifts too-faint text (Claude Code's RGB colors included). */
+export const CONTRAST_RAISED = 4.5;
+/**
+ * One pane's `minimumContrastRatio` (plan §5): raised on every light terminal, and on a dark one
+ * for a Claude pane started with the light theme (its black and grey text) until it is started
+ * again; otherwise 1 — the dark screen stays exactly as it was. `claudeTheme`: board
+ * `claudeThemes[pane]` (`'dark'` | `'light'`, missing for panes the app gave no theme).
+ */
+export const terminalContrast = (termTheme, claudeTheme) =>
+  termTheme === 'light' || (!!claudeTheme && claudeTheme !== termTheme) ? CONTRAST_RAISED : 1;
+
+/** Claude Code keeps the theme it started with (ConPTY: it cannot ask the terminal). */
+export const CLAUDE_RESTART_NOTICE = 'Claude 창은 다시 띄우면 새 색으로 맞춰집니다';
+/** After this PC switched its terminal to `termTheme`: the notice while a Claude pane runs with the other theme. */
+export const claudeThemeNotice = (claudeThemes, termTheme) =>
+  Object.values(claudeThemes || {}).some((t) => t !== termTheme) ? CLAUDE_RESTART_NOTICE : null;
 
 const MODES = [
   { value: 'normal', label: '일반', hint: '모든 보고·알림' },
