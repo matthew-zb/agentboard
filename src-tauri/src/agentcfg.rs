@@ -185,9 +185,10 @@ pub fn single_line(text: &str) -> String {
 /// them — e.g. a stale `CLAUDE_CODE_MESSAGING_SOCKET/TOKEN` would point at the parent
 /// session. Everything else (user configuration such as `CLAUDE_CODE_GIT_BASH_PATH`,
 /// `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_OAUTH_TOKEN`) is inherited.
-/// Sources: code.claude.com/docs/en/env-vars ("set by Claude Code" / "set automatically")
-/// and the phase-2 spike's hook environment dump.
-pub const SESSION_BOUND_VARS: [&str; 12] = [
+/// Sources: code.claude.com/docs/en/env-vars ("set by Claude Code" / "set automatically"),
+/// the phase-2 spike's hook environment dump, and the per-subprocess environment Claude Code
+/// 2.1.336 sets for the programs it starts (child notes folder, launcher ids, its own path).
+pub const SESSION_BOUND_VARS: [&str; 17] = [
     "CLAUDECODE",
     "CLAUDE_CODE_ENTRYPOINT",
     "CLAUDE_CODE_SSE_PORT",
@@ -200,6 +201,11 @@ pub const SESSION_BOUND_VARS: [&str; 12] = [
     "CLAUDE_PID",
     "CLAUDE_EFFORT",
     "CLAUDE_JOB_DIR",
+    "CLAUDE_CODE_CHILD_NOTES_DIR",
+    "CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS",
+    "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_CODE_STARTER_MAY_HOLD_CONNECTOR_FILE",
+    "CLAUDE_CODE_INVOKED_SKILLS",
 ];
 
 /// The names in `vars` (the app's environment) that are in [`SESSION_BOUND_VARS`]
@@ -575,7 +581,10 @@ mod tests {
             "claude_code_messaging_socket",
             "CLAUDE_CODE_MESSAGING_TOKEN",
             "CLAUDE_CODE_SESSION_ID",
+            "CLAUDE_CODE_CHILD_NOTES_DIR",
+            "CLAUDE_CODE_EXECPATH",
             // user configuration: inherited
+            "CLAUDE_CODE_ENABLE_TELEMETRY",
             "CLAUDE_CODE_GIT_BASH_PATH",
             "CLAUDE_CODE_USE_BEDROCK",
             "CLAUDE_CODE_OAUTH_TOKEN",
@@ -586,7 +595,9 @@ mod tests {
             inherited_claude_vars(names.iter().map(|s| s.to_string())),
             vec![
                 "CLAUDECODE",
+                "CLAUDE_CODE_CHILD_NOTES_DIR",
                 "CLAUDE_CODE_ENTRYPOINT",
+                "CLAUDE_CODE_EXECPATH",
                 "CLAUDE_CODE_MESSAGING_TOKEN",
                 "CLAUDE_CODE_SESSION_ID",
                 "CLAUDE_CODE_SSE_PORT",
