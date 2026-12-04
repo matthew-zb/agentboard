@@ -4,8 +4,9 @@
 //!
 //! What the app enforces: the dispatcher is told (`[AgentBoard] 집중근무 시작|전달 멈춤|해제`)
 //! and told again after a new dispatcher session's SessionStart (F5); an agent's `need_user`
-//! ⚠ waits while a mode is on and comes back on release (F4; permission and folder-trust ⚠ are
-//! not held); the frontend gets the mode and its start time (`focus-changed`) to hide or count
+//! ⚠ — and an inbox ask's (결정 대기) — waits while a mode is on and comes back on release (F4;
+//! permission and folder-trust ⚠ are not held; an ask answered meanwhile is dropped,
+//! [`FocusState::undefer`]); the frontend gets the mode and its start time (`focus-changed`) to hide or count
 //! inbox items that arrived during it (F3). What only the role prompt can do: the dispatcher not
 //! relaying other sessions' reports (Claude Code messaging, outside the app).
 //!
@@ -124,6 +125,16 @@ impl FocusState {
         g.deferred.retain(|(p, _)| p != pane);
         g.deferred.push((pane.to_string(), reason.to_string()));
         true
+    }
+
+    /// Drop `pane`'s held request if it is exactly `reason` (an ask answered before the mode
+    /// ended — 결정 대기, 2026-12-04). Another reason (a later `need_user`) stays. Returns
+    /// whether one was dropped.
+    pub fn undefer(&self, pane: &str, reason: &str) -> bool {
+        let mut g = self.inner.lock().unwrap();
+        let before = g.deferred.len();
+        g.deferred.retain(|(p, r)| !(p == pane && r == reason));
+        g.deferred.len() != before
     }
 }
 
@@ -424,5 +435,69 @@ mod tests {
         assert_eq!(texts.len(), n + 1);
         assert!(texts[n].starts_with("[AgentBoard] 전달 멈춤"), "{}", texts[n]);
         assert!(texts[n].contains("DISPATCHER.md"), "{}", texts[n]);
+    }
+
+    /// 결정 대기 (2026-12-04): an inbox ask's ⚠ waits like need_user's and comes back on release
+    /// — unless the ask was answered meanwhile, by any of the five paths (inbox_ask '', close
+    /// proposal, the user's close, 「할일로」, delete): then exactly that held reason is dropped.
+    /// A need_user that replaced it in the meantime stays.
+    #[test]
+    fn an_inbox_ask_waits_while_focused_and_an_answer_drops_it() {
+        let f = fixture();
+        let off = || {
+            let pane = f.pane_of(Role::Manager);
+            crate::launcher::execute(&f.state, crate::workspace::WsCommand::SetAttention { pane, on: false, reason: None, kind: None })
+                .unwrap();
+        };
+        let post = |title: &str| -> String {
+            let args = json!({"title": title, "check": [], "risk": [], "source": "s", "ask": format!("{title}?")});
+            f.call(Role::Manager, "inbox_post", args).unwrap().as_str().unwrap().to_string()
+        };
+        // held, then shown on release
+        set(&f.state, FocusMode::Focus).unwrap();
+        let a = post("a");
+        assert_eq!(f.attention(Role::Manager), (false, None), "no ⚠ while focused");
+        let r = f.call(Role::Manager, "inbox_ask", json!({"item": a, "ask": "a2?"})).unwrap();
+        assert!(r.as_str().unwrap().contains("해제될 때"), "{r}");
+        set(&f.state, FocusMode::Normal).unwrap();
+        assert_eq!(f.attention(Role::Manager), (true, Some("결정 대기: a2?".into())), "the latest ask, on release");
+        off();
+        // answered while held: nothing comes back on release
+        type Answer<'a> = Box<dyn Fn(&str) + 'a>;
+        let paths: Vec<(&str, Answer)> = vec![
+            ("inbox_ask ''", Box::new(|id| drop(f.call(Role::Manager, "inbox_ask", json!({"item": id, "ask": ""})).unwrap()))),
+            (
+                "종료 제안",
+                Box::new(|id| drop(f.call(Role::Manager, "inbox_propose_close", json!({"item": id, "final_opinion": "끝"})).unwrap())),
+            ),
+            ("종료 확인", Box::new(|id| drop(f.call(Role::Dispatcher, "inbox_confirm_done", json!({"item": id})).unwrap()))),
+            ("할일로", Box::new(|id| crate::todo_ops::request(&f.state, id, "할일", "").unwrap())),
+            ("삭제", Box::new(|id| drop(f.call(Role::Dispatcher, "inbox_delete", json!({"item": id})).unwrap()))),
+        ];
+        for (name, answer) in &paths {
+            set(&f.state, FocusMode::Focus).unwrap();
+            let id = post(name);
+            assert!(f.state.inbox.get(&id).unwrap().awaits_decision(), "{name}");
+            answer(&id);
+            assert!(f.state.inbox.get(&id).map_or(true, |it| it.ask.is_none()), "{name}: the ask is off");
+            set(&f.state, FocusMode::Normal).unwrap();
+            assert_eq!(f.attention(Role::Manager), (false, None), "{name}: answered while held");
+        }
+        // a need_user that replaced the held ask is another reason: it stays
+        set(&f.state, FocusMode::Focus).unwrap();
+        let z = post("z");
+        f.call(Role::Manager, "need_user", json!({"reason": "다른 질문"})).unwrap();
+        f.call(Role::Manager, "inbox_ask", json!({"item": z, "ask": ""})).unwrap();
+        set(&f.state, FocusMode::Normal).unwrap();
+        assert_eq!(f.attention(Role::Manager), (true, Some("다른 질문".into())));
+        // undefer drops only that pane's exact reason
+        let st = FocusState::default();
+        st.inner.lock().unwrap().status.mode = FocusMode::Focus;
+        assert!(st.defer("p1", "결정 대기: x"));
+        assert!(st.defer("p2", "결정 대기: x"));
+        assert!(!st.undefer("p1", "결정 대기: y"));
+        assert!(st.undefer("p1", "결정 대기: x"));
+        assert!(!st.undefer("p1", "결정 대기: x"));
+        assert_eq!(st.inner.lock().unwrap().deferred, [("p2".to_string(), "결정 대기: x".to_string())]);
     }
 }
