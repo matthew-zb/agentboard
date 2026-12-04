@@ -515,6 +515,16 @@ mod demo {
         state.ui.board_changed();
     }
 
+    /// The terminal title Claude Code sets for session `name` once it has summed up the
+    /// conversation (`✳ <topic>`, OSC 0), fed as if it came in the session's output.
+    fn title(state: &AppState, name: &str, topic: &str) {
+        let p = session_pane(state, name);
+        let gen = state.pty.current_gen(&p.id).unwrap_or_else(|| panic!("[demo] no process: {name}"));
+        if state.titles.feed(&p.id, gen, format!("\x1b]0;\u{2733} {topic}\x07").as_bytes()) {
+            state.ui.board_changed();
+        }
+    }
+
     /// The sessions of [`BOARD`] that this scene has.
     fn board_all(state: &AppState, names: &[&str]) {
         for (name, prompt, reply, ago) in BOARD.iter().filter(|b| names.contains(&b.0)) {
@@ -701,11 +711,16 @@ mod demo {
         let lead_pane = lead["pane"].as_str().unwrap().to_string();
         let lp = wait_pane(state, |p| p.id == lead_pane);
         let l = caller(state, &lp);
-        for _ in 0..2 {
-            call(state, &l, "hire_member", json!({}));
+        // each member's first extra line is its sidebar 「하는 일」 until a title comes (roster.md)
+        for part in ["거래처별 정산 표 담당", "요약 문단·차트 담당"] {
+            call(state, &l, "hire_member", json!({ "extra_prompt": part }));
         }
         // the team: lead ● · m1 ● · m2 ○ (its part sent to the lead)
         board_all(state, &["billing-batch-lead", "billing-batch-m1", "billing-batch-m2"]);
+        // sidebar 「하는 일」: dispatcher and lead have a topic title; billing shows its 진행 todo
+        // (1번), m1·m2 what they were hired for
+        title(state, "dispatcher", "인박스 새 항목 정리");
+        title(state, "billing-batch-lead", "m1 합계 불일치 재확인");
 
         if scene == "tabs" {
             // ops ⚠ (a permission question while it works) · web ◌ (no board entry) ·

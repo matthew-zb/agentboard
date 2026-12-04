@@ -706,7 +706,33 @@ function renderChrome(ws) {
       if (!overlayOpen()) applyFocus(current);
     },
   });
-  renderSidebar($('sidebar'), ws, { board, onSelect: (g, t, p) => setFocus(g, t, p) });
+  renderSidebar($('sidebar'), ws, { board, todos, onSelect: (g, t, p) => setFocus(g, t, p) });
+}
+
+// Sidebar 「하는 일」 (plan 261204): a Manager without a terminal title shows its 진행 todo —
+// todo_list cached here, re-read on `todo-changed` the same way (one read at a time, once more
+// after); only the chrome redraws.
+let todos = null;
+let todosPending = false;
+let todosAgain = false;
+function refreshTodos() {
+  if (todosPending) {
+    todosAgain = true;
+    return;
+  }
+  todosPending = true;
+  todosAgain = false;
+  api
+    .todoList()
+    .then((r) => {
+      todos = r && Array.isArray(r.todos) ? r.todos : null;
+      if (current) renderChrome(current.workspace);
+    })
+    .catch(() => {}) // the todo applet reports its errors; the sidebar keeps the last list
+    .finally(() => {
+      todosPending = false;
+      if (todosAgain) refreshTodos();
+    });
 }
 
 // Activity icons (plan 261202 탭상태아이콘): board_status() cached here — re-read on
@@ -1014,6 +1040,8 @@ api.on('board-changed', refreshBoard);
 refreshBoard();
 api.on('inbox-changed', refreshProposals);
 refreshProposals();
+api.on('todo-changed', refreshTodos);
+refreshTodos();
 // 집중근무 / 전달 멈춤: re-read on every change (palette or the dispatcher's MCP focus_set)
 api.on('focus-changed', () => focusSync.refresh());
 focusSync.refresh();

@@ -217,6 +217,8 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .tree-tab, .tree-pane { cursor: pointer; }
 .tree-tab.mark { color: var(--text); font-weight: 600; }
 .tree-tab:hover, .tree-pane:hover { background: var(--chrome-2); }
+/* 「하는 일」 under an agent pane's name: dim, indented, one line cut with 「…」 (title = all) */
+#sidebar .tree-doing { padding-left: 18px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
 
 /* ---- overlays (Task 13) ---- */
 .ov-backdrop { position: fixed; inset: 0; z-index: 50; display: flex; justify-content: center; align-items: flex-start; padding-top: 12vh; background: var(--backdrop); }

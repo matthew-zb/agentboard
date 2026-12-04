@@ -172,6 +172,11 @@ pub struct Pane {
     /// (`<workspaceRoot>/<rel>`). Never trusted on use — `docs::resolve_doc` re-validates it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc_path: Option<PathBuf>,
+    /// Team panes only: what the pane was hired for — a member's first line of the hiring
+    /// instruction, a lead's team brief title (`hire_member` / `hire_lead`). Set once when it
+    /// is added; the sidebar's 「하는 일」 line when the session has no title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 impl Pane {
@@ -344,6 +349,9 @@ pub enum WsCommand {
         role: Role,
         #[serde(default)]
         prompt: Option<String>,
+        /// What the pane is hired for ([`Pane::note`]).
+        #[serde(default)]
+        note: Option<String>,
     },
     /// Kill and remove every pane of team `team` in `tab`; its column (and an emptied team
     /// area) disappears.
@@ -1020,6 +1028,7 @@ impl Workspace {
                         team: None,
                         session_name: None,
                         doc_path: None,
+                        note: None,
                     },
                 );
                 let t = self.tabs.get_mut(&src.tab).unwrap();
@@ -1149,8 +1158,8 @@ impl Workspace {
                     self.detach_tab(&tid);
                 }
             }
-            AddTeamPane { tab, team, role, prompt } => {
-                let id = self.add_team_pane(&tab, &team, role, prompt, loaded)?;
+            AddTeamPane { tab, team, role, prompt, note } => {
+                let id = self.add_team_pane(&tab, &team, role, prompt, note, loaded)?;
                 fx.spawn.push((id, true));
             }
             RemoveTeam { tab, team } => fx.kill = self.remove_team(&tab, &team)?,
@@ -1305,7 +1314,7 @@ impl Workspace {
     }
 
     /// `AddTeamPane`: checks, creates the pane, places it (see [`TEAM_SLOT`]). Returns its id.
-    fn add_team_pane(&mut self, tab: &str, team: &str, role: Role, prompt: Option<String>, loaded: &Loaded) -> Result<PaneId, String> {
+    fn add_team_pane(&mut self, tab: &str, team: &str, role: Role, prompt: Option<String>, note: Option<String>, loaded: &Loaded) -> Result<PaneId, String> {
         let t = self.tab(tab)?;
         if t.role != Some(Role::Manager) {
             return Err("팀은 Manager 탭에만 둘 수 있습니다".into());
@@ -1371,6 +1380,7 @@ impl Workspace {
                 team: Some(team.to_string()),
                 session_name: Some(sname),
                 doc_path: None,
+                note,
             },
         );
         match &lead {
@@ -1555,6 +1565,7 @@ impl Workspace {
                 team: None,
                 session_name: None,
                 doc_path: None,
+                note: None,
             },
         );
         self.tabs.insert(
@@ -1628,6 +1639,7 @@ impl Workspace {
                 team: None,
                 session_name: None,
                 doc_path: Some(doc.abs.clone()),
+                note: None,
             },
         );
         self.tabs.insert(
@@ -1782,6 +1794,7 @@ impl Workspace {
                         team: None,
                         session_name: pane_role.map(|r| session_name(name, r, None, 0)),
                         doc_path: None,
+                        note: None,
                     },
                 );
                 pid
@@ -3261,7 +3274,7 @@ mod tests {
         {"split":"vertical","slot":"team","children":[{"pane":{"name":"notes","agent":"powershell"}},{"pane":{"name":"log","agent":"powershell"}}]}]}}"#;
 
     fn add(tab: &str, team: &str, role: Role) -> WsCommand {
-        WsCommand::AddTeamPane { tab: tab.into(), team: team.into(), role, prompt: Some("go".into()) }
+        WsCommand::AddTeamPane { tab: tab.into(), team: team.into(), role, prompt: Some("go".into()), note: None }
     }
     fn find_slot<'a>(n: &'a LayoutNode<PaneId>, slot: &str) -> Option<&'a LayoutNode<PaneId>> {
         match n {

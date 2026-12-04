@@ -583,7 +583,7 @@ mod tests {
         let billing = tab_id(&ws, "billing");
         let before_layout = ws.tabs[&billing].layout.clone();
         for (team, role) in [("a", Role::Lead), ("a", Role::Member), ("a", Role::Member), ("b", Role::Lead)] {
-            ws.apply(WsCommand::AddTeamPane { tab: billing.clone(), team: team.into(), role, prompt: Some("팀".into()) }, &l).unwrap();
+            ws.apply(WsCommand::AddTeamPane { tab: billing.clone(), team: team.into(), role, prompt: Some("팀".into()), note: None }, &l).unwrap();
         }
         // a team pane focused and maximized
         let m1 = ws.panes.values().find(|p| p.session_name.as_deref() == Some("billing-a-m1")).unwrap().id.clone();
@@ -631,8 +631,8 @@ mod tests {
         assert_eq!(v.normalize_and_validate(), Ok(()));
         // the restored workspace hires again from scratch (member numbers restart)
         let mut again = back;
-        again.apply(WsCommand::AddTeamPane { tab: billing.clone(), team: "a".into(), role: Role::Lead, prompt: None }, &l).unwrap();
-        again.apply(WsCommand::AddTeamPane { tab: billing.clone(), team: "a".into(), role: Role::Member, prompt: None }, &l).unwrap();
+        again.apply(WsCommand::AddTeamPane { tab: billing.clone(), team: "a".into(), role: Role::Lead, prompt: None, note: None }, &l).unwrap();
+        again.apply(WsCommand::AddTeamPane { tab: billing.clone(), team: "a".into(), role: Role::Member, prompt: None, note: None }, &l).unwrap();
         assert!(again.panes.values().any(|p| p.session_name.as_deref() == Some("billing-a-m1")));
     }
 
@@ -745,7 +745,7 @@ mod tests {
 
         // the role disappears from config later: the saved Manager tab (with a team) turns plain
         let mut with_team = back.clone();
-        with_team.apply(WsCommand::AddTeamPane { tab: "t2".into(), team: "x".into(), role: Role::Lead, prompt: None }, &l).unwrap();
+        with_team.apply(WsCommand::AddTeamPane { tab: "t2".into(), team: "x".into(), role: Role::Lead, prompt: None, note: None }, &l).unwrap();
         let (l2, _root2) = loaded_with(r#"{"tabs":[{"name":"billing","dir":"billing","template":"mgr"}]}"#);
         let (plain, fx, _) = restore_plan(reload(&with_team), &l2);
         assert_eq!(plain.tabs["t2"].role, None);

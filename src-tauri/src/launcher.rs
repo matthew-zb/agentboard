@@ -742,6 +742,7 @@ pub fn run_effects(state: &AppState, fx: Effects) {
             state.nightly.forget(id); // its spawn time (R24)
             state.docs.unwatch(id); // a closed document pane stops being polled
             state.board.forget(id); // its dashboard status
+            state.titles.forget(id); // its sidebar 「하는 일」 (terminal title)
         } else {
             state.pty.kill(id);
         }
@@ -860,6 +861,11 @@ pub fn on_output(state: &AppState, id: &str, gen: u64, bytes: &[u8]) -> bool {
         }
     }
     crate::bridge::on_output(state, id); // busy (leaf lock, after prompts is released)
+    // the terminal title (sidebar 「하는 일」): an event only when its text changed (leaf lock,
+    // released before the event — flush_lock -> hub as for the output itself)
+    if state.titles.feed(id, gen, bytes) {
+        state.ui.board_changed();
+    }
     true
 }
 
@@ -1010,6 +1016,7 @@ mod tests {
             team: None,
             session_name: None,
             doc_path: None,
+            note: None,
         }
     }
 

@@ -359,6 +359,21 @@ const scenes = {
     await unmark(p);
   },
 
+  // 03 sidebar: the 「하는 일」 line under each agent pane — dispatcher·lead a topic title, billing
+  // its 진행 todo, m1·m2 what they were hired for (remote_dev demo seed)
+  async sidebar(p, demo) {
+    await sleep(500);
+    await palette(p, '사이드바 토글');
+    await p.press('Enter');
+    await sleep(600);
+    const bar = await rect(p, { sel: '#sidebar' });
+    const tree = await rect(p, { sel: '#sidebar > ul.tree' });
+    if (!bar || !tree || bar.w < 50) throw new Error('사이드바가 열리지 않았습니다');
+    const doing = await p.run(() => [...document.querySelectorAll('#sidebar .tree-doing')].map((e) => e.textContent));
+    console.log(`  하는 일 ${doing.length}줄: ${doing.join(' | ')}`);
+    await shot(p, demo, '03-sidebar.png', { x: 0, y: Math.floor(bar.y), width: Math.ceil(bar.w) + 1, height: Math.ceil(tree.y - bar.y + tree.h) + 6 });
+  },
+
   async phone(p, demo) {
     await p.viewport(390, 844, 1, true);
     await p.goto('about:blank', 200);
@@ -509,8 +524,8 @@ const scenes = {
   },
 };
 
-const ALL = ['main', 'tabs', 'phone', 'first', 'env', 'error', 'hold', 'focus', 'remote'];
-const SCENE_OF = { phone: 'main', remote: 'main', mermaid: 'main' };
+const ALL = ['main', 'tabs', 'sidebar', 'phone', 'first', 'env', 'error', 'hold', 'focus', 'remote'];
+const SCENE_OF = { sidebar: 'main', phone: 'main', remote: 'main', mermaid: 'main' };
 const order = process.argv.slice(2).length ? process.argv.slice(2) : ALL;
 for (const s of order) {
   if (!scenes[s]) throw new Error(`모르는 장면: ${s} (${Object.keys(scenes).join(', ')})`);

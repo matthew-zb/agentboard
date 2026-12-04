@@ -751,6 +751,33 @@ fn one_line(s: &str) -> String {
         .join(" ")
 }
 
+/// Most characters of a pane's `note` (the sidebar's 「하는 일」 fallback).
+pub const NOTE_MAX: usize = 200;
+
+/// `s` as a note: control characters dropped, trimmed, at most [`NOTE_MAX`] characters.
+fn note_of(s: &str) -> Option<String> {
+    let t: String = s.chars().filter(|c| !c.is_control()).collect();
+    let t: String = t.trim().chars().take(NOTE_MAX).collect();
+    let t = t.trim_end();
+    (!t.is_empty()).then(|| t.to_string())
+}
+
+/// A member's note: the first non-empty line of its hiring instruction.
+fn first_line_note(extra: Option<&str>) -> Option<String> {
+    extra?.lines().map(str::trim).find(|l| !l.is_empty()).and_then(note_of)
+}
+
+/// A lead's note: the first `# ` heading of its team brief (the first 64 KiB read; a BOM
+/// dropped). None without one, or when the file cannot be read (the lead is hired anyway).
+fn brief_title(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    std::fs::File::open(path).ok()?.take(64 * 1024).read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    text.lines().find_map(|l| l.strip_prefix("# ")).and_then(note_of)
+}
+
 fn with_extra(base: String, extra: Option<&str>) -> String {
     match extra.map(one_line).filter(|e| !e.is_empty()) {
         Some(e) => format!("{base} 추가 지시: {e}"),
@@ -805,7 +832,8 @@ fn hire_lead(state: &AppState, caller: &Caller, args: &Value) -> Result<Value, S
         ),
         extra.as_deref(),
     );
-    let cmd = WsCommand::AddTeamPane { tab: caller.tab.clone(), team: team.clone(), role: Role::Lead, prompt: Some(prompt) };
+    let note = brief_title(&brief_path);
+    let cmd = WsCommand::AddTeamPane { tab: caller.tab.clone(), team: team.clone(), role: Role::Lead, prompt: Some(prompt), note };
     match launcher::execute(state, cmd) {
         Ok(_) => {
             let mut v = lead_of(state, &caller.tab, &team).ok_or("팀 리드 창을 만들지 못했습니다")?;
@@ -834,7 +862,8 @@ fn hire_member(state: &AppState, caller: &Caller, args: &Value) -> Result<Value,
         ),
         extra.as_deref(),
     );
-    let cmd = WsCommand::AddTeamPane { tab: caller.tab.clone(), team: team.clone(), role: Role::Member, prompt: Some(prompt) };
+    let note = first_line_note(extra.as_deref());
+    let cmd = WsCommand::AddTeamPane { tab: caller.tab.clone(), team: team.clone(), role: Role::Member, prompt: Some(prompt), note };
     launcher::execute(state, cmd)?;
     let ws = state.ws.lock().unwrap();
     let p = ws
@@ -1351,6 +1380,35 @@ mod tests {
         assert_eq!(p, "기본 추가 지시: a[201~bc d e");
         assert!(!p.chars().any(char::is_control), "{p:?}");
         assert_eq!(with_extra("기본".into(), Some("\x1b\x03")), "기본");
+    }
+
+    /// Sidebar 「하는 일」 (plan 261204): a team pane keeps what it was hired for — a member the
+    /// first line of its instruction, a lead its brief's first `# ` title — and workspace.json
+    /// carries it.
+    #[test]
+    fn hired_panes_keep_a_note_of_their_job() {
+        let f = fx(TWO_MANAGERS);
+        let p = f.root.join("billing/teams/a/brief.md");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "\u{feff}메모 줄\n\n# 팀 a — 결제 오류 회신\n## 범위\n# 둘째 제목\n").unwrap();
+        f.call("billing", "hire_lead", json!({"team":"a","brief_path":"teams/a/brief.md"})).unwrap();
+        f.call("billing-a-lead", "hire_member", json!({"extra_prompt":"\n  회신 초안 작성 담당  \n둘째 줄은 빠짐"})).unwrap();
+        f.call("billing-a-lead", "hire_member", json!({})).unwrap();
+        f.brief("billing/teams/b/brief.md");
+        std::fs::write(f.root.join("billing/teams/b/brief.md"), "제목 없음\n").unwrap();
+        f.call("billing", "hire_lead", json!({"team":"b","brief_path":"teams/b/brief.md"})).unwrap();
+        let ws = f.state.ws.lock().unwrap();
+        let note = |s: &str| ws.panes.values().find(|p| p.session_name.as_deref() == Some(s)).unwrap().note.clone();
+        assert_eq!(note("billing-a-lead").as_deref(), Some("팀 a — 결제 오류 회신"));
+        assert_eq!(note("billing-a-m1").as_deref(), Some("회신 초안 작성 담당"));
+        assert_eq!((note("billing-a-m2"), note("billing-b-lead"), note("billing")), (None, None, None));
+        let v = serde_json::to_value(ws.panes.values().find(|p| p.session_name.as_deref() == Some("billing-a-m1")).unwrap()).unwrap();
+        assert_eq!(v["note"], "회신 초안 작성 담당", "on the wire / in workspace.json");
+        let none = serde_json::to_value(ws.panes.values().find(|p| p.session_name.as_deref() == Some("billing")).unwrap()).unwrap();
+        assert!(none.get("note").is_none(), "absent when unset");
+        drop(ws);
+        assert_eq!(note_of(&"가".repeat(NOTE_MAX + 3)).unwrap().chars().count(), NOTE_MAX);
+        assert_eq!(first_line_note(Some("a\x1b[2Jb")).as_deref(), Some("a[2Jb"));
     }
 
     #[test]

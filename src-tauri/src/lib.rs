@@ -21,6 +21,7 @@ pub mod proctree;
 pub mod profiles;
 pub mod roles;
 pub mod teams;
+pub mod title;
 pub mod todo;
 pub mod todo_ops;
 pub mod workspace;
@@ -136,6 +137,8 @@ pub struct AppState {
     pub docs: docs::DocWatch,
     /// Environment check probe results (Task 12, `envcheck`). Leaf locks.
     pub env: envcheck::EnvCache,
+    /// Last terminal title per pane, read from the PTY output (sidebar 「하는 일」, `title`). Leaf lock.
+    pub titles: title::Titles,
 }
 
 impl AppState {
@@ -189,6 +192,7 @@ impl AppState {
             trust: Mutex::new(HashMap::new()),
             docs: docs::DocWatch::new(),
             env: envcheck::EnvCache::new(),
+            titles: title::Titles::default(),
         }
     }
 }

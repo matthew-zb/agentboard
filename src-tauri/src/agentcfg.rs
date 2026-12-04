@@ -123,8 +123,12 @@ pub fn hook_command(exe: &Path, event: &str) -> String {
     format!("\"{}\" --hook {}", exe.to_string_lossy().replace('\\', "/"), event)
 }
 
-/// `{"crossSessionInbound":"accept","hooks":{"<Event>":[{"hooks":[{"type":"command","command":…}]}],…}}`;
+/// `{"crossSessionInbound":"accept","terminalTitleFromRename":false,"hooks":{"<Event>":[{"hooks":[{"type":"command","command":…}]}],…}}`;
 /// the tool events carry `"matcher":"AskUserQuestion"` ([`QUESTION_TOOL`]).
+/// `terminalTitleFromRename: false`: a role session is started with `--name`, which would also
+/// become its terminal title; without it the title is Claude Code's topic summary — the
+/// sidebar's 「하는 일」 line (plan 261204 사이드바 하는일, gate test 12-04: the name stays the
+/// session's name).
 pub fn settings_json(exe: &Path) -> serde_json::Value {
     let mut hooks = serde_json::Map::new();
     for ev in HOOK_EVENTS {
@@ -134,7 +138,7 @@ pub fn settings_json(exe: &Path) -> serde_json::Value {
         }
         hooks.insert(ev.to_string(), json!([group]));
     }
-    json!({ "crossSessionInbound": "accept", "hooks": hooks })
+    json!({ "crossSessionInbound": "accept", "terminalTitleFromRename": false, "hooks": hooks })
 }
 
 /// Role instructions: `<workspaceRoot>/.agentboard/<roles.<role>.systemPromptFile>`, where an
@@ -356,6 +360,7 @@ mod tests {
             team: None,
             session_name: Some(session.into()),
             doc_path: None,
+            note: None,
         }
     }
 
@@ -405,6 +410,10 @@ mod tests {
         );
         let s = read_json(&sub.join("p3.settings.json"));
         assert_eq!(s["crossSessionInbound"], "accept");
+        assert_eq!(s["terminalTitleFromRename"], json!(false), "the title is the topic, not --name");
+        let mut keys: Vec<&str> = s.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort();
+        assert_eq!(keys, ["crossSessionInbound", "hooks", "terminalTitleFromRename"]);
         for ev in ["SessionStart", "Notification", "Stop", "UserPromptSubmit", "StopFailure"] {
             assert_eq!(
                 s["hooks"][ev],
