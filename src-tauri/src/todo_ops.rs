@@ -179,6 +179,8 @@ pub fn clear(state: &AppState) -> Result<Value, String> {
 /// list or the notice fails (warnings).
 pub fn delete_item(state: &AppState, id: &str) -> Result<Value, String> {
     let it = state.inbox.delete(id)?;
+    // its ask (결정 대기) goes with the record: drop a ⚠ the focus mode still holds for it
+    bridge::ask_answered(state, &it.owner_name, it.ask.clone());
     let mut warnings = Vec::new();
     let removed = state.todos.remove_item(id).unwrap_or_else(|e| {
         warnings.push(format!("항목은 삭제했지만 연결된 할일을 지우지 못했습니다 — {e}"));
@@ -205,6 +207,7 @@ pub fn request(state: &AppState, id: &str, title: &str, text: &str) -> Result<()
     let title = todo::clean_title(if title.trim().is_empty() { &it.title } else { title })?;
     let text = todo::clean_todo_text(text)?;
     let msg = inbox::todo_request_message(&it, &title, &text);
-    state.inbox.request_todo(id, &title)?;
+    let answered = state.inbox.request_todo(id, &title)?;
+    bridge::ask_answered(state, &it.owner_name, answered);
     bridge::send(state, &disp, &msg)
 }
