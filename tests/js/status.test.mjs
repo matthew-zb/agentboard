@@ -595,6 +595,12 @@ test('style.css: 「결정 N」 has theme tokens in both themes and never shrink
   assert.match(rule[1], /background:\s*var\(--badge-ask\)/);
   assert.match(rule[1], /color:\s*var\(--badge-ask-text\)/);
   assert.match(rule[1], /flex-shrink:\s*0|flex:\s*0 0 auto/);
+  // the phone (≤600px): a full tab bar shrinks the tabs, the name gives way (…), the marks stay
+  const phone = css.slice(css.indexOf('@media (max-width: 600px)'));
+  assert.match(phone, /\.tab\s*\{[^}]*min-width:\s*0/);
+  assert.match(phone, /\.tab-name\s*\{[^}]*text-overflow:\s*ellipsis/);
+  assert.match(phone, /\.tab-icon, \.tab-act\s*\{\s*flex-shrink:\s*0/);
+  assert.match(css, /\.tab-done\s*\{[^}]*flex-shrink:\s*0/);
 });
 
 test('app.js: inbox-changed → inbox_list (one read at a time, once more after); tab bars get the proposals with the focus state; a focus change redraws them', () => {

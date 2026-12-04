@@ -213,9 +213,19 @@ const scenes = {
     await shot(p, demo, '03-pane-pick.png');
     await sleep(2300);
 
-    // 04 inbox list (focus the inbox applet)
+    // 04 inbox list (focus the inbox applet). 결정 대기: the seed's two asks — billing's 「결정 2」
+    // and two marked rows (질문 on the newest, 승인 on the report); none = an app without ask
     await p.press('Alt+l');
     await sleep(300);
+    {
+      const got = await p.run(() => ({
+        badges: [...document.querySelectorAll('.tab-decision')].map((e) => e.textContent),
+        marks: [...document.querySelectorAll('.inbox-row .inbox-ask-mark')].map((e) => e.textContent),
+      }));
+      if (got.badges.join() !== '결정 2' || got.marks.join() !== '결정·질문,결정·승인') {
+        throw new Error(`결정 대기 표시가 예시와 다릅니다: ${JSON.stringify(got)}`);
+      }
+    }
     await shot(p, demo, '04-inbox-list.png', pad(await rect(p, { sel: '.inbox', closest: '.pane' }), 0));
 
     // 04 inbox detail: the in-progress item with an issue folder, pane maximized
@@ -228,6 +238,9 @@ const scenes = {
       await sleep(300);
       await p.press('Enter');
       await sleep(600);
+      // the report's approval ask: the detail's 「결정 대기」 line
+      const askLine = await p.run(() => document.querySelector('.inbox-detail .inbox-ask-field')?.textContent || '');
+      if (!askLine.includes('승인: 리포트 초안 PR #42')) throw new Error(`상세에 결정 대기 줄이 없습니다: ${JSON.stringify(askLine)}`);
       await shot(p, demo, '04-inbox-detail.png', pad(await rect(p, { sel: '.group', n: 0 }), 0));
       // 04 i form
       await p.press('i');
@@ -316,7 +329,7 @@ const scenes = {
   },
 
   // 03 tab bar icons + pane headers: the `tabs` scene adds Manager tabs in every state
-  // (ops ⚠ · web ◌ · api ✕ 1 · sales ●; dispatcher ○, billing ? with ✓1, dev a shell tab)
+  // (ops ⚠ · web ◌ · api ✕ 1 · sales ●; dispatcher ○, billing ? with ✓1 and 결정 2, dev a shell tab)
   async tabs(p, demo) {
     await goPane(p, '탭으로 이동: billing');
     await sleep(600);
@@ -324,11 +337,11 @@ const scenes = {
       Object.fromEntries(
         [...document.querySelectorAll('.tabbar .tab')].map((t) => [
           t.querySelector('.tab-name')?.textContent,
-          (t.querySelector('.tab-act')?.textContent || '') + (t.querySelector('.tab-done')?.textContent || ''),
+          ['.tab-act', '.tab-done', '.tab-decision'].map((s) => t.querySelector(s)?.textContent || '').join(''),
         ]),
       ),
     );
-    const want = { dispatcher: '○', dev: '', billing: '?✓1', ops: '⚠', web: '◌', api: '✕', sales: '●' };
+    const want = { dispatcher: '○', dev: '', billing: '?✓1결정 2', ops: '⚠', web: '◌', api: '✕', sales: '●' };
     const off = Object.entries(want).filter(([k, v]) => got[k] !== v);
     if (off.length) throw new Error(`탭 아이콘이 예시와 다릅니다: ${JSON.stringify(got)}`);
     const icons = await p.run(() => {

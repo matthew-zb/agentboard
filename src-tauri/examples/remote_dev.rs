@@ -599,8 +599,17 @@ mod demo {
 
     /// `inbox_post` → the new item id (the tool returns it as text or in an object).
     fn post(state: &AppState, m: &Caller, title: &str, check: &[&str], risk: &[&str], source: &str) -> String {
+        post_with(state, m, title, check, risk, source, json!({}))
+    }
+
+    /// `post` with more `inbox_post` arguments (`extra`, an object merged in — e.g. `ask`).
+    fn post_with(state: &AppState, m: &Caller, title: &str, check: &[&str], risk: &[&str], source: &str, extra: Value) -> String {
         let before: Vec<String> = state.inbox.list(true).items.iter().map(|i| i.id.clone()).collect();
-        call(state, m, "inbox_post", json!({ "title": title, "check": check, "risk": risk, "source": source }));
+        let mut args = json!({ "title": title, "check": check, "risk": risk, "source": source });
+        if let (Some(a), Some(e)) = (args.as_object_mut(), extra.as_object()) {
+            a.extend(e.clone());
+        }
+        call(state, m, "inbox_post", args);
         state
             .inbox
             .list(true)
@@ -711,15 +720,21 @@ mod demo {
             json!({ "item": report, "text": "표 정리 끝, 검토 요청 https://github.com/example/billing/pull/42" }),
         );
         pause();
+        // 결정 대기 (plan 261204 탭결정대기표시): the PR waits for the user's approval — 「결정·승인」
+        // in the inbox and the detail's 「결정 대기」 line
+        call(state, &m, "inbox_ask", json!({ "item": report, "ask": "리포트 초안 PR #42 검토·승인", "ask_kind": "approval" }));
+        pause();
 
-        // a new item and a decision request (⚠ on the billing tab)
-        post(
+        // a new item and a decision request (? on the billing tab): its ask is a question, so the
+        // billing tab shows 「결정 2」 (this one first — the newest — then the PR above)
+        post_with(
             state,
             &m,
             "환불 요청 3건 확인",
             &["환불 사유가 정책 예외인지", "결제 수단별 처리 기한"],
             &["처리 기한 12-03"],
             "슬랙 #cs-refund, 12-01 09:12",
+            json!({ "ask": "환불 예외 3건 승인 여부를 정해 주세요", "ask_kind": "question" }),
         );
         call(state, &m, "need_user", json!({ "reason": "환불 예외 3건 승인 여부를 정해 주세요" }));
         // everything read but the newest item
