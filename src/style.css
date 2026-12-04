@@ -332,6 +332,7 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .inbox-ask-mark { padding: 0 5px; border-radius: 3px; font-size: 10px; font-weight: 600; background: var(--badge-ask); color: var(--badge-ask-text); white-space: nowrap; }
 .inbox-ask { flex: 1 1 100%; min-width: 0; padding-left: 4px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inbox-ask::before { content: "↳ "; color: var(--muted); }
+.inbox-ask-field .inbox-label { flex-basis: auto; white-space: nowrap; } /* 「결정 대기」 on one line */
 .inbox-ask-field .inbox-value { font-weight: 600; }
 .inbox-empty { padding: 12px; color: var(--muted); }
 /* 집중근무 / 전달 멈춤 (focus-logic.js): one held line; the released group header */
@@ -537,7 +538,9 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 @media (max-width: 600px) {
   #status { flex-basis: 32px; gap: 6px; }
   .status-btn { min-width: 32px; height: 28px; font-size: 14px; }
-  /* the phone: tighter tabs; a long name is cut (…) before ✓N and 「결정 N」, which stay */
-  .tab { padding: 0 8px; gap: 4px; }
+  /* the phone: tighter tabs; a tab may shrink when its bar is full, and then the name is cut (…)
+     before the icon, ✓N and 「결정 N」, which stay */
+  .tab { padding: 0 8px; gap: 4px; min-width: 0; }
+  .tab-icon, .tab-act { flex-shrink: 0; }
   .tab-name { min-width: 0; max-width: 9em; overflow: hidden; text-overflow: ellipsis; }
 }
