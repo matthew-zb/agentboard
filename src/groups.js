@@ -159,7 +159,8 @@ function renderGroup(ws, gid, ctx) {
 /**
  * Refresh tab bars and focused/dim classes of every `.group` under `rootEl`.
  * ctx: `board` (board_status() or null, for the tab icons), `proposed` (`{[tabName]: n}`, the
- * ✓N close proposals), `onSelectTab(groupId, tabId)`, `onRefocus()`.
+ * ✓N close proposals), `decisions` (`{[tabName]: {count, asks}}`, 「결정 N」), `onSelectTab(groupId,
+ * tabId)`, `onRefocus()`, `onDecision(tabName, itemId)` (a 「결정 N」 click).
  */
 export function renderGroupChrome(rootEl, ws, ctx) {
   const fg = ws.focus && ws.focus.groupId;
@@ -170,7 +171,15 @@ export function renderGroupChrome(rootEl, ws, ctx) {
     el.classList.toggle('focused', focused);
     el.classList.toggle('dim', !focused);
     const tabs = g.tabIds.map((t) => ws.tabs[t]).filter(Boolean);
-    const bar = renderTabBar(g, tabs, focused, { panes: ws.panes, board: ctx.board ?? null, proposed: ctx.proposed ?? {}, onSelect: (tid) => ctx.onSelectTab(g.id, tid), onRefocus: ctx.onRefocus });
+    const bar = renderTabBar(g, tabs, focused, {
+      panes: ws.panes,
+      board: ctx.board ?? null,
+      proposed: ctx.proposed ?? {},
+      decisions: ctx.decisions ?? {},
+      onSelect: (tid) => ctx.onSelectTab(g.id, tid),
+      onRefocus: ctx.onRefocus,
+      onDecision: ctx.onDecision,
+    });
     el.querySelector('.tabbar-slot').replaceChildren(bar);
   }
 }
