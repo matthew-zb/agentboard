@@ -942,9 +942,16 @@ test('app.js mounts kind "todo" and wires card Enter to the inbox applet', () =>
   const start = src.indexOf('configureTodo({');
   assert.ok(start > 0, 'configureTodo is called');
   const cfg = src.slice(start, src.indexOf('\n});', start));
-  assert.match(cfg, /inboxJumpCommand\(current\.workspace, fromPane\)/);
-  assert.match(cfg, /revealInboxItem\(itemId\)/);
-  assert.match(cfg, /enqueue\(/, 'a user action, queued like keys');
+  // the card Enter body is jumpToInboxItem, shared with the tab bar's 「결정 N」 (plan 261204)
+  assert.match(cfg, /openItem: \(itemId, fromPane\) => jumpToInboxItem\(itemId, fromPane\)/);
+  const at = src.indexOf('function jumpToInboxItem(');
+  assert.ok(at > 0, 'jumpToInboxItem');
+  const jump = src.slice(at, src.indexOf('\n}\n', at));
+  assert.match(jump, /inboxJumpCommand\(current\.workspace, fromPane\)/);
+  assert.match(jump, /revealInboxItem\(itemId\)/);
+  assert.match(jump, /enqueue\(/, 'a user action, queued like keys');
+  assert.match(jump, /toast\('인박스 창이 없습니다'\)/);
+  assert.match(jump, /toast\('인박스 목록에 보이지 않는 항목입니다\(완료 숨김 h · 집중근무\)', 'info'\)/);
   assert.match(cfg, /docOpenUrl\(url\)/);
   assert.match(cfg, /^\s*confirm,$/m, 's/b/c ask through the app Y/N dialog (plan 261202 §5)');
 });

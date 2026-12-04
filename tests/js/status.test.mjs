@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { paneActivity, tabActivity, paneLabel } from '../../src/status-logic.js';
-import { renderTabBar } from '../../src/tabs.js';
+import { renderTabBar, decisionTitle } from '../../src/tabs.js';
 import { paneHeader, paneMark, statusSymbol } from '../../src/pane.js';
 import { sidebarTree, renderGroupChrome } from '../../src/groups.js';
 import { hiddenAttentionTabs, attentionGroups } from '../../src/attention-logic.js';
@@ -456,6 +456,145 @@ test('renderGroupChrome hands the board and the close proposals to every tab bar
     const tab = slot.kids[0].children.find((c) => c.classList.contains('tab'));
     assert.deepEqual(tab.children.map((c) => c.textContent), ['●', 'billing', '✓1']);
   });
+});
+
+// ---- 결정 N (plan 261204 탭결정대기표시 §5.5): inbox items waiting for the user's answer
+
+const ask = (id, text, askKind = 'question') => ({ id, ask: text, askKind });
+const DECISIONS = {
+  billing: { count: 5, asks: [ask('q1', '배포 A안 / B안?'), ask('q2', 'PR 머지', 'approval'), ask('q3', '셋째'), ask('q4', '넷째'), ask('q5', '다섯째')] },
+  api: { count: 2, asks: [ask('a1', '키 교체', 'approval'), ask('a2', '로그 보관 기간?')] },
+  ops: { count: 0, asks: [] },
+  dispatcher: { count: 1, asks: [ask('d1', 'dispatcher 담당')] },
+};
+const decisionTabs = () => [
+  { id: 't1', name: 'billing', layout: leaf('mgr') },
+  { id: 't2', name: 'api', layout: leaf('sh') },
+  { id: 't3', name: 'ops', layout: leaf('sh') },
+  { id: 't4', name: 'dispatcher', isDispatcher: true, layout: leaf('d') },
+];
+const decisionPanes = () => ({ mgr: role('manager', { id: 'mgr' }), sh: shell({ id: 'sh' }), d: role('dispatcher', { id: 'd', name: 'dispatcher' }) });
+// an event from `target` up through `path` (target first) until stopPropagation, like the DOM
+const fire = (path, type, init = {}) => {
+  let stopped = false;
+  const ev = { type, button: 0, ...init, stopPropagation: () => (stopped = true) };
+  for (const el of path) {
+    for (const f of el.listeners[type] || []) f(ev);
+    if (stopped) break;
+  }
+  return stopped;
+};
+
+test('decisionTitle: 「결정 대기 N건」, up to three asks marked 질문 / 승인, then 「외 n건」', () => {
+  assert.equal(decisionTitle(DECISIONS.billing), '결정 대기 5건 — 클릭: 인박스에서 보기\n질문: 배포 A안 / B안?\n승인: PR 머지\n질문: 셋째\n외 2건');
+  assert.equal(decisionTitle(DECISIONS.api), '결정 대기 2건 — 클릭: 인박스에서 보기\n승인: 키 교체\n질문: 로그 보관 기간?', 'three or fewer: no 외 line');
+  const long = decisionTitle({ count: 1, asks: [ask('x', '가'.repeat(200))] }).split('\n')[1];
+  assert.ok([...long].length <= 4 + 80 + 1 && long.endsWith('…'), `a long ask is cut: ${[...long].length}`);
+});
+
+test('tab bar: 「결정 N」 after the name and ✓N, tooltip = decisionTitle; none at 0 or on the dispatcher tab', () => {
+  withDoc(() => {
+    const bar = renderTabBar({ id: 'g', name: 'work', activeTabId: 't1' }, decisionTabs(), true, {
+      panes: decisionPanes(),
+      board: { panes: { mgr: idle() } },
+      proposed: { billing: 1 },
+      decisions: DECISIONS,
+      nowMs: NOW,
+    });
+    const tabEls = bar.children.filter((c) => c.classList.contains('tab'));
+    const parts = (t) => t.children.map((c) => [c.className, c.textContent]);
+    assert.deepEqual(parts(tabEls[0]), [['tab-act act st-idle', '○'], ['tab-name', 'billing'], ['tab-done', '✓1'], ['tab-decision', '결정 5']]);
+    assert.equal(byCls(tabEls[0], 'tab-decision')[0].title, decisionTitle(DECISIONS.billing));
+    assert.deepEqual(parts(tabEls[1]), [['tab-name', 'api'], ['tab-decision', '결정 2']]);
+    assert.equal(byCls(tabEls[2], 'tab-decision').length, 0, '0: nothing');
+    assert.equal(byCls(tabEls[3], 'tab-decision').length, 0, 'the dispatcher tab has the inbox itself');
+    // no inbox read yet
+    const none = renderTabBar({ id: 'g', name: 'work', activeTabId: 't1' }, decisionTabs(), true, { panes: decisionPanes(), nowMs: NOW });
+    assert.equal(byCls(none, 'tab-decision').length, 0);
+  });
+});
+
+test('tab bar: a click on 「결정 N」 calls onDecision(tab name, first ask id) only — no tab select, no refocus; the tab stays draggable and selects as before', () => {
+  const calls = [];
+  withDoc(() => {
+    const bar = renderTabBar({ id: 'g', name: 'work', activeTabId: 't2' }, decisionTabs(), true, {
+      panes: decisionPanes(),
+      decisions: DECISIONS,
+      nowMs: NOW,
+      onSelect: (id) => calls.push(['select', id]),
+      onRefocus: () => calls.push(['refocus']),
+      onDecision: (name, id) => calls.push(['decision', name, id]),
+    });
+    const tabEl = bar.children.find((c) => c.dataset && c.dataset.tab === 't1');
+    const badge = byCls(tabEl, 'tab-decision')[0];
+    assert.equal(fire([badge, tabEl], 'mousedown'), false, 'mousedown: nothing of its own (the drag starts as before)');
+    assert.deepEqual(calls, []);
+    assert.equal(fire([badge, tabEl, bar], 'click'), true, 'the click stops at the badge');
+    assert.deepEqual(calls, [['decision', 'billing', 'q1']]);
+    assert.equal(fire([badge, tabEl], 'click', { button: 2 }), true, 'not the main button: no jump, still not a tab select');
+    assert.deepEqual(calls, [['decision', 'billing', 'q1']]);
+    assert.equal(tabEl.draggable, true);
+    // the rest of the tab selects as before
+    fire([byCls(tabEl, 'tab-name')[0], tabEl], 'click');
+    assert.deepEqual(calls.slice(1), [['select', 't1'], ['refocus']]);
+  });
+});
+
+test('renderGroupChrome hands the decisions and onDecision to every tab bar', () => {
+  const ws = {
+    groupLayout: leaf('g'),
+    groups: { g: { id: 'g', name: 'work', tabIds: ['t'], activeTabId: 't' } },
+    tabs: { t: { id: 't', name: 'billing', layout: leaf('mgr') } },
+    panes: { mgr: role('manager', { id: 'mgr' }) },
+    focus: { groupId: 'g' },
+  };
+  const slot = {
+    replaceChildren(...c) {
+      this.kids = c;
+    },
+  };
+  const groupEl = { dataset: { group: 'g' }, classList: { toggle() {} }, querySelector: () => slot };
+  const got = [];
+  withDoc(() => {
+    renderGroupChrome({ querySelectorAll: () => [groupEl] }, ws, {
+      board: null,
+      decisions: { billing: DECISIONS.api },
+      onSelectTab() {},
+      onRefocus() {},
+      onDecision: (name, id) => got.push([name, id]),
+    });
+    const tab = slot.kids[0].children.find((c) => c.classList.contains('tab'));
+    const badge = byCls(tab, 'tab-decision')[0];
+    assert.equal(badge.textContent, '결정 2');
+    fire([badge, tab], 'click');
+    assert.deepEqual(got, [['billing', 'a1']]);
+  });
+});
+
+test('app.js: tab bars get decisionsByTab with the focus state; a badge click goes the todo card Enter way (inbox applet, then the item)', () => {
+  const src = readFileSync(new URL('../../src/app.js', import.meta.url), 'utf8');
+  assert.match(src, /decisions: decisionsByTab\(inboxItems, focusSync\.state\)/);
+  assert.match(src, /renderGroupChrome\(groupsEl, ws, \{[^}]*\bdecisions\b/);
+  const chrome = src.slice(src.indexOf('function renderChrome('), src.indexOf('\n}\n', src.indexOf('function renderChrome(')));
+  // the pane focused at click time, not the drawn `ws` (focus may change before the next draw)
+  assert.match(chrome, /onDecision: \(tabName, itemId\) => jumpToInboxItem\(itemId, current \? focusedPaneId\(current\.workspace\) : null\)/);
+  assert.doesNotMatch(chrome, /focusedPaneId\(ws\)/);
+  const at = src.indexOf('function jumpToInboxItem(');
+  assert.ok(at > 0, 'jumpToInboxItem');
+  const body = src.slice(at, src.indexOf('\n}\n', at));
+  assert.match(body, /enqueue\(/, 'a user action, queued like keys');
+  assert.match(body, /inboxJumpCommand\(current\.workspace, fromPane\)/);
+  assert.match(body, /revealInboxItem\(itemId\)/);
+  assert.doesNotMatch(src, /isRemote\(\)[^\n]*decision/, 'the phone draws the same badge');
+});
+
+test('style.css: 「결정 N」 has theme tokens in both themes and never shrinks', () => {
+  const css = readFileSync(new URL('../../src/style.css', import.meta.url), 'utf8');
+  const rule = /\.tab-decision\s*\{([^}]*)\}/.exec(css);
+  assert.ok(rule, '.tab-decision rule');
+  assert.match(rule[1], /background:\s*var\(--badge-ask\)/);
+  assert.match(rule[1], /color:\s*var\(--badge-ask-text\)/);
+  assert.match(rule[1], /flex-shrink:\s*0|flex:\s*0 0 auto/);
 });
 
 test('app.js: inbox-changed → inbox_list (one read at a time, once more after); tab bars get the proposals with the focus state; a focus change redraws them', () => {

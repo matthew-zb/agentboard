@@ -21,6 +21,8 @@ import {
   closeConfirmText,
   deleteConfirmText,
   inboxKeysHint,
+  pendingAsk,
+  askKindLabel,
   TODO_SOURCE,
 } from '../../src/inbox-logic.js';
 import { buildList, buildHead, buildDetail, flatFiles } from '../../src/inbox.js';
@@ -302,6 +304,52 @@ test('close proposals stay easy to find without moving up: badge, bar, bold and 
   assert.ok(has(badge, 'st-close_proposed'));
   assert.equal(badge.textContent, '종료 제안됨');
   assert.equal(part(buildHead(fakeDoc(), rows.slice(0, 2), {}), 'inbox-proposed'), undefined, 'none: no note');
+});
+
+test('pendingAsk: an ask on a new / in_progress item, folded to one line; approval or question; else null', () => {
+  assert.deepEqual(pendingAsk(item('10:00', 'new', false, { ask: ' 배포  A안?\nB안? ', askKind: 'question' })), { ask: '배포 A안? B안?', kind: 'question' });
+  assert.deepEqual(pendingAsk(item('10:00', 'in_progress', true, { ask: 'PR 머지', askKind: 'approval' })), { ask: 'PR 머지', kind: 'approval' });
+  assert.deepEqual(pendingAsk(item('10:00', 'new', true, { ask: '종류 없음' })), { ask: '종류 없음', kind: 'question' }, 'no askKind (or an unknown one) = question');
+  assert.deepEqual(pendingAsk(item('10:00', 'new', true, { ask: 'x', askKind: 'other' })).kind, 'question');
+  for (const state of ['close_proposed', 'done']) assert.equal(pendingAsk(item('10:00', state, true, { ask: '남은 질문' })), null, state);
+  for (const a of [undefined, null, '', '  \n ', 3]) assert.equal(pendingAsk(item('10:00', 'new', true, { ask: a })), null, String(a));
+  assert.equal(pendingAsk(null), null);
+  assert.equal(askKindLabel('approval'), '승인');
+  assert.equal(askKindLabel('question'), '질문');
+  assert.equal(askKindLabel(undefined), '질문');
+});
+
+test('list and detail: a waiting ask shows a 「결정·질문」 / 「결정·승인」 mark and the ask on its own line, as text', () => {
+  const evil = '<img src=x onerror="alert(1)">';
+  const q = item('12:00', 'new', false, { ask: `일정 ${evil}`, askKind: 'question' });
+  const a = item('11:00', 'in_progress', true, { ask: '설치 승인', askKind: 'approval' });
+  const cp = item('10:00', 'close_proposed', true, { ask: '지난 질문' }); // not waiting any more
+  const plain = item('09:00', 'new', true);
+  const has = (e, c) => !!e && ((e.classList && e.classList.contains(c)) || String(e.className || '').split(' ').includes(c));
+  const doc = fakeDoc();
+  const l = buildList(doc, [q, a, cp, plain], {});
+  const row = (it) => all(l).find((e) => e.dataset && e.dataset.id === it.id);
+  const part = (r, c) => all(r).find((e) => has(e, c));
+  assert.equal(part(row(q), 'inbox-ask-mark').textContent, '결정·질문');
+  assert.equal(part(row(q), 'inbox-ask').textContent, `일정 ${evil}`, 'the ask is text, never markup');
+  assert.ok(row(q).classList.contains('asking'));
+  assert.equal(part(row(a), 'inbox-ask-mark').textContent, '결정·승인');
+  assert.ok(has(part(row(a), 'inbox-ask-mark'), 'ask-approval'));
+  assert.equal(part(row(a), 'inbox-ask').textContent, '설치 승인');
+  for (const it of [cp, plain]) {
+    assert.equal(part(row(it), 'inbox-ask-mark'), undefined, it.state);
+    assert.equal(part(row(it), 'inbox-ask'), undefined);
+    assert.ok(!row(it).classList.contains('asking'));
+  }
+  // the order of a row: state badge, mark, title, meta, then the ask line
+  assert.deepEqual(row(q).children.map((c) => String(c.className).split(' ')[0]), ['inbox-badge', 'inbox-ask-mark', 'inbox-title', 'inbox-meta', 'inbox-ask']);
+  assert.ok(!doc.created.some((e) => e.tagName === 'IMG'));
+  // detail: one field line 「결정 대기」 right under the head
+  const d = buildDetail(fakeDoc(), a, {});
+  const f = all(d).find((e) => has(e, 'inbox-field') && e.textContent.startsWith('결정 대기'));
+  assert.equal(f.textContent, '결정 대기승인: 설치 승인');
+  assert.ok(has(f, 'inbox-ask-field'));
+  assert.equal(all(buildDetail(fakeDoc(), cp, {})).find((e) => has(e, 'inbox-ask-field')), undefined, 'not waiting: no line');
 });
 
 test('detail buttons follow canDo (c on any open item, not done) and show their keys', () => {

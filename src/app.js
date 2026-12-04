@@ -18,7 +18,7 @@ import {
   refreshHeader,
 } from './pane.js';
 import { boardEntry } from './status-logic.js';
-import { closeProposedByTab } from './dashboard-logic.js';
+import { closeProposedByTab, decisionsByTab } from './dashboard-logic.js';
 import {
   renderGroups,
   renderGroupChrome,
@@ -757,17 +757,21 @@ export function render(snap) {
 
 /**
  * Tab bars and the sidebar of `ws` with the cached board (tab icons, pane marks) and inbox items
- * (✓N close proposals, under the focus state like the inbox list).
+ * (✓N close proposals and 「결정 N」, under the focus state like the inbox list).
  */
 function renderChrome(ws) {
   const groupsEl = $('groups');
   renderGroupChrome(groupsEl, ws, {
     board,
     proposed: closeProposedByTab(inboxItems, focusSync.state),
+    decisions: decisionsByTab(inboxItems, focusSync.state),
     onSelectTab: (group, tab) => selectTab(ws, group, tab),
     onRefocus: () => {
       if (!overlayOpen()) applyFocus(current);
     },
+    // 「결정 N」: the inbox applet, then the tab's first waiting item (the todo card Enter way) —
+    // from the pane focused when clicked (the model may have moved on since this draw)
+    onDecision: (tabName, itemId) => jumpToInboxItem(itemId, current ? focusedPaneId(current.workspace) : null),
   });
   renderSidebar($('sidebar'), ws, { board, todos, onSelect: (g, t, p) => setFocus(g, t, p) });
 }
@@ -855,6 +859,24 @@ function refreshProposals() {
       proposalsPending = false;
       if (proposalsAgain) refreshProposals();
     });
+}
+
+/**
+ * Focus the inbox applet (the one in `fromPane`'s tab, else any — inboxJumpCommand) and open item
+ * `itemId` there: Enter on a todo card and a click on a tab's 「결정 N」. A user action, queued
+ * like keys (the no-auto-focus rule holds).
+ */
+function jumpToInboxItem(itemId, fromPane) {
+  return enqueue(async () => {
+    const cmd = current && inboxJumpCommand(current.workspace, fromPane);
+    if (!cmd) {
+      toast('인박스 창이 없습니다');
+      return;
+    }
+    if ((await execute([cmd])) && !revealInboxItem(itemId)) {
+      toast('인박스 목록에 보이지 않는 항목입니다(완료 숨김 h · 집중근무)', 'info');
+    }
+  });
 }
 
 function selectTab(ws, group, tab) {
@@ -1050,17 +1072,7 @@ configureDashboard({ jump: (cmd) => enqueue(() => execute([cmd])), toast });
 // Enter on a todo card: focus the inbox applet of that tab and open the item there (a user
 // action, queued like keys — the no-auto-focus rule holds)
 configureTodo({
-  openItem: (itemId, fromPane) =>
-    enqueue(async () => {
-      const cmd = current && inboxJumpCommand(current.workspace, fromPane);
-      if (!cmd) {
-        toast('인박스 창이 없습니다');
-        return;
-      }
-      if ((await execute([cmd])) && !revealInboxItem(itemId)) {
-        toast('인박스 목록에 보이지 않는 항목입니다(완료 숨김 h · 집중근무)', 'info');
-      }
-    }),
+  openItem: (itemId, fromPane) => jumpToInboxItem(itemId, fromPane),
   openUrl: (url) => api.docOpenUrl(url).catch(showError),
   toast,
   confirm,

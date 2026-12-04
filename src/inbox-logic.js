@@ -8,6 +8,27 @@ export function stateLabel(state) {
   return LABELS[state] || String(state);
 }
 
+const ASK_KINDS = { question: '질문', approval: '승인' };
+
+/**
+ * The decision an item waits for (plan 261204 탭결정대기표시 §5.1): `{ask, kind}` — the
+ * Manager's one-line `ask`, whitespace folded, and `kind` 'approval' or 'question' (askKind; an
+ * unknown or missing one is a question) — or null: no ask, a blank one, or an item that is not
+ * new / in_progress (a close proposal or done never waits). The tab bar's 「결정 N」 counts these.
+ */
+export function pendingAsk(it) {
+  if (!it || typeof it !== 'object' || typeof it.ask !== 'string') return null;
+  if (it.state !== 'new' && it.state !== 'in_progress') return null;
+  const ask = it.ask.replace(/\s+/g, ' ').trim();
+  if (!ask) return null;
+  return { ask, kind: it.askKind === 'approval' ? 'approval' : 'question' };
+}
+
+/** 「질문」 / 「승인」 for a pendingAsk kind (anything else is a question). */
+export function askKindLabel(kind) {
+  return ASK_KINDS[kind] || ASK_KINDS.question;
+}
+
 const cmpDesc = (a, b) => (a < b ? 1 : a > b ? -1 : 0);
 
 /**
