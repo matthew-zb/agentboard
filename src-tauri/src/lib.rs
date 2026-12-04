@@ -876,6 +876,19 @@ async fn doc_image(app: AppHandle, doc: String, src: String) -> Result<String, S
     .map_err(|e| format!("이미지를 읽는 작업이 중단되었습니다 — {e}"))?
 }
 
+/// The picture a preview pane shows (`OpenPathSplit` with an image path) as a `data:` URL
+/// with its rel (`docs::read_view_image`: the preview path checks, the document image cap).
+/// No new HTTP path: the remote view gets the same bytes through the RPC.
+#[tauri::command]
+async fn view_image(app: AppHandle, path: String) -> Result<docs::ViewImage, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.try_state::<AppState>().ok_or("앱 상태가 아직 준비되지 않았습니다")?;
+        docs::read_view_image(&workspace_root(&state), &path)
+    })
+    .await
+    .map_err(|e| format!("그림을 읽는 작업이 중단되었습니다 — {e}"))?
+}
+
 #[tauri::command]
 fn doc_unwatch(state: State<'_, AppState>, pane_id: String) {
     state.docs.unwatch(&pane_id);
@@ -1168,6 +1181,7 @@ pub fn run() {
             doc_unwatch,
             doc_open_url,
             doc_image,
+            view_image,
             memo_read,
             memo_save,
             board_status,

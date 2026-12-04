@@ -65,6 +65,7 @@ pub const TABLE: &[(&str, Rule)] = &[
     ("doc_unwatch", r(O, false)),
     ("doc_open_url", r(D, false)),
     ("doc_image", r(C, false)),
+    ("view_image", r(C, false)),
     ("memo_read", r(C, false)),
     ("memo_save", r(C, true)),
     ("memo_settings", r(O, false)),
@@ -153,6 +154,7 @@ pub fn dispatch(state: &AppState, cmd: &str, args: &Value) -> Result<Value, Valu
             Ok(Value::Null)
         }
         "doc_image" => res(docs::read_image(&crate::workspace_root(state), &arg::<String>(args, "doc")?, &arg::<String>(args, "src")?)),
+        "view_image" => res(docs::read_view_image(&crate::workspace_root(state), &arg::<String>(args, "path")?)),
         "memo_read" => res(crate::memo_read_in(state)),
         "memo_save" => res(crate::memo_save_in(state, &arg::<String>(args, "text")?)),
         "memo_settings" => ok(state.loaded.read().unwrap().config.memo.clone()),

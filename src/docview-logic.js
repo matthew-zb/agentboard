@@ -554,3 +554,24 @@ export function previewChanged(seen, model) {
   const next = previewSeen(model);
   return !!next.path && (next.path !== seen.path || next.seq !== seen.seq);
 }
+
+/**
+ * A `view_image` answer the view may put in an `<img>`: a `data:image/…;base64,` URL (an svg
+ * too — only ever an `<img>`, where its scripts never run; never inlined) with its rel. Anything
+ * else (another scheme, no URL) throws the line the view shows.
+ */
+export function imageView(res) {
+  const url = res && typeof res.url === 'string' ? res.url : '';
+  if (!/^data:image\/[a-z0-9.+-]+;base64,/i.test(url)) throw '그림을 표시할 수 없습니다';
+  const rel = res && typeof res.rel === 'string' ? res.rel : '';
+  const path = res && typeof res.path === 'string' && res.path ? res.path : rel;
+  return { url, rel, path };
+}
+
+/**
+ * Where a failed load is told: a link or back/forward (`push` · `history`) keeps what is shown
+ * and says it in a toast; the first show or a reload (`init` · `reload`) shows it in the view.
+ */
+export function failedLoad(mode) {
+  return mode === 'push' || mode === 'history' ? 'toast' : 'message';
+}

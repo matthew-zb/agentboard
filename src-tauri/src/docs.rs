@@ -683,6 +683,37 @@ pub fn read_image(root: &Path, doc: &str, src: &str) -> Result<String, String> {
     Ok(format!("data:{mime};base64,{}", base64(&bytes)))
 }
 
+/// `view_image` result: the picture a preview pane shows.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewImage {
+    /// `data:<mime>;base64,…` (the MIME type from [`IMAGE_TYPES`]).
+    pub url: String,
+    /// Path under workspaceRoot (`/` separators): the header and the history.
+    pub rel: String,
+    /// `<workspaceRoot>/<rel>` (display: the header's tooltip).
+    pub path: String,
+}
+
+/// `view_image`: an image file for the preview pane, checked like every preview path
+/// ([`resolve_view`]: inside the root, never in `.agentboard` / `.git`, lexical check first),
+/// as a `data:` URL of at most [`IMAGE_MAX_BYTES`]. An svg is only ever shown through `<img>`
+/// (its scripts never run), never inlined.
+pub fn read_view_image(root: &Path, path: &str) -> Result<ViewImage, String> {
+    let d = resolve_view(root, path)?;
+    let mime = match d.kind {
+        ViewKind::Image => image_mime(&d.abs),
+        _ => None,
+    }
+    .ok_or_else(|| format!("그림 파일이 아닙니다: {}", d.rel))?;
+    let len = std::fs::metadata(&d.abs).map(|m| m.len()).map_err(|_| format!("그림을 찾을 수 없습니다: {}", d.rel))?;
+    if len > IMAGE_MAX_BYTES {
+        return Err(format!("그림이 너무 큽니다({} MB 초과): {}", IMAGE_MAX_BYTES / 1024 / 1024, d.rel));
+    }
+    let bytes = std::fs::read(&d.abs).map_err(|e| format!("그림을 읽을 수 없습니다: {} — {e}", d.rel))?;
+    Ok(ViewImage { url: format!("data:{mime};base64,{}", base64(&bytes)), rel: d.rel, path: d.abs.to_string_lossy().into_owned() })
+}
+
 // ───────── watcher ─────────
 
 /// Watched documents per pane (`AppState::docs`). Its lock is a leaf: nothing is acquired while
@@ -1174,6 +1205,62 @@ mod tests {
         if crate::issues::tests::link_dir(&root.join("lnk"), &outside) {
             assert!(resolve_view(&root, "lnk/o.md").unwrap_err().contains("밖"));
         }
+    }
+
+    #[test]
+    fn preview_images_are_data_urls_checked_like_every_preview_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/a.png"), [0x89, b'P', b'N', b'G']).unwrap();
+        write(&root.join("docs/s.svg"), "<svg/>");
+        write(&root.join("docs/그림.JPG"), "J");
+        write(&root.join("docs/t.md"), "x");
+        write(&root.join("docs/n.txt"), "x");
+        write(&root.join(".agentboard/i.png"), "x");
+        write(&root.join("sub/.git/q.png"), "x");
+        write(&outside.join("o.png"), "x");
+
+        let v = read_view_image(&root, "docs/a.png").unwrap();
+        assert_eq!(v.url, format!("data:image/png;base64,{}", base64(&[0x89, b'P', b'N', b'G'])));
+        assert_eq!(v.rel, "docs/a.png");
+        // the absolute spelling OpenPathSplit stores answers the same rel, never \\?\
+        let abs = root.join("docs").join("a.png");
+        let w = read_view_image(&root, &abs.to_string_lossy()).unwrap();
+        assert_eq!((w.rel.as_str(), w.path.as_str()), ("docs/a.png", abs.to_string_lossy().as_ref()));
+        // svg: its own MIME type (shown through <img> only)
+        assert_eq!(read_view_image(&root, "docs/s.svg").unwrap().url, format!("data:image/svg+xml;base64,{}", base64(b"<svg/>")));
+        assert!(read_view_image(&root, "docs/그림.JPG").unwrap().url.starts_with("data:image/jpeg;base64,"));
+
+        let outside_abs = outside.join("o.png").to_string_lossy().into_owned();
+        for bad in [
+            "../outside/o.png",
+            outside_abs.as_str(),
+            ".agentboard/i.png",
+            "sub/.git/q.png",
+            "docs/t.md",
+            "docs/n.txt",
+            "docs/missing.png",
+            "\\\\host\\share\\a.png",
+            "docs/a.png:3",
+            "",
+        ] {
+            assert!(read_view_image(&root, bad).is_err(), "{bad:?}");
+        }
+        assert!(read_view_image(&root, "docs/t.md").unwrap_err().contains("그림 파일이 아닙니다"));
+        if crate::issues::tests::link_dir(&root.join("lnk"), &outside) {
+            assert!(read_view_image(&root, "lnk/o.png").unwrap_err().contains("밖"));
+        }
+        // the size cap of document images
+        let big = std::fs::File::create(root.join("docs/big.png")).unwrap();
+        big.set_len(IMAGE_MAX_BYTES + 1).unwrap();
+        drop(big);
+        assert!(read_view_image(&root, "docs/big.png").unwrap_err().contains("너무 큽니다"));
+        let edge = std::fs::File::create(root.join("docs/edge.png")).unwrap();
+        edge.set_len(IMAGE_MAX_BYTES).unwrap();
+        drop(edge);
+        assert!(read_view_image(&root, "docs/edge.png").is_ok(), "exactly the cap is shown");
     }
 
     #[test]

@@ -478,7 +478,9 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .doc-missing { padding: 24px; color: var(--muted); }
 .doc-missing-title { font-size: 15px; color: var(--bad); margin-bottom: 6px; }
 .doc-missing-detail { font-family: Consolas, "Malgun Gothic", monospace; font-size: 11px; word-break: break-all; margin-top: 4px; }
-.doc-pending-title { font-size: 15px; margin-bottom: 6px; }
+/* a preview pane's picture: fitted to the pane both ways, never larger than the picture */
+.markdown-body.doc-image-mode { max-width: none; height: 100%; box-sizing: border-box; padding: 12px; display: flex; align-items: center; justify-content: center; }
+.doc-image-mode img.doc-image { display: block; min-width: 0; min-height: 0; max-width: 100%; max-height: 100%; object-fit: contain; }
 .doc-error { color: var(--bad); font-size: 12px; }
 
 .markdown-body { max-width: 980px; margin: 0 auto; padding: 16px 28px 48px; font-size: 14px; line-height: 1.6; color: var(--text); user-select: text; word-wrap: break-word; }

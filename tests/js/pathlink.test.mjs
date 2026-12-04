@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { findPaths, probeList, pickHits, rowsToText, cellRange, screenChoices, viewKindOf } from '../../src/pathlink-logic.js';
-import { previewChanged, previewSeen } from '../../src/docview-logic.js';
+import { previewChanged, previewSeen, imageView, failedLoad } from '../../src/docview-logic.js';
 
 /** The path spellings found in `text` (first try of each candidate), with their line. */
 const paths = (text) => findPaths(text).map((f) => [f.tries[0], f.line]);
@@ -106,4 +106,30 @@ test('preview sync: a new path or a new preview counter shows the path again, no
   // a plain document tab (no counter) never reloads from a snapshot
   const doc = previewSeen({ docPath: 'C:/r/a.md' });
   assert.equal(previewChanged(doc, { docPath: 'C:/r/a.md' }), false);
+});
+
+test('preview image: only a data:image URL reaches the <img>, the header is the rel', () => {
+  const png = { url: 'data:image/png;base64,iVBORw==', rel: 'docs/chart.png', path: 'C:/r/docs/chart.png' };
+  assert.deepEqual(imageView(png), png);
+  // an svg stays a data: URL for an <img> (never inlined)
+  assert.equal(imageView({ url: 'data:image/svg+xml;base64,PHN2Zy8+', rel: 's.svg' }).url, 'data:image/svg+xml;base64,PHN2Zy8+');
+  assert.equal(imageView({ url: 'data:image/png;base64,AA==', rel: 'a.png' }).path, 'a.png', 'no path: the rel');
+  for (const bad of [
+    null,
+    {},
+    { url: 'https://example.com/a.png', rel: 'a.png' },
+    { url: 'javascript:alert(1)', rel: 'a.png' },
+    { url: 'data:text/html;base64,PGI+', rel: 'a.png' },
+    { url: 'data:image/svg+xml,<svg onload=alert(1)>', rel: 's.svg' }, // not base64
+    { url: 'blob:x', rel: 'a.png' },
+  ]) {
+    assert.throws(() => imageView(bad), (e) => e === '그림을 표시할 수 없습니다', JSON.stringify(bad));
+  }
+});
+
+test('preview load failure: a link or back/forward keeps the view (toast), the first show or r says it in the view', () => {
+  assert.equal(failedLoad('push'), 'toast');
+  assert.equal(failedLoad('history'), 'toast');
+  assert.equal(failedLoad('init'), 'message');
+  assert.equal(failedLoad('reload'), 'message');
 });

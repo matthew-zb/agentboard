@@ -379,6 +379,11 @@ export function docImage(doc, src) {
   return invoke('doc_image', { doc, src });
 }
 
+/** The picture of a preview pane (`path` absolute or root-relative): `{url, rel, path}`, `url` a data: URL; validated in Rust. */
+export function viewImage(path) {
+  return invoke('view_image', { path });
+}
+
 // ---------------------------------------------------------------- memo (next to the dispatcher)
 
 /** `{path, text}` of workspaceRoot/MEMO.md (created from the default header when missing); `path`
