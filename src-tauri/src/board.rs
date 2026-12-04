@@ -593,6 +593,10 @@ pub struct BoardStatus {
     /// The sidebar's 「하는 일」 from the terminal title, per terminal pane that has one
     /// ([`titles`]).
     pub titles: BTreeMap<PaneId, String>,
+    /// The Claude theme each Claude pane's current generation started with ([`claude_themes`]):
+    /// the screen raises the contrast of one that no longer matches its terminal.
+    #[serde(rename = "claudeThemes")]
+    pub claude_themes: BTreeMap<PaneId, crate::termtheme::TermTheme>,
 }
 
 /// Panes of their current generation, plus the nightly machine's view (board lock, PtyManager
@@ -609,7 +613,21 @@ pub fn status(state: &AppState) -> BoardStatus {
         panes: panes(state),
         nightly: NightlyStatus { last_run: last_run.map(|d| d.format("%Y-%m-%d").to_string()), phase: name, pending, held },
         titles: titles(state),
+        claude_themes: claude_themes(state),
     }
+}
+
+/// Panes whose current generation the app started with a Claude theme (`termtheme`, plan 261202
+/// 상태바버튼 §5). `ws`, then the PtyManager `panes` map, then the theme lock — one at a time.
+pub fn claude_themes(state: &AppState) -> BTreeMap<PaneId, crate::termtheme::TermTheme> {
+    let ids: Vec<PaneId> = state.ws.lock().unwrap().panes.values().filter(|p| !p.kind.is_applet()).map(|p| p.id.clone()).collect();
+    ids.into_iter()
+        .filter_map(|id| {
+            let gen = state.pty.current_gen(&id)?;
+            let t = state.term_theme.launched(&id, gen)?;
+            Some((id, t))
+        })
+        .collect()
 }
 
 /// Terminal panes' titles of their current generation, without the ones that only repeat the
@@ -1570,6 +1588,22 @@ mod tests {
         assert_eq!(status(&f.state).titles.get(&f.pane), None, "the new generation has none yet");
         assert!(crate::launcher::on_output(&f.state, &f.pane, gen2, b"plain output"));
         assert_eq!(f.board_events(), events + 1, "dropping the old title is a change");
+    }
+
+    #[test]
+    fn claude_themes_follow_the_current_generation() {
+        use crate::termtheme::TermTheme;
+        let f = fixture();
+        let gen = f.spawn();
+        assert!(status(&f.state).claude_themes.is_empty(), "not started by the launcher: unknown");
+        f.state.term_theme.note_spawn(&f.pane, gen, Some(TermTheme::Light));
+        assert_eq!(status(&f.state).claude_themes.get(&f.pane), Some(&TermTheme::Light));
+        let v = serde_json::to_value(status(&f.state)).unwrap();
+        assert_eq!(v["claudeThemes"][&f.pane], "light", "{v}");
+        let gen2 = f.spawn();
+        assert_eq!(status(&f.state).claude_themes.get(&f.pane), None, "another generation: not that theme");
+        f.state.term_theme.note_spawn(&f.pane, gen2, Some(TermTheme::Dark));
+        assert_eq!(status(&f.state).claude_themes.get(&f.pane), Some(&TermTheme::Dark));
     }
 
     #[cfg(windows)]

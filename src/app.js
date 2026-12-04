@@ -14,6 +14,7 @@ import {
   syncTargets,
   pasteText,
   setTermFontSize,
+  setClaudeThemes,
   refreshHeader,
 } from './pane.js';
 import { boardEntry } from './status-logic.js';
@@ -75,7 +76,18 @@ import { focusFlag, makeFocusSync } from './focus-logic.js';
 import {
   connectionFlag, reconnectEvents, remoteFlags, remoteInfoLines, inputLogLines, remoteNoticeToast, remoteSetToast, remoteStartOnToast, qrPayload, INPUT_SHOW_MS,
 } from './remote-logic.js';
-import { THEME_KEY, FONT_KEY, readPrefs, writePref, nextTheme, stepFont, focusMenuOptions, statusButtons } from './ui-prefs-logic.js';
+import {
+  THEME_KEY,
+  FONT_KEY,
+  readPrefs,
+  writePref,
+  nextTheme,
+  stepFont,
+  focusMenuOptions,
+  statusButtons,
+  termThemeOf,
+  claudeThemeNotice,
+} from './ui-prefs-logic.js';
 import { applyTheme } from './theme.js';
 
 const $ = (id) => document.getElementById(id);
@@ -532,6 +544,7 @@ function safeStorage() {
 const prefs = readPrefs(safeStorage());
 let fullscreen = false;
 applyTheme(prefs.theme); // theme-boot.js already set data-theme before the first paint
+tellTermTheme(prefs.theme);
 setTermFontSize(prefs.termFont); // before the first snapshot: new terminals start at this size
 
 function setFont(px) {
@@ -542,10 +555,22 @@ function setFont(px) {
   if (current) renderStatus(current);
 }
 
+/** Claude panes the app starts from now on take this PC's terminal theme (plan §5). This PC only:
+ * a remote browser's theme is its own (the backend refuses it from there too). */
+function tellTermTheme(t) {
+  if (api.isRemote()) return;
+  api.termThemeSet(termThemeOf(t)).catch(showError);
+}
+
 function setTheme(t) {
   prefs.theme = t;
   writePref(safeStorage(), THEME_KEY, t);
   applyTheme(t);
+  tellTermTheme(t);
+  if (!api.isRemote()) {
+    const notice = claudeThemeNotice(board && board.claudeThemes, termThemeOf(t));
+    if (notice) toast(notice, 'info');
+  }
   if (current) renderStatus(current);
 }
 
@@ -787,6 +812,7 @@ function refreshBoard() {
     .boardStatus()
     .then((b) => {
       board = b && typeof b === 'object' ? b : null;
+      setClaudeThemes(board && board.claudeThemes);
       renderMarks();
     })
     .catch(() => {}) // keep the last board (an older backend without it: none, role panes stay ◌)

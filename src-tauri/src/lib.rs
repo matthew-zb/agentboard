@@ -21,6 +21,7 @@ pub mod proctree;
 pub mod profiles;
 pub mod roles;
 pub mod teams;
+pub mod termtheme;
 pub mod title;
 pub mod todo;
 pub mod todo_ops;
@@ -139,6 +140,9 @@ pub struct AppState {
     pub env: envcheck::EnvCache,
     /// Last terminal title per pane, read from the PTY output (sidebar 「하는 일」, `title`). Leaf lock.
     pub titles: title::Titles,
+    /// This PC's terminal theme for new Claude panes, and the one each pane started with
+    /// (`termtheme`, plan 261202 상태바버튼 §5). Leaf lock.
+    pub term_theme: termtheme::TermThemeState,
 }
 
 impl AppState {
@@ -193,6 +197,7 @@ impl AppState {
             docs: docs::DocWatch::new(),
             env: envcheck::EnvCache::new(),
             titles: title::Titles::default(),
+            term_theme: termtheme::TermThemeState::default(),
         }
     }
 }
@@ -744,6 +749,19 @@ fn board_status(state: State<'_, AppState>) -> board::BoardStatus {
     board::status(&state)
 }
 
+/// This PC's window shows terminal theme `theme` (`dark` | `light`): Claude panes started from
+/// now on get it (`termtheme`, plan 261202 상태바버튼 §5). Saved in `%APPDATA%/agentboard/ui.json`.
+/// This PC only — refused from remote clients (`remote::rpc`).
+#[tauri::command]
+fn term_theme_set(state: State<'_, AppState>, theme: String) -> Result<(), String> {
+    term_theme_set_in(&state, &theme)
+}
+
+pub(crate) fn term_theme_set_in(state: &AppState, theme: &str) -> Result<(), String> {
+    let t = termtheme::TermTheme::parse(theme).ok_or_else(|| format!("알 수 없는 테마입니다: {theme}"))?;
+    state.term_theme.set(t).map(|_| ())
+}
+
 /// `memo_read` reply: the file relative to workspaceRoot (for `doc_watch`) and its whole text.
 #[derive(Serialize)]
 struct MemoText {
@@ -1185,6 +1203,7 @@ pub fn run() {
             memo_read,
             memo_save,
             board_status,
+            term_theme_set,
             env_status,
             autostart_get,
             autostart_set,
@@ -1269,6 +1288,8 @@ pub fn run() {
             };
             app.manage(AppState::new(ws, loaded, pty, sink, tx, saver, startup_errors, agentcfg::default_run_dir()));
             app.state::<AppState>().focus.load(appdata.join(focus::FILE_NAME)); // the saved focus mode (F5)
+            // this PC's terminal theme, before the launcher thread starts the first Claude panes
+            app.state::<AppState>().term_theme.load(appdata.join(termtheme::FILE_NAME));
             {
                 // R29: items written before name-keyed ownership carry a tab id; map it once
                 let state = app.state::<AppState>();

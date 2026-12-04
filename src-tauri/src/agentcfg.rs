@@ -123,13 +123,15 @@ pub fn hook_command(exe: &Path, event: &str) -> String {
     format!("\"{}\" --hook {}", exe.to_string_lossy().replace('\\', "/"), event)
 }
 
-/// `{"crossSessionInbound":"accept","terminalTitleFromRename":false,"hooks":{"<Event>":[{"hooks":[{"type":"command","command":…}]}],…}}`;
+/// `{"crossSessionInbound":"accept","terminalTitleFromRename":false,"theme":"dark"|"light","hooks":{"<Event>":[{"hooks":[{"type":"command","command":…}]}],…}}`;
 /// the tool events carry `"matcher":"AskUserQuestion"` ([`QUESTION_TOOL`]).
 /// `terminalTitleFromRename: false`: a role session is started with `--name`, which would also
 /// become its terminal title; without it the title is Claude Code's topic summary — the
 /// sidebar's 「하는 일」 line (plan 261204 사이드바 하는일, gate test 12-04: the name stays the
 /// session's name).
-pub fn settings_json(exe: &Path) -> serde_json::Value {
+/// `theme`: this PC's terminal theme when the pane starts (`termtheme`, plan 261202 상태바버튼 §5) —
+/// Claude Code picks its colours from it and cannot ask the terminal through ConPTY.
+pub fn settings_json(exe: &Path, theme: crate::termtheme::TermTheme) -> serde_json::Value {
     let mut hooks = serde_json::Map::new();
     for ev in HOOK_EVENTS {
         let mut group = json!({ "hooks": [{ "type": "command", "command": hook_command(exe, ev) }] });
@@ -138,7 +140,7 @@ pub fn settings_json(exe: &Path) -> serde_json::Value {
         }
         hooks.insert(ev.to_string(), json!([group]));
     }
-    json!({ "crossSessionInbound": "accept", "terminalTitleFromRename": false, "hooks": hooks })
+    json!({ "crossSessionInbound": "accept", "terminalTitleFromRename": false, "theme": theme.as_str(), "hooks": hooks })
 }
 
 /// Role instructions: `<workspaceRoot>/.agentboard/<roles.<role>.systemPromptFile>`, where an
@@ -264,7 +266,8 @@ fn slash(p: &Path) -> String {
 /// Args: `--name <session>`, `--append-system-prompt <role instructions>`,
 /// `--mcp-config <run>/<pane>.mcp.json`, `--settings <run>/<pane>.settings.json`.
 /// Env: `AGENTBOARD_URL=<ctrl_url>`, `AGENTBOARD_TOKEN=<token>` (read by the hook CLI).
-/// Hooks run this executable (`std::env::current_exe`).
+/// Hooks run this executable (`std::env::current_exe`). `theme`: the Claude theme it starts with.
+#[allow(clippy::too_many_arguments)]
 pub fn role_spawn_extras(
     pane: &Pane,
     role: Role,
@@ -272,12 +275,14 @@ pub fn role_spawn_extras(
     ctrl_url: &str,
     token: &str,
     run_dir: &Path,
+    theme: crate::termtheme::TermTheme,
 ) -> Result<(Vec<String>, Vec<(String, String)>), String> {
     let exe = std::env::current_exe().map_err(|e| format!("실행 파일 경로를 알 수 없습니다: {e}"))?;
-    role_spawn_extras_with_exe(pane, role, cfg, ctrl_url, token, run_dir, &exe)
+    role_spawn_extras_with_exe(pane, role, cfg, ctrl_url, token, run_dir, &exe, theme)
 }
 
 /// [`role_spawn_extras`] with an explicit hook executable (tests).
+#[allow(clippy::too_many_arguments)]
 pub fn role_spawn_extras_with_exe(
     pane: &Pane,
     role: Role,
@@ -286,6 +291,7 @@ pub fn role_spawn_extras_with_exe(
     token: &str,
     run_dir: &Path,
     exe: &Path,
+    theme: crate::termtheme::TermTheme,
 ) -> Result<(Vec<String>, Vec<(String, String)>), String> {
     if pane.id.is_empty() || !pane.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
         return Err(format!("창 id를 파일 이름으로 쓸 수 없습니다: {}", pane.id));
@@ -301,7 +307,7 @@ pub fn role_spawn_extras_with_exe(
     let mcp = mcp_file(run_dir, &pane.id);
     let settings = settings_file(run_dir, &pane.id);
     write_atomic(&mcp, &serde_json::to_string_pretty(&mcp_config_json(ctrl_url, token)).unwrap())?;
-    write_atomic(&settings, &serde_json::to_string_pretty(&settings_json(exe)).unwrap())?;
+    write_atomic(&settings, &serde_json::to_string_pretty(&settings_json(exe, theme)).unwrap())?;
     // R18: the multi-line prompt goes LAST — if a `.cmd` shim cuts the command line at a
     // newline, the run-file flags are already in (plan_spawn also flattens it for .cmd/.bat).
     let args = vec![
@@ -325,6 +331,7 @@ pub fn role_spawn_extras_with_exe(
 mod tests {
     use super::*;
     use crate::config::{ensure_dotdir, load_all};
+    use crate::termtheme::TermTheme;
     use crate::workspace::{PaneKind, PaneStatus};
     use std::collections::BTreeMap;
 
@@ -377,7 +384,7 @@ mod tests {
         let p = role_pane("p7", Role::Manager, "billing");
         let exe = Path::new(r"C:\Program Files\AgentBoard\agentboard.exe");
         let (args, env) =
-            role_spawn_extras_with_exe(&p, Role::Manager, &loaded, "http://127.0.0.1:5555", "tok123", run.path(), exe)
+            role_spawn_extras_with_exe(&p, Role::Manager, &loaded, "http://127.0.0.1:5555", "tok123", run.path(), exe, TermTheme::Dark)
                 .unwrap();
         let mcp = slash(&run.path().join("p7.mcp.json"));
         let settings = slash(&run.path().join("p7.settings.json"));
@@ -404,7 +411,7 @@ mod tests {
         let sub = run.path().join("run"); // created on demand
         let p = role_pane("p3", Role::Lead, "billing-batch-lead");
         let exe = Path::new(r"C:\Program Files\AgentBoard\agentboard.exe");
-        role_spawn_extras_with_exe(&p, Role::Lead, &loaded, "http://127.0.0.1:5555/", "abc", &sub, exe).unwrap();
+        role_spawn_extras_with_exe(&p, Role::Lead, &loaded, "http://127.0.0.1:5555/", "abc", &sub, exe, TermTheme::Light).unwrap();
         assert_eq!(
             read_json(&sub.join("p3.mcp.json")),
             json!({"mcpServers":{"agentboard":{"type":"http","url":"http://127.0.0.1:5555/mcp",
@@ -413,9 +420,10 @@ mod tests {
         let s = read_json(&sub.join("p3.settings.json"));
         assert_eq!(s["crossSessionInbound"], "accept");
         assert_eq!(s["terminalTitleFromRename"], json!(false), "the title is the topic, not --name");
+        assert_eq!(s["theme"], "light", "this PC's terminal theme when it starts (plan 261202 §5, T2)");
         let mut keys: Vec<&str> = s.as_object().unwrap().keys().map(String::as_str).collect();
         keys.sort();
-        assert_eq!(keys, ["crossSessionInbound", "hooks", "terminalTitleFromRename"]);
+        assert_eq!(keys, ["crossSessionInbound", "hooks", "terminalTitleFromRename", "theme"]);
         for ev in ["SessionStart", "Notification", "Stop", "UserPromptSubmit", "StopFailure"] {
             assert_eq!(
                 s["hooks"][ev],
@@ -435,8 +443,9 @@ mod tests {
         }
         assert_eq!(s["hooks"].as_object().unwrap().len(), 7);
         // reissue overwrites in place with the new token
-        role_spawn_extras_with_exe(&p, Role::Lead, &loaded, "http://127.0.0.1:5555", "def", &sub, exe).unwrap();
+        role_spawn_extras_with_exe(&p, Role::Lead, &loaded, "http://127.0.0.1:5555", "def", &sub, exe, TermTheme::Dark).unwrap();
         assert_eq!(read_json(&sub.join("p3.mcp.json"))["mcpServers"]["agentboard"]["headers"]["Authorization"], "Bearer def");
+        assert_eq!(read_json(&sub.join("p3.settings.json"))["theme"], "dark", "a respawn writes the theme of that moment");
         remove_run_files(&sub, "p3");
         assert!(!sub.join("p3.mcp.json").exists() && !sub.join("p3.settings.json").exists());
     }
@@ -563,9 +572,9 @@ mod tests {
         let exe = Path::new("C:/a/agentboard.exe");
         let mut p = role_pane("p1", Role::Member, "x");
         p.session_name = None;
-        assert!(role_spawn_extras_with_exe(&p, Role::Member, &loaded, "u", "t", run.path(), exe).is_err());
+        assert!(role_spawn_extras_with_exe(&p, Role::Member, &loaded, "u", "t", run.path(), exe, TermTheme::Dark).is_err());
         let p = role_pane("../evil", Role::Member, "x");
-        assert!(role_spawn_extras_with_exe(&p, Role::Member, &loaded, "u", "t", run.path(), exe).is_err());
+        assert!(role_spawn_extras_with_exe(&p, Role::Member, &loaded, "u", "t", run.path(), exe, TermTheme::Dark).is_err());
     }
 
     #[test]
