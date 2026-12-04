@@ -56,6 +56,7 @@
   "app.inbox": "Ctrl+Alt+i",
   "app.todo": "Ctrl+Alt+o",
   "app.memo": "Ctrl+Alt+e",
+  "app.openDoc": "Ctrl+Alt+p",
   "ui.fontBigger": "Ctrl+=",
   "ui.fontSmaller": "Ctrl+-",
   "ui.fontReset": "Ctrl+0",

@@ -42,14 +42,99 @@ export function dirChoices(dirs, query) {
   return checkDirName(q) ? [...matches, create] : [create, ...matches];
 }
 
-/** Most rows the "문서 열기" list draws per keystroke (doc_list_md returns up to 5,000). */
+/** Most rows the "문서 열기" list draws per keystroke (doc_list returns up to 5,000). */
 export const DOC_CHOICES_MAX = 200;
+/** Most completion candidates (`doc_complete` names) drawn. */
+export const DOC_NAMES_MAX = 50;
 
-/** "문서 열기": `paths` (workspace-root relative) fuzzy-filtered by `query`, best first, capped. */
-export function docChoices(paths, query, cap = DOC_CHOICES_MAX) {
-  return fuzzyRank(paths || [], query)
+/** Row hint by where a 「문서 열기」 entry comes from (the root's walk: none). */
+const DOC_FROM_HINT = { open: '열림', recent: '최근', tab: '탭 폴더' };
+
+/**
+ * "문서 열기": `items` (`doc_list` — `{rel, kind, from}`, already in order: open → recent → tab
+ * folder → root) fuzzy-filtered by `query`; equal scores keep that order (fuzzyRank), so the open,
+ * recent and tab-folder documents come first. Rows `{label, hint, value: {open: rel}}`, capped.
+ */
+export function docChoices(items, query, cap = DOC_CHOICES_MAX) {
+  const list = items || [];
+  return fuzzyRank(
+    list.map((i) => i.rel),
+    query,
+  )
     .slice(0, cap)
-    .map((i) => paths[i]);
+    .map((i) => ({ label: list[i].rel, hint: DOC_FROM_HINT[list[i].from] || '', value: { open: list[i].rel } }));
+}
+
+/** `text` without surrounding spaces and one pair of `"` (a pasted path). */
+export function pathText(text) {
+  const t = String(text ?? '').trim();
+  return (t.length > 1 && t.startsWith('"') && t.endsWith('"') ? t.slice(1, -1) : t).trim();
+}
+
+/**
+ * Does the typed text look like a path (looked up with `doc_complete`) rather than only a fuzzy
+ * search? A separator, a drive (`C:`), or an `.md` / `.txt` ending.
+ */
+export function looksLikePath(text) {
+  const t = pathText(text);
+  return /[\\/]/.test(t) || /^[A-Za-z]:/.test(t) || /\.(md|txt)$/i.test(t);
+}
+
+/**
+ * The 「문서 열기」 rows for `query`. `list` = the loaded `doc_list` (null while reading);
+ * `path` = the last `doc_complete` answer `{asked, open, names, tabbed}` (`asked` = the text it
+ * answers, `pathText`-ed; null when none). Used only while it answers the text in the box:
+ * - `open` (the text names a document) → first row 「열기: rel」 `{open: absolute path}`;
+ * - `names` (when the text looks like a path, or right after Tab) → one row per candidate: a
+ *   folder descends into it (`{complete: text}`), a file is opened by its typed path
+ *   (`{file: text}` — looked up again: the tab folder or workspaceRoot);
+ * then the fuzzy matches of the list (`{open: rel}`). A row naming a file already shown above
+ * (the same root-relative spelling, case ignored) is left out.
+ */
+export function docPickerRows(list, query, path) {
+  const rows = [];
+  const shown = new Set();
+  const cur = path && path.asked === pathText(query) ? path : null;
+  if (cur && cur.open) {
+    rows.push({ label: `열기: ${cur.open.rel}`, hint: '경로', value: { open: cur.open.path }, cls: 'ov-open' });
+    shown.add(cur.open.rel.toLowerCase());
+  }
+  if (cur && cur.names && cur.names.length && (cur.tabbed || looksLikePath(query))) {
+    const t = cur.asked;
+    const cut = Math.max(t.lastIndexOf('/'), t.lastIndexOf('\\')) + 1;
+    const dirPart = t.slice(0, cut);
+    const sep = t.includes('\\') ? '\\' : '/';
+    for (const n of cur.names.slice(0, DOC_NAMES_MAX)) {
+      const full = dirPart + n.name;
+      if (n.dir) rows.push({ label: full + sep, hint: '폴더', value: { complete: full + sep } });
+      else if (!shown.has(full.toLowerCase())) {
+        rows.push({ label: full, hint: '파일', value: { file: full } });
+        shown.add(full.toLowerCase());
+      }
+    }
+  }
+  return rows.concat(docChoices(list ? list.items : [], query).filter((r) => !shown.has(r.label.toLowerCase())));
+}
+
+/**
+ * The line a 「문서 열기」 list shows when it has no row: reading, a path that does not open, a
+ * cut list (never just 「일치하는 문서가 없습니다」 — the file may be past the cut), or none.
+ */
+export function docEmptyText({ list, failed = null, query, pathPending = false }) {
+  if (failed) return `목록을 읽지 못했습니다: ${failed}`;
+  if (looksLikePath(query)) {
+    return pathPending ? '경로 확인 중…' : '열 수 없는 경로입니다 — 없음 · workspaceRoot 밖 · md/txt 아님 (Tab: 폴더 완성)';
+  }
+  if (!list) return '목록을 읽는 중…';
+  if (list.partial) return '목록에 없습니다 — 목록 일부입니다. 경로를 붙여넣거나 Tab 으로 폴더를 찾으세요';
+  if (!list.items.length) return 'md·txt 파일이 없습니다';
+  return '일치하는 문서가 없습니다';
+}
+
+/** The 「문서 열기」 title: marks a cut list (`stopped` = where, for the tooltip). */
+export function docPickerTitle(list) {
+  if (!list || !list.partial) return { text: '문서 열기', tip: '' };
+  return { text: '문서 열기 — 목록 일부 (경로 입력·Tab)', tip: list.stopped ? `「${list.stopped}」에서 멈춤 — 경로를 붙여넣거나 Tab 으로 폴더를 찾으세요` : '' };
 }
 
 /** Templates with the configured default first (unknown default → unchanged). */
@@ -210,6 +295,7 @@ const LABELS = {
   'app.inbox': '인박스로',
   'app.todo': '할일로 가기',
   'app.memo': '메모로',
+  'app.openDoc': '문서 열기',
   'ui.fontBigger': '터미널 글자 크게',
   'ui.fontSmaller': '터미널 글자 작게',
   'ui.fontReset': '터미널 글자 기본 크기',
@@ -229,13 +315,13 @@ export function commandLabel(id) {
 }
 
 /** Ids not listed as plain commands (the palette itself; ids with a dedicated entry). */
-const NOT_LISTED = new Set(['app.palette', 'pane.breakToTab']);
+const NOT_LISTED = new Set(['app.palette', 'pane.breakToTab', 'app.openDoc']);
 
 /**
  * Palette entries `{label, hint?, action}` for the workspace. `bindings` = id → key string (null =
  * unbound); `has(id)` = a handler is registered. Actions:
  * `{type:'command', id}` | `{type:'ws', cmds}` | `{type:'rename', tab}` | `{type:'errors'}` |
- * `{type:'sidebar'}` | `{type:'openDoc'}` (pick a workspace .md file → OpenDoc) |
+ * `{type:'sidebar'}` | `{type:'openDoc'}` (「문서 열기」: pick a workspace md / txt file → OpenDoc) |
  * `{type:'reloadConfig'}` (config_reload: settings re-read without restarting any pane) |
  * `{type:'autostart', on}` (login autostart; listed only when `autostart` — the current state,
  * true/false — is known).
@@ -251,7 +337,7 @@ export function paletteItems(ws, { bindings = {}, has = () => true, autostart = 
   if (c && !c.tab.isDispatcher) out.push({ label: '현재 탭 닫기', hint: 'Y/N 확인', action: { type: 'closeTab', tab: c.tab.id } });
   out.push({ label: '설정 오류 보기', action: { type: 'errors' } });
   out.push({ label: '설정 다시 읽기', hint: '재시작 없이', action: { type: 'reloadConfig' } });
-  out.push({ label: '문서 열기', hint: 'md 파일', action: { type: 'openDoc' } });
+  out.push({ label: '문서 열기', hint: bindings['app.openDoc'] ? `md·txt · ${bindings['app.openDoc']}` : 'md·txt', action: { type: 'openDoc' } });
   out.push({ label: '사이드바 토글', action: { type: 'sidebar' } });
   if (autostart === true) out.push({ label: '로그인 시 자동 실행 끄기', hint: '현재: 켜짐', action: { type: 'autostart', on: false } });
   if (autostart === false) out.push({ label: '로그인 시 자동 실행 켜기', hint: '현재: 꺼짐', action: { type: 'autostart', on: true } });

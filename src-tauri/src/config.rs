@@ -1723,6 +1723,8 @@ mod tests {
             "app.inbox",
             "app.todo",
             "app.memo",
+            // 「문서 열기」 (plan 261204 ③)
+            "app.openDoc",
         ] {
             assert!(kb.0.contains_key(id), "{id}");
         }
@@ -1732,6 +1734,7 @@ mod tests {
         assert_eq!(kb.0["app.inbox"], "Ctrl+Alt+i");
         assert_eq!(kb.0["app.todo"], "Ctrl+Alt+o");
         assert_eq!(kb.0["app.memo"], "Ctrl+Alt+e");
+        assert_eq!(kb.0["app.openDoc"], "Ctrl+Alt+p");
         assert!(!kb.0.contains_key("pane.breakToTab"));
         // load_keybindings checks clashes only for user overrides: the defaults themselves must
         // not bind one chord twice (Ctrl+- font ≠ Ctrl+Alt+- group split)

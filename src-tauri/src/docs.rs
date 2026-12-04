@@ -1,24 +1,27 @@
 //! Document tabs (Task 14, spec §5-2) — backend side: path validation, reading, listing,
 //! issue-folder file lists and the mtime polling watcher.
 //!
-//! **Paths are validated on every use.** A document must be an existing `.md` file inside
+//! **Paths are validated on every use.** A document must be an existing `.md` / `.txt` file inside
 //! `workspaceRoot`: the path is canonicalized (every symlink / junction resolved) and the result
 //! must lie strictly inside the canonical root. A path stored in workspace.json or sent by the
 //! frontend is never trusted — `doc_read` / `doc_watch` run [`resolve_doc`] again each time.
 //! Agents have no way to open a document tab (no MCP tool reaches `OpenDoc`).
 
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 /// `PaneKind::Applet { kind }` of a document pane.
 pub const DOC_APPLET: &str = "doc";
-/// Most files `doc_list_md` returns.
+/// Most files `doc_list` returns.
 pub const LIST_MAX: usize = 5000;
-/// Directory names `doc_list_md` never descends into.
+/// Directory names `doc_list` / `doc_complete` never descend into (case-insensitive; also any
+/// name starting with `target-`, see [`list_skip`]).
 pub const LIST_SKIP: [&str; 4] = [".agentboard", "node_modules", ".git", "target"];
+/// Most names one `doc_complete` answers.
+pub const COMPLETE_MAX: usize = 200;
 /// Largest document `doc_read` returns (bytes).
 pub const DOC_MAX_BYTES: u64 = 5 * 1024 * 1024;
 /// Watcher period.
@@ -29,7 +32,7 @@ pub const DOC_CHANGED: &str = "doc-changed";
 const URL_MAX: usize = 2048;
 /// Most files listed per issue sub-folder.
 const ISSUE_FILES_MAX: usize = 500;
-/// Most directory entries one listing walk looks at (`doc_list_md`, `issue_files`).
+/// Most directory entries one listing walk looks at (each `doc_list` walk, `issue_files`).
 pub const WALK_BUDGET: usize = 50_000;
 /// Longest a listing walk may take.
 const WALK_TIME: Duration = Duration::from_secs(3);
@@ -309,66 +312,280 @@ pub fn read_doc(root: &Path, path: &str) -> Result<DocText, String> {
     })
 }
 
-/// `.md` files under `root` (relative, `/` separators, sorted; walked depth-first in name
-/// order, so a capped list keeps the first folders), skipping [`LIST_SKIP`] folders and links (never followed: no
-/// loops, nothing outside). `query` = whitespace-separated words that must all appear
-/// (case-insensitive). At most `cap` entries.
-pub fn list_md(root: &Path, query: Option<&str>, cap: usize) -> Vec<String> {
-    list_md_budget(root, query, cap, WALK_BUDGET)
+/// A folder `doc_list` / `doc_complete` never enters: [`LIST_SKIP`], or a name starting with
+/// `target-` (build folders such as `target-ui-prefs`). Case-insensitive.
+pub fn list_skip(name: &str) -> bool {
+    LIST_SKIP.iter().any(|s| s.eq_ignore_ascii_case(name)) || name.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("target-"))
 }
 
-/// [`list_md`] that stops after looking at `budget` directory entries (or [`WALK_TIME`]).
-pub fn list_md_budget(root: &Path, query: Option<&str>, cap: usize, budget: usize) -> Vec<String> {
-    let words: Vec<String> = query.unwrap_or("").split_whitespace().map(str::to_lowercase).collect();
+/// Where a 「문서 열기」 entry comes from — also the list's order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DocFrom {
+    /// Open in a document tab or a preview pane.
+    Open,
+    /// Opened lately (`Workspace::recent_docs`).
+    Recent,
+    /// Under the focused tab's folder.
+    Tab,
+    /// Anywhere else under workspaceRoot.
+    Root,
+}
+
+/// One 「문서 열기」 entry: `rel` under workspaceRoot (`/` separators, on-disk spelling).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocItem {
+    pub rel: String,
+    pub kind: ViewKind,
+    pub from: DocFrom,
+}
+
+/// `doc_list` result: one ordered list, each file once (the earlier source keeps it).
+/// `partial` = a walk stopped (budget or time) or the cap was reached; `stopped` = the folder
+/// where (rel, `.` = the root).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocList {
+    pub items: Vec<DocItem>,
+    pub partial: bool,
+    pub stopped: Option<String>,
+}
+
+/// `rel` as `/`-joined components (on-disk spelling).
+fn rel_string(rel: &Path) -> String {
+    rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/")
+}
+
+/// `dir` as an existing folder inside the canonical `root` (or the root itself): its rel
+/// (`""` = the root). Checked after every link is resolved.
+fn dir_rel_in_root(root: &Path, dir: &Path) -> Option<String> {
+    let root_real = std::fs::canonicalize(root).ok()?;
+    let real = std::fs::canonicalize(dir).ok()?;
+    if !real.is_dir() {
+        return None;
+    }
+    let rel = real.strip_prefix(&root_real).ok()?;
+    rel.components().all(|c| matches!(c, Component::Normal(_))).then(|| rel_string(rel))
+}
+
+/// One listing walk from `start` (`prefix` = its rel + `/`, `""` for the root), breadth-first,
+/// each folder's entries in case-insensitive name order (an upper-case `RTCmod` is not walked
+/// before every lower-case folder). [`list_skip`] folders, links (never followed: no loops,
+/// nothing outside) and the folder `skip` (rel, walked already) are not entered. md|txt files
+/// go to `add` until it says stop (the cap). Returns the folder it stopped in (budget, time or
+/// cap: `.` = the root), if it did.
+fn walk_docs(start: &Path, prefix: &str, skip: Option<&str>, budget: usize, add: &mut dyn FnMut(String, ViewKind) -> bool) -> Option<String> {
     let started = std::time::Instant::now();
+    let here = |pre: &str| match pre.trim_end_matches('/') {
+        "" => ".".to_string(),
+        p => p.to_string(),
+    };
     let mut seen = 0usize;
-    let mut out = Vec::new();
-    let mut stack: Vec<(PathBuf, String)> = vec![(root.to_path_buf(), String::new())];
-    let mut exhausted = false;
-    while let Some((dir, prefix)) = stack.pop() {
+    let mut queue = VecDeque::from([(start.to_path_buf(), prefix.to_string())]);
+    while let Some((dir, pre)) = queue.pop_front() {
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        let mut files = Vec::new();
-        let mut dirs = Vec::new();
+        let (mut files, mut dirs) = (Vec::new(), Vec::new());
+        let mut stopped = false;
         for e in rd.flatten() {
             seen += 1;
             if seen > budget || started.elapsed() > WALK_TIME {
-                exhausted = true;
+                stopped = true;
                 break;
             }
             let Ok(ft) = e.file_type() else { continue };
-            let name = e.file_name().to_string_lossy().into_owned();
             if ft.is_symlink() {
                 continue; // junctions and symlinks: not followed
             }
+            let name = e.file_name().to_string_lossy().into_owned();
             if ft.is_dir() {
-                if !LIST_SKIP.iter().any(|s| s.eq_ignore_ascii_case(&name)) {
+                if !list_skip(&name) {
                     dirs.push(name);
                 }
-            } else if ft.is_file() && is_md(Path::new(&name)) {
-                files.push(name);
-            }
-        }
-        files.sort();
-        dirs.sort();
-        for f in files {
-            let rel = format!("{prefix}{f}");
-            let low = rel.to_lowercase();
-            if words.iter().all(|w| low.contains(w.as_str())) {
-                out.push(rel);
-                if out.len() >= cap {
-                    out.sort();
-                    return out;
+            } else if ft.is_file() {
+                if let Some(k @ (ViewKind::Md | ViewKind::Txt)) = view_kind(Path::new(&name)) {
+                    files.push((name, k));
                 }
             }
         }
-        if exhausted {
-            break;
+        files.sort_by_cached_key(|(n, _)| n.to_lowercase());
+        dirs.sort_by_cached_key(|n| n.to_lowercase());
+        for (f, k) in files {
+            if !add(format!("{pre}{f}"), k) {
+                return Some(here(&pre));
+            }
         }
-        for d in dirs.into_iter().rev() {
-            stack.push((dir.join(&d), format!("{prefix}{d}/")));
+        if stopped {
+            return Some(here(&pre));
+        }
+        for d in dirs {
+            let rel = format!("{pre}{d}");
+            if skip.is_some_and(|s| s.eq_ignore_ascii_case(&rel)) {
+                continue;
+            }
+            queue.push_back((dir.join(&d), format!("{rel}/")));
         }
     }
-    out.sort();
+    None
+}
+
+/// The list being built: each file once (case-insensitive rel), at most `cap`.
+struct DocCollect {
+    list: DocList,
+    seen: HashSet<String>,
+    cap: usize,
+    full: bool,
+}
+
+impl DocCollect {
+    /// False once the cap is reached (that entry is not added).
+    fn add(&mut self, rel: String, kind: ViewKind, from: DocFrom) -> bool {
+        if !self.seen.insert(rel.to_lowercase()) {
+            return true;
+        }
+        if self.list.items.len() >= self.cap {
+            self.full = true;
+            self.list.partial = true;
+            return false;
+        }
+        self.list.items.push(DocItem { rel, kind, from });
+        true
+    }
+    fn stopped(&mut self, at: Option<String>) {
+        if at.is_some() {
+            self.list.partial = true;
+            self.list.stopped = at;
+        }
+    }
+}
+
+/// 「문서 열기」 (`doc_list`), in this order: `open` (documents open in panes) → `recent`
+/// (opened lately) → the focused tab's folder `tab_dir` (its own walk, when it is a folder
+/// inside the root other than the root) → the root breadth-first (the tab folder is not walked
+/// again). `open` / `recent` are checked like any document ([`resolve_doc`]: gone files and
+/// anything outside drop out); the walks list md|txt and never enter `.agentboard` / `.git`.
+/// At most `cap` entries.
+pub fn list_docs(root: &Path, tab_dir: Option<&Path>, open: &[String], recent: &[String], cap: usize) -> DocList {
+    list_docs_budget(root, tab_dir, open, recent, cap, WALK_BUDGET)
+}
+
+/// [`list_docs`] whose walks each stop after `budget` directory entries (or [`WALK_TIME`]).
+pub fn list_docs_budget(root: &Path, tab_dir: Option<&Path>, open: &[String], recent: &[String], cap: usize, budget: usize) -> DocList {
+    let mut c = DocCollect { list: DocList::default(), seen: HashSet::new(), cap, full: false };
+    for (paths, from) in [(open, DocFrom::Open), (recent, DocFrom::Recent)] {
+        for p in paths {
+            if let Ok(d) = resolve_doc(root, p) {
+                if !c.add(d.rel, d.kind, from) {
+                    return c.list;
+                }
+            }
+        }
+    }
+    let tab_rel = tab_dir
+        .and_then(|d| dir_rel_in_root(root, d))
+        .filter(|r| !r.is_empty() && !in_denied_dir(Path::new(r)) && !Path::new(r).components().any(|s| list_skip(&s.as_os_str().to_string_lossy())));
+    if let Some(rel) = &tab_rel {
+        let at = walk_docs(&root.join(rel), &format!("{rel}/"), None, budget, &mut |r, k| c.add(r, k, DocFrom::Tab));
+        c.stopped(at);
+        if c.full {
+            return c.list;
+        }
+    }
+    let at = walk_docs(root, "", tab_rel.as_deref(), budget, &mut |r, k| c.add(r, k, DocFrom::Root));
+    c.stopped(at);
+    c.list
+}
+
+/// One name `doc_complete` offers: a folder (completed with a separator) or an md|txt file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CompleteName {
+    pub name: String,
+    pub dir: bool,
+}
+
+/// `doc_complete` result. `open` = the typed text as a document 「문서 열기」 opens (md|txt, as
+/// `path_probe` finds it: the tab folder, then the root). `text` = the text completed as far
+/// as the candidates agree (unchanged when they do not). `names` = the candidates for the last
+/// segment, folders first (at most [`COMPLETE_MAX`]).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocComplete {
+    pub open: Option<PathHit>,
+    pub text: String,
+    pub names: Vec<CompleteName>,
+}
+
+/// Case-insensitive common start of the names (spelled as the first one).
+fn common_start(names: &[CompleteName]) -> String {
+    let first: Vec<char> = names[0].name.chars().collect();
+    let mut n = first.len();
+    for x in &names[1..] {
+        n = n.min(first.iter().zip(x.name.chars()).take_while(|(a, b)| a.to_lowercase().eq(b.to_lowercase())).count());
+    }
+    first[..n].iter().collect()
+}
+
+/// 「문서 열기」 path input (`doc_complete`): `text` as typed or pasted (surrounding `"` and
+/// spaces dropped, MSYS `/c/…` read as `C:/…`). Absolute → that folder; relative → the tab
+/// folder `tab_dir` and the root (candidates of both, the tab folder's first). Only folders
+/// inside the root, never `.agentboard` / `.git` / [`list_skip`] ones, lexically checked first
+/// (no UNC / device paths: nothing is looked up on the network); links are not offered.
+pub fn complete_doc(root: &Path, tab_dir: Option<&Path>, text: &str) -> DocComplete {
+    let t = text.trim();
+    let t = t.strip_prefix('"').and_then(|x| x.strip_suffix('"')).unwrap_or(t).trim();
+    let mut out = DocComplete { text: t.to_string(), ..Default::default() };
+    if !t.is_empty() {
+        out.open = probe_paths(root, tab_dir, &[t.to_string()]).into_iter().next().flatten().filter(|h| h.kind != ViewKind::Image);
+    }
+    let t = msys_to_drive(t);
+    if !t.is_empty() && !view_path_lexical_ok(root, &t) {
+        return out;
+    }
+    let cut = t.rfind(['/', '\\']).map_or(0, |i| i + 1);
+    let (dir_part, prefix) = t.split_at(cut);
+    let sep = if t.contains('\\') { '\\' } else { '/' };
+    let low = prefix.to_lowercase();
+    let bases: Vec<PathBuf> = if Path::new(dir_part).is_absolute() {
+        vec![PathBuf::from(dir_part)]
+    } else {
+        tab_dir.map(|d| d.join(dir_part)).into_iter().chain([root.join(dir_part)]).collect()
+    };
+    let mut rels = HashSet::new();
+    let mut seen = HashSet::new();
+    let mut names = Vec::new();
+    for base in bases {
+        let Some(rel) = dir_rel_in_root(root, &base) else { continue };
+        let blocked = Path::new(&rel).components().any(|s| list_skip(&s.as_os_str().to_string_lossy()));
+        if blocked || !rels.insert(rel.to_lowercase()) {
+            continue;
+        }
+        let Ok(rd) = std::fs::read_dir(&base) else { continue };
+        for e in rd.flatten().take(WALK_BUDGET) {
+            let Ok(ft) = e.file_type() else { continue };
+            let name = e.file_name().to_string_lossy().into_owned();
+            if ft.is_symlink() || !name.to_lowercase().starts_with(&low) {
+                continue;
+            }
+            let dir = ft.is_dir();
+            let doc = ft.is_file() && matches!(view_kind(Path::new(&name)), Some(ViewKind::Md | ViewKind::Txt));
+            if ((dir && !list_skip(&name)) || doc) && seen.insert(name.to_lowercase()) {
+                names.push(CompleteName { name, dir });
+            }
+        }
+    }
+    names.sort_by_cached_key(|n| (!n.dir, n.name.to_lowercase()));
+    match names.len() {
+        0 => {}
+        1 => out.text = format!("{dir_part}{}{}", names[0].name, if names[0].dir { sep.to_string() } else { String::new() }),
+        _ => {
+            let common = common_start(&names);
+            if common.chars().count() > prefix.chars().count() {
+                out.text = format!("{dir_part}{common}");
+            }
+        }
+    }
+    names.truncate(COMPLETE_MAX);
+    out.names = names;
     out
 }
 
@@ -853,44 +1070,162 @@ mod tests {
         assert!(read_doc(&root, "big.md").unwrap_err().contains("큽니다"));
     }
 
+    fn rels(l: &DocList) -> Vec<(&str, DocFrom)> {
+        l.items.iter().map(|i| (i.rel.as_str(), i.from)).collect()
+    }
+
     #[test]
-    fn list_md_skips_excluded_dirs_and_caps() {
+    fn doc_list_skips_excluded_dirs_walks_breadth_first_and_caps() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         for f in [
             "HANDOVER.md",
             "billing/issues/x/output/보고서.md",
             "billing/notes.MD",
+            "billing/a.txt",
             "api/README.md",
             ".agentboard/roles/manager.md",
             "node_modules/pkg/README.md",
             ".git/info.md",
             "api/target/doc.md",
             "api/node_modules/x.md",
-            "billing/a.txt",
+            "srcs/build/target-ui-prefs/debug/a.md",
+            "srcs/build/Target-X/b.md",
+            "srcs/build/targets/kept.md",
             "billing/b.markdown",
+            "billing/c.json",
         ] {
             write(&root.join(f), "x");
         }
-        let all = list_md(root, None, LIST_MAX);
-        assert_eq!(all, ["HANDOVER.md", "api/README.md", "billing/issues/x/output/보고서.md", "billing/notes.MD"]);
-        // query: case-insensitive, every whitespace-separated word must appear
-        assert_eq!(list_md(root, Some("readme"), LIST_MAX), ["api/README.md"]);
-        assert_eq!(list_md(root, Some("billing 보고"), LIST_MAX), ["billing/issues/x/output/보고서.md"]);
-        assert_eq!(list_md(root, Some("   "), LIST_MAX).len(), 4);
-        // capped
+        let all = list_docs(root, None, &[], &[], LIST_MAX);
+        // breadth-first, each folder in case-insensitive order: the root's files, then each
+        // first-level folder's files, then deeper; md and txt, nothing from skipped folders
+        assert_eq!(
+            rels(&all).into_iter().map(|r| r.0).collect::<Vec<_>>(),
+            ["HANDOVER.md", "api/README.md", "billing/a.txt", "billing/notes.MD", "srcs/build/targets/kept.md", "billing/issues/x/output/보고서.md"]
+        );
+        assert!(all.items.iter().all(|i| i.from == DocFrom::Root));
+        assert_eq!(all.items[2].kind, ViewKind::Txt);
+        assert!(!all.partial && all.stopped.is_none());
+        // capped: partial, stopped where it was
         for i in 0..30 {
             write(&root.join(format!("many/{i:02}.md")), "x");
         }
-        assert_eq!(list_md(root, None, 10).len(), 10);
+        let few = list_docs(root, None, &[], &[], 10);
+        assert_eq!(few.items.len(), 10);
+        assert!(few.partial && few.stopped.is_some());
         assert_eq!(LIST_MAX, 5000);
         // a junction is not followed (no loops, nothing outside the root)
         let outside = tempfile::tempdir().unwrap();
         write(&outside.path().join("out.md"), "x");
         if crate::issues::tests::link_dir(&root.join("lnk"), outside.path()) {
-            assert!(list_md(root, Some("lnk"), LIST_MAX).is_empty());
+            assert!(!list_docs(root, None, &[], &[], LIST_MAX).items.iter().any(|i| i.rel.contains("out.md")));
         }
-        assert!(list_md(&root.join("missing"), None, LIST_MAX).is_empty());
+        assert!(list_docs(&root.join("missing"), None, &[], &[], LIST_MAX).items.is_empty());
+        for (name, skip) in [("target", true), ("Target-ui", true), ("node_modules", true), (".GIT", true), ("targets", false), ("target_x", false), ("타깃", false)] {
+            assert_eq!(list_skip(name), skip, "{name}");
+        }
+    }
+
+    #[test]
+    fn doc_list_order_is_open_recent_tab_folder_then_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        for f in ["A.md", "agentboard/plan.md", "agentboard/plan/261204/plan.md", "agentboard/notes.txt", "RTCmod/x.md", "zeta/z.md", ".agentboard/r.md"] {
+            write(&root.join(f), "x");
+        }
+        write(&tmp.path().join("outside/o.md"), "x");
+        let open = vec![root.join("zeta").join("z.md").to_string_lossy().into_owned()];
+        // recent: rel spelling, the gone one and an outside one drop out, a repeat of an open one too
+        let recent = vec!["RTCmod/x.md".to_string(), "gone.md".into(), "../outside/o.md".into(), "ZETA/z.md".into(), ".agentboard/r.md".into()];
+        let l = list_docs(&root, Some(&root.join("agentboard")), &open, &recent, LIST_MAX);
+        assert_eq!(
+            rels(&l),
+            [
+                ("zeta/z.md", DocFrom::Open),
+                ("RTCmod/x.md", DocFrom::Recent),
+                (".agentboard/r.md", DocFrom::Recent), // md opened from .agentboard (the inbox's roles) keeps the older rule
+                ("agentboard/notes.txt", DocFrom::Tab),
+                ("agentboard/plan.md", DocFrom::Tab),
+                ("agentboard/plan/261204/plan.md", DocFrom::Tab),
+                ("A.md", DocFrom::Root),
+            ]
+        );
+        // the tab folder's own walk has its own budget: with 1 entry per walk the root walk
+        // still runs (and both stop: partial)
+        let tight = list_docs_budget(&root, Some(&root.join("agentboard")), &[], &[], LIST_MAX, 1);
+        assert!(tight.partial);
+        // a tab folder outside the root, the root itself, a missing one: no tab walk
+        for tab in [tmp.path().join("outside"), root.clone(), root.join("missing")] {
+            let l = list_docs(&root, Some(&tab), &[], &[], LIST_MAX);
+            assert!(l.items.iter().all(|i| i.from == DocFrom::Root), "{tab:?}");
+            assert!(!l.items.iter().any(|i| i.rel.contains("o.md")));
+        }
+        // the cap counts every source
+        let l = list_docs(&root, Some(&root.join("agentboard")), &open, &recent, 2);
+        assert_eq!(rels(&l), [("zeta/z.md", DocFrom::Open), ("RTCmod/x.md", DocFrom::Recent)]);
+        assert!(l.partial);
+    }
+
+    #[test]
+    fn doc_complete_opens_typed_paths_and_completes_one_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        for f in [
+            "agentboard/plan/261204_창분할/plan.md",
+            "agentboard/plan/261204_창분할/progress.md",
+            "agentboard/plan/261130_원격/plan.md",
+            "agentboard/Plan.md",
+            "agentboard/pic.png",
+            "agentboard/target-x/t.md",
+            "agentboard/.git/g.md",
+            "RTCmod/readme.md",
+            "readme.txt",
+        ] {
+            write(&root.join(f), "x");
+        }
+        write(&tmp.path().join("outside/o.md"), "x");
+        let tab = root.join("agentboard");
+        let c = |t: &str| complete_doc(&root, Some(&tab), t);
+
+        // a document the text names: the tab folder first, then the root; pasted quotes dropped
+        let hit = c("Plan.md").open.unwrap();
+        assert_eq!(hit.rel, "agentboard/Plan.md");
+        assert_eq!(c("RTCmod/readme.md").open.unwrap().rel, "RTCmod/readme.md");
+        let abs = root.join("agentboard").join("Plan.md").to_string_lossy().into_owned();
+        assert_eq!(c(&format!("  \"{abs}\" ")).open.unwrap().rel, "agentboard/Plan.md");
+        for bad in ["pic.png", "../outside/o.md", ".git/g.md", "missing.md", "\\\\host\\share\\a.md", "plan"] {
+            assert!(c(bad).open.is_none(), "{bad}");
+        }
+
+        // one candidate: completed, a folder with the user's separator
+        assert_eq!(c("plan/2611").text, "plan/261130_원격/");
+        assert_eq!(c("plan\\2611").text, "plan\\261130_원격\\");
+        assert_eq!(c("plan/261204_창분할/pr").text, "plan/261204_창분할/progress.md");
+        // several: as far as they agree (case-insensitive), names listed folders first
+        let many = c("plan/26");
+        assert_eq!(many.text, "plan/261");
+        assert_eq!(many.names.iter().map(|n| (n.name.as_str(), n.dir)).collect::<Vec<_>>(), [("261130_원격", true), ("261204_창분할", true)]);
+        // plan/ and Plan.md agree on 「plan」 (pic.png is not offered)
+        let pl = c("pl");
+        assert_eq!(pl.text, "plan");
+        assert_eq!(pl.names.iter().map(|n| (n.name.as_str(), n.dir)).collect::<Vec<_>>(), [("plan", true), ("Plan.md", false)]);
+        assert_eq!(c("p").text, "plan");
+        assert_eq!(c("zz").text, "zz", "nothing matches: unchanged");
+        assert!(c("zz").names.is_empty());
+        // relative: the tab folder and the root both offer names (the tab folder's first)
+        let top = c("r");
+        assert!(top.names.iter().any(|n| n.name == "RTCmod" && n.dir) && top.names.iter().any(|n| n.name == "readme.txt"));
+        // absolute, inside the root
+        let abs_dir = format!("{}/", root.join("agentboard").to_string_lossy());
+        assert!(c(&abs_dir).names.iter().any(|n| n.name == "plan"));
+        // never offered: skipped folders, images, anything outside or via UNC
+        let all = c("");
+        assert!(!all.names.iter().any(|n| n.name.starts_with("target-") || n.name == ".git" || n.name == "pic.png"), "{:?}", all.names);
+        assert!(!c("../").names.iter().any(|n| n.name == "outside"), "../ from the tab folder is the root, never above it");
+        assert!(c(&format!("{}/", tmp.path().join("outside").to_string_lossy())).names.is_empty());
+        assert!(c("\\\\host\\share\\").names.is_empty());
+        assert!(c("target-x/").names.is_empty() && c(".git/").names.is_empty());
     }
 
     #[test]
@@ -1094,9 +1429,9 @@ mod tests {
             write(&root.join(format!("d{i:02}/x.md")), "x");
         }
         write(&root.join("Node_Modules/y.md"), "x");
-        assert_eq!(list_md(root, None, LIST_MAX).len(), 40, "skip names compare case-insensitively");
-        let few = list_md_budget(root, None, LIST_MAX, 10);
-        assert!(few.len() < 10, "{}", few.len());
+        assert_eq!(list_docs(root, None, &[], &[], LIST_MAX).items.len(), 40, "skip names compare case-insensitively");
+        let few = list_docs_budget(root, None, &[], &[], LIST_MAX, 10);
+        assert!(few.items.len() < 10 && few.partial, "{}", few.items.len());
         assert_eq!(WALK_BUDGET, 50_000);
         // issue files: the first files in name order are kept when capped
         let issue = tmp.path().join("issue");
@@ -1150,8 +1485,9 @@ mod tests {
         for bad in [".agentboard/x.txt", "sub/.Git/y.txt"] {
             assert!(resolve_doc(&root, bad).unwrap_err().contains("폴더"), "{bad}");
         }
-        // the 「문서 열기」 list and the inbox stay markdown-only
-        assert_eq!(list_md(&root, None, LIST_MAX), Vec::<String>::new());
+        // the 「문서 열기」 list shows the text too, never from .agentboard / .git
+        let rels: Vec<String> = list_docs(&root, None, &[], &[], LIST_MAX).items.into_iter().map(|i| i.rel).collect();
+        assert_eq!(rels, ["notes/로그.txt"]);
     }
 
     #[test]

@@ -375,16 +375,19 @@ function openDoc(path) {
   enqueue(() => execute([{ type: 'openDoc', path, group: null }]));
 }
 
-/** Palette "문서 열기": workspace .md files → fuzzy pick → OpenDoc. */
+/**
+ * 「문서 열기」 (Ctrl+Alt+p, palette): opens at once (「목록을 읽는 중…」 while doc_list walks the
+ * tab folder and workspaceRoot), for the focused tab → pick or type a path → OpenDoc.
+ */
 async function openDocPicker() {
-  let paths;
-  try {
-    paths = await api.docListMd();
-  } catch (err) {
-    showError(err);
-    return;
-  }
-  const path = await pickDoc(Array.isArray(paths) ? paths : []);
+  if (overlayOpen()) return;
+  const ws = current && current.workspace;
+  const g = ws && ws.focus && ws.groups[ws.focus.groupId];
+  const tab = (g && g.activeTabId) || null;
+  const path = await pickDoc({
+    load: () => api.docList(tab),
+    complete: (text) => api.docComplete(tab, text),
+  });
   if (path) openDoc(path);
 }
 
@@ -434,6 +437,7 @@ registerCommand('tab.new', () => {
   if (!overlayOpen()) newTabWizard().catch(showError);
 });
 registerCommand('app.palette', () => openPalette());
+registerCommand('app.openDoc', () => openDocPicker().catch(showError));
 // 「작업 상태」 tab (dashboard): opened or focused by the backend (OpenDashboard), a user action
 registerCommand('app.dashboard', () => enqueue(() => execute([{ type: 'openDashboard' }])));
 // Ctrl+Alt+i / o / e: straight to the inbox / todo / memo applet from any tab (keyboard audit A6)

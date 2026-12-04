@@ -798,16 +798,52 @@ async fn doc_read(app: AppHandle, path: String) -> Result<docs::DocText, String>
     .map_err(|e| format!("문서를 읽는 작업이 중단되었습니다 — {e}"))?
 }
 
-/// `.md` files under workspaceRoot (relative, `/`), excluding `.agentboard`, `node_modules`,
-/// `.git`, `target`; at most 5,000.
+/// The 「문서 열기」 list (`docs::list_docs`): documents open in panes → recently opened →
+/// the folder of tab `tab` (the focused one) → workspaceRoot breadth-first; md / txt, at most
+/// 5,000, `partial` when a walk or the cap cut it.
 #[tauri::command]
-async fn doc_list_md(app: AppHandle, query: Option<String>) -> Result<Vec<String>, String> {
+async fn doc_list(app: AppHandle, tab: Option<String>) -> Result<docs::DocList, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.try_state::<AppState>().ok_or("앱 상태가 아직 준비되지 않았습니다")?;
-        Ok(docs::list_md(&workspace_root(&state), query.as_deref(), docs::LIST_MAX))
+        Ok(doc_list_in(&state, tab.as_deref()))
     })
     .await
     .map_err(|e| format!("문서 목록 작업이 중단되었습니다 — {e}"))?
+}
+
+pub(crate) fn doc_list_in(state: &AppState, tab: Option<&str>) -> docs::DocList {
+    // ws taken and released before any file system call
+    let (open, recent, tab_dir) = {
+        let ws = state.ws.lock().unwrap();
+        let open: Vec<String> = ws
+            .panes
+            .values()
+            .filter(|p| p.kind.is_doc())
+            .filter_map(|p| p.doc_path.as_ref().map(|d| d.to_string_lossy().into_owned()))
+            .collect();
+        (open, ws.recent_docs.clone(), tab.and_then(|t| ws.tabs.get(t)).map(|t| t.workspace.clone()))
+    };
+    docs::list_docs(&workspace_root(state), tab_dir.as_deref(), &open, &recent, docs::LIST_MAX)
+}
+
+/// 「문서 열기」 path input (`docs::complete_doc`): the typed text as a document to open (md /
+/// txt, the tab's folder then workspaceRoot) and its last segment completed from one folder.
+#[tauri::command]
+async fn doc_complete(app: AppHandle, tab: Option<String>, text: String) -> Result<docs::DocComplete, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.try_state::<AppState>().ok_or("앱 상태가 아직 준비되지 않았습니다")?;
+        Ok(doc_complete_in(&state, tab.as_deref(), &text))
+    })
+    .await
+    .map_err(|e| format!("경로 완성 작업이 중단되었습니다 — {e}"))?
+}
+
+pub(crate) fn doc_complete_in(state: &AppState, tab: Option<&str>, text: &str) -> docs::DocComplete {
+    let tab_dir = {
+        let ws = state.ws.lock().unwrap();
+        tab.and_then(|t| ws.tabs.get(t)).map(|t| t.workspace.clone())
+    };
+    docs::complete_doc(&workspace_root(state), tab_dir.as_deref(), text)
 }
 
 /// Which `cands` (paths written in pane `pane_id`'s terminal) are files the preview can show
@@ -1175,7 +1211,8 @@ pub fn run() {
             todo_change,
             inbox_issue_files,
             doc_read,
-            doc_list_md,
+            doc_list,
+            doc_complete,
             path_probe,
             doc_watch,
             doc_unwatch,

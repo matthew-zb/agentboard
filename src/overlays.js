@@ -4,7 +4,20 @@
 // Pure logic lives in overlay-logic.js / fuzzy.js. No top-level DOM access (Node-importable).
 import * as api from './api.js';
 import { fuzzyRank } from './fuzzy.js';
-import { PICK_TIMEOUT_MS, TOAST_MS, pickerKey, listMove, dirChoices, newTabFlow, confirmKey, docChoices } from './overlay-logic.js';
+import {
+  PICK_TIMEOUT_MS,
+  TOAST_MS,
+  pickerKey,
+  listMove,
+  dirChoices,
+  newTabFlow,
+  confirmKey,
+  docPickerRows,
+  docEmptyText,
+  docPickerTitle,
+  looksLikePath,
+  pathText,
+} from './overlay-logic.js';
 
 const cfg = {
   /** router.pushModal(fn) -> token / router.popModal(token): a stack, copy mode may sit below. */
@@ -175,13 +188,18 @@ export function pickNumber(targets, { allowHjkl = false, extraKeys = [] } = {}) 
 
 /**
  * Text input + list. `compute(query) → [{label, hint?, cls?, value}]`. ↑↓ move (wrap), Enter
- * picks, Esc cancels. Resolves `{value, query}` or null.
+ * picks, Esc cancels. Resolves `{value, query}` or null. `emptyText`: a string or
+ * `(query) → string`. `setup(ctl)` (optional, 「문서 열기」): `ctl = {redraw(), setText(text),
+ * setTitle(text, tip), finish(value)}`; it returns `{onInput?(query), onTab?(query),
+ * onEnter?(query) → handled?, accept?(value), cleanup?()}` — `accept` replaces "a pick closes the
+ * overlay" (it calls `ctl.finish` itself when it is done).
  */
-function listOverlay({ title, placeholder = '', initial = '', compute, emptyText = '일치하는 항목이 없습니다' }) {
+function listOverlay({ title, placeholder = '', initial = '', compute, emptyText = '일치하는 항목이 없습니다', setup = null }) {
   return open((finish, onCleanup) => {
     const { back, box } = dialog('ov-list-box', () => finish(null));
     onCleanup(() => back.remove());
-    if (title) box.appendChild(h('div', 'ov-title', title));
+    const titleEl = title ? h('div', 'ov-title', title) : null;
+    if (titleEl) box.appendChild(titleEl);
     const input = h('input', 'ov-input');
     Object.assign(input, { type: 'text', placeholder, value: initial, spellcheck: false, autocomplete: 'off' });
     const list = h('ul', 'ov-list');
@@ -193,6 +211,8 @@ function listOverlay({ title, placeholder = '', initial = '', compute, emptyText
 
     let items = [];
     let sel = 0;
+    let ext = {};
+    const pick = (it) => (ext.accept ? ext.accept(it.value) : finish({ value: it.value, query: input.value }));
     const paint = () => {
       [...list.children].forEach((li, i) => li.classList.toggle('sel', i === sel && items.length > 0));
       const cur = items.length ? list.children[sel] : null;
@@ -202,7 +222,7 @@ function listOverlay({ title, placeholder = '', initial = '', compute, emptyText
       items = compute(input.value);
       if (sel >= items.length) sel = 0;
       list.replaceChildren();
-      if (!items.length) list.appendChild(h('li', 'ov-empty', emptyText));
+      if (!items.length) list.appendChild(h('li', 'ov-empty', typeof emptyText === 'function' ? emptyText(input.value) : emptyText));
       items.forEach((it, i) => {
         const li = h('li', `ov-item ${it.cls || ''}`);
         li.appendChild(h('span', 'ov-label', it.label));
@@ -210,7 +230,7 @@ function listOverlay({ title, placeholder = '', initial = '', compute, emptyText
         li.addEventListener('mousedown', (e) => {
           e.preventDefault();
           sel = i;
-          finish({ value: it.value, query: input.value });
+          pick(it);
         });
         list.appendChild(li);
       });
@@ -218,8 +238,28 @@ function listOverlay({ title, placeholder = '', initial = '', compute, emptyText
     };
     input.addEventListener('input', () => {
       sel = 0;
+      if (ext.onInput) ext.onInput(input.value);
       draw();
     });
+    if (setup) {
+      ext =
+        setup({
+          redraw: draw,
+          setText(text) {
+            input.value = text;
+            input.setSelectionRange(text.length, text.length);
+            sel = 0;
+            draw();
+          },
+          setTitle(text, tip = '') {
+            if (!titleEl) return;
+            titleEl.textContent = text;
+            titleEl.title = tip;
+          },
+          finish: (value) => finish({ value, query: input.value }),
+        }) || {};
+      if (ext.cleanup) onCleanup(ext.cleanup);
+    }
     draw();
     input.focus();
     input.select();
@@ -242,10 +282,14 @@ function listOverlay({ title, placeholder = '', initial = '', compute, emptyText
           return true;
         }
         if (isEnter(e)) {
-          if (!e.repeat && items.length) finish({ value: items[sel].value, query: input.value });
+          if (e.repeat || (ext.onEnter && ext.onEnter(input.value))) return true;
+          if (items.length) pick(items[sel]);
           return true;
         }
-        if (e.code === 'Tab') return true;
+        if (e.code === 'Tab') {
+          if (ext.onTab) ext.onTab(input.value);
+          return true;
+        }
         return false; // typing, Backspace, Ctrl+V … go to the input
       },
     };
@@ -271,16 +315,135 @@ export async function palette(entries) {
   }
 }
 
+/** 「문서 열기」: wait after the last keystroke before asking `complete` about a typed path. */
+const DOC_COMPLETE_DELAY_MS = 120;
+
 /**
- * "문서 열기" (Task 14): fuzzy search over workspace-relative `.md` paths (only the best
- * matches are drawn). Resolves the picked path or null.
+ * 「문서 열기」 (plan 261204 ③): opens at once with 「목록을 읽는 중…」 until `load()` (doc_list)
+ * answers — open docs, recent, the tab folder, then workspaceRoot; a cut list says so in the
+ * title. A typed / pasted path is asked of `complete(text)` (doc_complete, debounced): it adds
+ * 「열기: rel」 and the folder's names; Tab completes the folder part. Resolves the path to open
+ * (root-relative or absolute) or null.
  */
-export async function pickDoc(paths) {
+export async function pickDoc({ load, complete }) {
+  let list = null; // doc_list answer
+  let failed = null; // why it could not be read
+  let path = null; // {asked, open, names, tabbed}: the last doc_complete answer
+  let pending = false; // a doc_complete for the text in the box is on its way
+  let seq = 0; // answers to older texts are dropped
+  let timer = null;
   const r = await listOverlay({
     title: '문서 열기',
-    placeholder: 'workspaceRoot 아래 md 파일 검색',
-    emptyText: paths.length ? '일치하는 문서가 없습니다' : 'md 파일이 없습니다',
-    compute: (q) => docChoices(paths, q).map((p) => ({ label: p, value: p })),
+    placeholder: 'md·txt 검색 · 경로 붙여넣기 · Tab 폴더 완성',
+    compute: (q) => docPickerRows(list, q, path),
+    emptyText: (q) => docEmptyText({ list, failed, query: q, pathPending: pending }),
+    setup(ctl) {
+      let alive = true;
+      /** Ask about `text`; `tabbed`: list the names even when the text does not look like a path,
+       * and take the completed text into the box (once, then list that folder). */
+      const ask = (text, tabbed, takeCompletion = false) => {
+        clearTimeout(timer);
+        const my = ++seq;
+        const asked = pathText(text);
+        pending = true;
+        ctl.redraw();
+        complete(text).then(
+          (res) => {
+            if (!alive || my !== seq) return;
+            pending = false;
+            if (takeCompletion && res.text && res.text !== asked && res.text.length > asked.length) {
+              ctl.setText(res.text);
+              ask(res.text, true);
+              return;
+            }
+            path = { asked, open: res.open || null, names: res.names || [], tabbed };
+            ctl.redraw();
+          },
+          (err) => {
+            if (!alive || my !== seq) return;
+            pending = false;
+            path = { asked, open: null, names: [], tabbed };
+            console.warn('[agentboard] doc_complete', err);
+            ctl.redraw();
+          },
+        );
+      };
+      Promise.resolve()
+        .then(load)
+        .then(
+          (l) => {
+            if (!alive) return;
+            list = l;
+            const t = docPickerTitle(l);
+            ctl.setTitle(t.text, t.tip);
+            ctl.redraw();
+          },
+          (err) => {
+            if (!alive) return;
+            failed = String((err && err.message) || err);
+            ctl.redraw();
+          },
+        );
+      return {
+        onInput(q) {
+          clearTimeout(timer);
+          seq++; // an answer for the old text is stale
+          pending = looksLikePath(q);
+          if (pending) timer = setTimeout(() => ask(q, false), DOC_COMPLETE_DELAY_MS);
+        },
+        onTab(q) {
+          ask(q, true, true);
+        },
+        // A path pasted and Enter at once (its answer not in yet): open what it names, not the
+        // first fuzzy row.
+        onEnter(q) {
+          if (!pending || !looksLikePath(q)) return false;
+          clearTimeout(timer);
+          const my = ++seq;
+          complete(q).then(
+            (res) => {
+              if (!alive || my !== seq) return; // typed on since: that Enter is stale
+              if (res.open) ctl.finish(res.open.path);
+              else {
+                pending = false;
+                path = { asked: pathText(q), open: null, names: res.names || [], tabbed: false };
+                ctl.redraw();
+              }
+            },
+            () => {
+              if (alive && my === seq) {
+                pending = false;
+                ctl.redraw();
+              }
+            },
+          );
+          return true;
+        },
+        accept(value) {
+          if (value.open) ctl.finish(value.open);
+          else if (value.complete) {
+            ctl.setText(value.complete);
+            ask(value.complete, true);
+          } else if (value.file) {
+            complete(value.file).then(
+              (res) => {
+                if (!alive) return;
+                if (res.open) ctl.finish(res.open.path);
+                else {
+                  ctl.setText(value.file);
+                  ask(value.file, true);
+                }
+              },
+              () => {},
+            );
+          }
+        },
+        cleanup() {
+          alive = false;
+          clearTimeout(timer);
+        },
+      };
+    },
   });
   return r ? r.value : null;
 }

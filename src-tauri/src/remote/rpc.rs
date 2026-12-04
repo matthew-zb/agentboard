@@ -59,7 +59,8 @@ pub const TABLE: &[(&str, Rule)] = &[
     ("inbox_request_issue", r(O, true)),
     ("inbox_issue_files", r(C, false)),
     ("doc_read", r(C, false)),
-    ("doc_list_md", r(C, false)),
+    ("doc_list", r(C, false)),
+    ("doc_complete", r(C, false)),
     ("path_probe", r(C, false)),
     ("doc_watch", r(C, false)),
     ("doc_unwatch", r(O, false)),
@@ -143,9 +144,13 @@ pub fn dispatch(state: &AppState, cmd: &str, args: &Value) -> Result<Value, Valu
         "inbox_request_issue" => res(bridge::relay_issue_request(state, &arg::<String>(args, "id")?)),
         "inbox_issue_files" => res(crate::inbox_issue_files_in(state, &arg::<String>(args, "id")?)),
         "doc_read" => res(docs::read_doc(&crate::workspace_root(state), &arg::<String>(args, "path")?)),
-        "doc_list_md" => {
-            let q: Option<String> = arg(args, "query")?;
-            ok(docs::list_md(&crate::workspace_root(state), q.as_deref(), docs::LIST_MAX))
+        "doc_list" => {
+            let tab: Option<String> = arg(args, "tab")?;
+            ok(crate::doc_list_in(state, tab.as_deref()))
+        }
+        "doc_complete" => {
+            let tab: Option<String> = arg(args, "tab")?;
+            ok(crate::doc_complete_in(state, tab.as_deref(), &arg::<String>(args, "text")?))
         }
         "path_probe" => ok(crate::path_probe_in(state, &arg::<String>(args, "paneId")?, &arg::<Vec<String>>(args, "cands")?)),
         "doc_watch" => res(crate::doc_watch_blocking(state, arg(args, "paneId")?, arg(args, "path")?)),
@@ -208,7 +213,9 @@ mod tests {
         assert!(lookup("inbox_get").is_none(), "registered but unused by api.js: not remote");
         assert!(lookup("ws_command").unwrap().mutating);
         assert!(!lookup("ws_snapshot").unwrap().mutating);
-        assert_eq!(lookup("doc_list_md").unwrap().kind, Kind::Concurrent);
+        assert_eq!(lookup("doc_list").unwrap().kind, Kind::Concurrent);
+        assert_eq!(lookup("doc_complete").unwrap().kind, Kind::Concurrent);
+        assert!(lookup("doc_list_md").is_none(), "the old name is gone");
         assert_eq!(lookup("pty_attach").unwrap().kind, Kind::Terminal);
     }
 

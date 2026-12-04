@@ -45,6 +45,7 @@ const LABELS = {
   'app.inbox': '인박스로',
   'app.todo': '할일로 가기',
   'app.memo': '메모로',
+  'app.openDoc': '문서 열기',
   'ui.fontBigger': '터미널 글자 크게',
   'ui.fontSmaller': '터미널 글자 작게',
   'ui.fontReset': '터미널 글자 기본 크기(14px)',

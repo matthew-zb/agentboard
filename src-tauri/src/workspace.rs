@@ -310,7 +310,15 @@ pub struct Workspace {
     pub last_location: Option<Location>,
     pub group_maximized: Option<GroupId>,
     pub counters: Counters,
+    /// Documents opened lately (`OpenDoc`, an md / txt `OpenPathSplit`), newest first: paths
+    /// under workspaceRoot (`/` separators), each once (case-insensitive), at most
+    /// [`RECENT_DOCS_MAX`]. The 「문서 열기」 list shows them after the open documents.
+    #[serde(default)]
+    pub recent_docs: Vec<String>,
 }
+
+/// Most entries of `Workspace::recent_docs`.
+pub const RECENT_DOCS_MAX: usize = 20;
 
 /// Process side effects of a command, executed by the launcher.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -469,6 +477,7 @@ impl Workspace {
             last_location: None,
             group_maximized: None,
             counters: Counters { group: specs.len() as u64, tab: 0, pane: 0 },
+            recent_docs: Vec::new(),
         };
 
         // tabs — Dispatcher first
@@ -1642,6 +1651,7 @@ impl Workspace {
         }
         let root = &loaded.settings.workspace_root;
         let doc = docs::resolve_doc(root, path)?;
+        self.note_recent_doc(&doc.rel); // on a clone: a later refusal leaves the model untouched
         // an open tab with the same document: compare validated forms (spelling-independent);
         // a stored path that no longer validates (file gone) simply does not match
         let existing = self.panes.values().find(|p| {
@@ -1716,6 +1726,9 @@ impl Workspace {
     fn open_path_split(&mut self, pane: &str, path: &str, dir: Dir, focus: bool, loaded: &Loaded) -> Result<Effects, String> {
         let tid = self.pane(pane)?.tab.clone();
         let view = docs::resolve_view(&loaded.settings.workspace_root, path)?;
+        if view.kind != docs::ViewKind::Image {
+            self.note_recent_doc(&view.rel);
+        }
         let mut fx = Effects::default();
         let existing = self.tabs[&tid].layout.leaves().into_iter().find(|p| self.panes.get(p).is_some_and(|p| p.preview));
         let target = match existing {
@@ -1772,6 +1785,15 @@ impl Workspace {
     }
 
     // ───────── helpers ─────────
+
+    /// `rel` first in `recent_docs` (an equal one, case-insensitive, moves up), at most
+    /// [`RECENT_DOCS_MAX`].
+    fn note_recent_doc(&mut self, rel: &str) {
+        let low = rel.to_lowercase();
+        self.recent_docs.retain(|r| r.to_lowercase() != low);
+        self.recent_docs.insert(0, rel.to_string());
+        self.recent_docs.truncate(RECENT_DOCS_MAX);
+    }
 
     fn pane(&self, id: &str) -> Result<&Pane, String> {
         self.panes.get(id).ok_or_else(|| no_pane(id))
@@ -3804,6 +3826,7 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("secret.md"), "s").unwrap();
         std::fs::write(tmp.path().join("data.json"), "{}").unwrap();
+        ws.recent_docs = vec!["api/HANDOVER.md".into()]; // a refusal never touches the recent list either
         let before = ws.clone();
         let secret = outside.path().join("secret.md").to_string_lossy().into_owned();
         for bad in [secret.as_str(), "../secret.md", "data.json", "billing", "missing.md", ""] {
@@ -4007,6 +4030,7 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("o.md"), "x").unwrap();
         let lead = pane(&ws, "api", "lead");
+        ws.recent_docs = vec!["api/HANDOVER.md".into()]; // a refusal never touches the recent list either
         let before = ws.clone();
         let secret = outside.path().join("o.md").to_string_lossy().into_owned();
         for bad in [secret.as_str(), "../o.md", ".agentboard/r.md", "sub/.git/y.txt", "api/x.json", "missing.md", "\\\\host\\s\\a.md", ""] {
@@ -4016,10 +4040,45 @@ mod tests {
         }
         assert!(ws.apply(split_open("p999", "HANDOVER.md", false), &l).is_err());
         assert_eq!(ws, before);
-        // an image is a preview too (the view shows it by bytes)
+        // an image is a preview too (the view shows it by bytes) — not a recent document
         ws.apply(split_open(&lead, "api/shot.png", false), &l).unwrap();
         let p = previews(&ws)[0];
         assert_eq!(p.doc_path.as_deref(), Some(tmp.path().join("api").join("shot.png").as_path()));
+        assert_eq!(ws.recent_docs, ["api/HANDOVER.md"]);
+        valid(&ws);
+    }
+
+    #[test]
+    fn recent_docs_keep_the_last_twenty_opened_once_each() {
+        let (tmp, l, mut ws) = doc_ws();
+        let lead = pane(&ws, "api", "lead");
+        ws.apply(open("HANDOVER.md"), &l).unwrap();
+        ws.apply(split_open(&lead, "notes.txt", false), &l).unwrap();
+        // the same document again (another spelling: absolute, other case) moves up, once
+        let abs = tmp.path().join("handover.MD").to_string_lossy().into_owned();
+        ws.apply(open(&abs), &l).unwrap();
+        assert_eq!(ws.recent_docs, ["HANDOVER.md", "notes.txt"], "rel with the on-disk spelling, case-insensitively once");
+        // reopening an open tab counts too
+        ws.apply(open("notes.txt"), &l).unwrap();
+        ws.apply(open("notes.txt"), &l).unwrap();
+        assert_eq!(ws.recent_docs[0], "notes.txt");
+        // at most 20, newest first
+        for i in 0..25 {
+            let f = format!("d/{i:02}.md");
+            std::fs::create_dir_all(tmp.path().join("d")).unwrap();
+            std::fs::write(tmp.path().join(&f), "x").unwrap();
+            ws.apply(open(&f), &l).unwrap();
+        }
+        assert_eq!(ws.recent_docs.len(), RECENT_DOCS_MAX);
+        assert_eq!(ws.recent_docs[0], "d/24.md");
+        assert_eq!(ws.recent_docs[19], "d/05.md");
+        // workspace.json: kept, and a file without the field loads empty
+        let back: Workspace = serde_json::from_str(&serde_json::to_string(&ws).unwrap()).unwrap();
+        assert_eq!(back.recent_docs, ws.recent_docs);
+        let mut v = serde_json::to_value(&ws).unwrap();
+        v.as_object_mut().unwrap().remove("recentDocs");
+        let old: Workspace = serde_json::from_value(v).unwrap();
+        assert!(old.recent_docs.is_empty());
         valid(&ws);
     }
 

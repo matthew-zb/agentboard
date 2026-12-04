@@ -232,6 +232,7 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .ov-item .ov-hint { margin-left: auto; color: var(--muted); font-size: 12px; }
 .ov-item.sel { background: var(--chrome-2); box-shadow: inset 2px 0 0 var(--accent); }
 .ov-item.create .ov-label { color: var(--ok); }
+.ov-item.ov-open .ov-label { color: var(--accent); } /* 「문서 열기」 「열기: 경로」 */
 .ov-empty { padding: 4px 12px; color: var(--muted); }
 .ov-message { padding: 18px 16px 12px; line-height: 1.5; white-space: pre-line; }
 .ov-buttons { display: flex; justify-content: flex-end; gap: 8px; padding: 0 12px 12px; }

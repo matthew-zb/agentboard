@@ -341,9 +341,20 @@ export function docRead(path) {
   return invoke('doc_read', { path });
 }
 
-/** `.md` files under workspaceRoot (relative, `/`), at most 5,000. */
-export function docListMd(query = null) {
-  return invoke('doc_list_md', { query });
+/**
+ * The 「문서 열기」 list for tab `tab` (the focused one): `{items: [{rel, kind, from}], partial,
+ * stopped}` — open → recent → the tab's folder → workspaceRoot; md / txt, at most 5,000.
+ */
+export function docList(tab = null) {
+  return invoke('doc_list', { tab });
+}
+
+/**
+ * 「문서 열기」 path input: `{open: {path, rel, kind} | null, text, names: [{name, dir}]}` — the
+ * typed text as a document to open, and its last segment completed (Tab).
+ */
+export function docComplete(tab, text) {
+  return invoke('doc_complete', { tab, text });
 }
 
 /**
