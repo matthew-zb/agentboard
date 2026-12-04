@@ -22,6 +22,7 @@ const LABELS = {
   'pane.pick': '창 번호 표시 후 이동',
   'pane.nextAttention': '주의(⚠) 창으로 이동 / 다시 누르면 복귀',
   'pane.copyMode': '복사·스크롤 모드',
+  'pane.openPath': '화면 경로 열기(md·txt·그림 → 옆 미리 보기)',
   'tab.syncInput': '탭 내 입력 동기화 토글',
   'pane.paste': '텍스트 붙여넣기',
   'tab.prev': '이전 탭(그룹 내)',

@@ -152,7 +152,7 @@ export function resolveDocLink(currentRel, href) {
     }
   }
   const p = localPath(pathPart);
-  if (p == null || !/\.md$/i.test(p)) return { type: 'ignore' };
+  if (p == null || !/\.(md|txt)$/i.test(p)) return { type: 'ignore' };
   const rel = p.startsWith('/') ? joinRel('', p) : joinRel(dirOf(currentRel), p);
   return rel ? { type: 'doc', rel, hash } : { type: 'ignore' };
 }
@@ -538,4 +538,19 @@ export function fileModeKey(e) {
     default:
       return null;
   }
+}
+
+/** What a document view last showed from its pane model (`docPath`, preview counter). */
+export function previewSeen(model) {
+  return { path: (model && model.docPath) || null, seq: (model && model.previewSeq) || 0 };
+}
+
+/**
+ * Should the view show its pane's `docPath` again (preview pane, `OpenPathSplit`)? Only when the
+ * path or the preview counter changed since `seen` — never on an ordinary snapshot, so a link
+ * the reader followed inside the view stays; the same path sent again bumps the counter.
+ */
+export function previewChanged(seen, model) {
+  const next = previewSeen(model);
+  return !!next.path && (next.path !== seen.path || next.seq !== seen.seq);
 }

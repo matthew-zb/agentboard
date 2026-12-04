@@ -10,6 +10,7 @@ import * as api from './api.js';
 import { remoteFontSize } from './remote-logic.js';
 import { FONT_DEFAULT, terminalColors } from './ui-prefs-logic.js';
 import { paneActivity } from './status-logic.js';
+import { registerPathLinks } from './pathlink.js';
 
 // ---------------------------------------------------------------- pure helpers
 
@@ -231,6 +232,7 @@ let hooks = {
   syncTargets: () => null,
   onBell: () => {},
   mountApplet: () => null,
+  openPath: () => {},
 };
 let remoteWired = false; // remote: pty-size / reconnect listeners registered (once per page)
 
@@ -239,7 +241,8 @@ let remoteWired = false; // remote: pty-size / reconnect listeners registered (o
  * (pane clicked while not focused), `report(error)` (status bar message),
  * `keyFilter(paneId, KeyboardEvent) -> bool` (xterm attachCustomKeyEventHandler: false = an app
  * shortcut, xterm must not process it), `syncTargets(paneId) -> paneId[] | null` (sync input), `onBell(paneId)` (terminal bell in a live pane),
- * `mountApplet(kind, paneId, model) -> {el, focus(), dispose()} | null` (applet view; null keeps the placeholder).
+ * `mountApplet(kind, paneId, model) -> {el, focus(), dispose(), sync?(model)} | null` (applet view; null keeps the placeholder),
+ * `openPath(paneId, path)` (a Ctrl+clicked path in a terminal → the preview pane).
  */
 export function configurePanes(h) {
   hooks = { ...hooks, ...h };
@@ -392,6 +395,7 @@ function createEntry(id) {
   term.loadAddon(search);
   term.unicode.activeVersion = '11';
   term.open(inner);
+  registerPathLinks(term, id, (path) => hooks.openPath(id, path)); // paths in the output → preview
   // App shortcuts never reach xterm (the document capture router already handles them).
   term.attachCustomKeyEventHandler((ev) => hooks.keyFilter(id, ev));
   try {
@@ -586,6 +590,7 @@ export function syncPane(pane, ctx) {
   e.el.classList.toggle('focused', !!ctx.focused);
   if (!e.term) {
     // applet: no process to attach to, nothing to restart into
+    if (e.applet && e.applet.sync) e.applet.sync(pane); // a preview shows a new path
     e.prevState = state;
     return e;
   }

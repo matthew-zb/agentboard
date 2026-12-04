@@ -60,6 +60,7 @@ pub const TABLE: &[(&str, Rule)] = &[
     ("inbox_issue_files", r(C, false)),
     ("doc_read", r(C, false)),
     ("doc_list_md", r(C, false)),
+    ("path_probe", r(C, false)),
     ("doc_watch", r(C, false)),
     ("doc_unwatch", r(O, false)),
     ("doc_open_url", r(D, false)),
@@ -145,6 +146,7 @@ pub fn dispatch(state: &AppState, cmd: &str, args: &Value) -> Result<Value, Valu
             let q: Option<String> = arg(args, "query")?;
             ok(docs::list_md(&crate::workspace_root(state), q.as_deref(), docs::LIST_MAX))
         }
+        "path_probe" => ok(crate::path_probe_in(state, &arg::<String>(args, "paneId")?, &arg::<Vec<String>>(args, "cands")?)),
         "doc_watch" => res(crate::doc_watch_blocking(state, arg(args, "paneId")?, arg(args, "path")?)),
         "doc_unwatch" => {
             state.docs.unwatch(&arg::<String>(args, "paneId")?);

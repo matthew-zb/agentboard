@@ -177,6 +177,17 @@ pub struct Pane {
     /// is added; the sidebar's 「하는 일」 line when the session has no title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// The tab's preview pane (a document pane `OpenPathSplit` made and reuses; one per tab).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preview: bool,
+    /// Bumped by every `OpenPathSplit` into this preview pane: the view shows `doc_path` again
+    /// even when it is the same path (the reader may have followed a link away meanwhile).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub preview_seq: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 impl Pane {
@@ -358,11 +369,25 @@ pub enum WsCommand {
     RemoveTeam { tab: TabId, team: String },
     // documents (Task 14)
     /// User action only (inbox detail, palette — no MCP tool sends it). `path` (absolute or
-    /// relative to workspaceRoot) must be an existing `.md` inside workspaceRoot after
+    /// relative to workspaceRoot) must be an existing `.md` / `.txt` inside workspaceRoot after
     /// canonicalization. Already open → SetFocus to that pane; else a new one-pane tab named
     /// after the file (phase-1 dedupe) in `group` (default: the focused group), which takes the
     /// focus either way.
     OpenDoc { path: String, group: Option<GroupId> },
+    /// User action (Ctrl+click on a path in a terminal, `pane.openPath`). `path` (absolute, as
+    /// `path_probe` answered) is checked again by `docs::resolve_view` (md · txt · image inside
+    /// workspaceRoot, never `.agentboard` / `.git`). Shown in the tab's preview pane (reused:
+    /// its `doc_path` changes, `preview_seq` + 1); without one, a new preview pane is split off
+    /// `pane` towards `dir` (default: to the right). `focus: false` (default) keeps the focus
+    /// where it was; a maximized pane that would hide the preview is un-maximized.
+    OpenPathSplit {
+        pane: PaneId,
+        path: String,
+        #[serde(default = "right")]
+        dir: Dir,
+        #[serde(default)]
+        focus: bool,
+    },
     /// User action (palette, `app.dashboard` key). The work-status dashboard, at most one: an
     /// open one takes the focus (wherever it was moved); else a one-pane tab "상태" (dashboard
     /// applet, no process) at the end of `group` (default: the focused group), focused.
@@ -391,6 +416,14 @@ pub enum WsCommand {
     CloseGroup { group: GroupId },
     SetGroupMaximized { group: Option<GroupId> },
 }
+
+/// `OpenPathSplit`'s default direction: the preview opens to the right of the pane.
+fn right() -> Dir {
+    Dir::Horizontal
+}
+
+/// Name of a preview pane.
+pub const PREVIEW_PANE: &str = "미리 보기";
 
 fn no_pane(id: &str) -> String {
     format!("창 '{id}'을(를) 찾을 수 없습니다")
@@ -504,6 +537,7 @@ impl Workspace {
                 | WsCommand::RemoveTeam { .. }
                 | WsCommand::ClosePane { .. }
                 | WsCommand::OpenDoc { .. }
+                | WsCommand::OpenPathSplit { .. }
                 | WsCommand::OpenDashboard { .. }
         );
         let fx = next.apply_inner(cmd, loaded)?;
@@ -618,6 +652,9 @@ impl Workspace {
             }
             if p.kind.is_doc() != p.doc_path.is_some() {
                 return Err(format!("창 '{pid}'의 문서 경로가 창 종류와 맞지 않습니다"));
+            }
+            if p.preview && !p.kind.is_doc() {
+                return Err(format!("미리 보기 창 '{pid}'이(가) 문서 창이 아닙니다"));
             }
         }
         if self.tabs.values().filter(|t| t.role == Some(Role::Handover)).count() > 1 {
@@ -1029,6 +1066,8 @@ impl Workspace {
                         session_name: None,
                         doc_path: None,
                         note: None,
+                        preview: false,
+                        preview_seq: 0,
                     },
                 );
                 let t = self.tabs.get_mut(&src.tab).unwrap();
@@ -1164,6 +1203,7 @@ impl Workspace {
             }
             RemoveTeam { tab, team } => fx.kill = self.remove_team(&tab, &team)?,
             OpenDoc { path, group } => fx = self.open_doc(&path, group, loaded)?,
+            OpenPathSplit { pane, path, dir, focus } => fx = self.open_path_split(&pane, &path, dir, focus, loaded)?,
             OpenDashboard { group } => fx = self.open_dashboard(group, loaded)?,
             SetFocus { group, tab, pane } => {
                 let g = self.group(&group)?;
@@ -1381,6 +1421,8 @@ impl Workspace {
                 session_name: Some(sname),
                 doc_path: None,
                 note,
+                preview: false,
+                preview_seq: 0,
             },
         );
         match &lead {
@@ -1566,6 +1608,8 @@ impl Workspace {
                 session_name: None,
                 doc_path: None,
                 note: None,
+                preview: false,
+                preview_seq: 0,
             },
         );
         self.tabs.insert(
@@ -1640,6 +1684,8 @@ impl Workspace {
                 session_name: None,
                 doc_path: Some(doc.abs.clone()),
                 note: None,
+                preview: false,
+                preview_seq: 0,
             },
         );
         self.tabs.insert(
@@ -1664,6 +1710,65 @@ impl Workspace {
         self.move_focus(prev, &gid, &tid);
         // the launcher marks the applet Running (no process)
         Ok(Effects { spawn: vec![(pid, false)], kill: Vec::new() })
+    }
+
+    /// `OpenPathSplit` (see there).
+    fn open_path_split(&mut self, pane: &str, path: &str, dir: Dir, focus: bool, loaded: &Loaded) -> Result<Effects, String> {
+        let tid = self.pane(pane)?.tab.clone();
+        let view = docs::resolve_view(&loaded.settings.workspace_root, path)?;
+        let mut fx = Effects::default();
+        let existing = self.tabs[&tid].layout.leaves().into_iter().find(|p| self.panes.get(p).is_some_and(|p| p.preview));
+        let target = match existing {
+            Some(pid) => {
+                let p = self.panes.get_mut(&pid).unwrap();
+                p.doc_path = Some(view.abs);
+                p.preview_seq += 1;
+                pid
+            }
+            None => {
+                let id = self.new_pane_id();
+                let cwd = self.tabs[&tid].workspace.clone();
+                self.panes.insert(
+                    id.clone(),
+                    Pane {
+                        id: id.clone(),
+                        name: PREVIEW_PANE.into(),
+                        tab: tid.clone(),
+                        agent: String::new(),
+                        args: Vec::new(),
+                        env: BTreeMap::new(),
+                        cwd,
+                        prompt: None,
+                        status: PaneStatus::Starting,
+                        attention: false,
+                        prompt_warning: false,
+                        attention_reason: None,
+                        attention_kind: None,
+                        kind: PaneKind::Applet { kind: DOC_APPLET.into() },
+                        role: None,
+                        team: None,
+                        session_name: None,
+                        doc_path: Some(view.abs),
+                        note: None,
+                        preview: true,
+                        preview_seq: 1,
+                    },
+                );
+                self.tabs.get_mut(&tid).unwrap().layout.split_leaf(&pane.to_string(), id.clone(), dir, false);
+                // the launcher marks the applet Running (no process)
+                fx.spawn.push((id.clone(), false));
+                id
+            }
+        };
+        let t = self.tabs.get_mut(&tid).unwrap();
+        if t.maximized_pane_id.as_ref().is_some_and(|m| *m != target) {
+            t.maximized_pane_id = None; // the preview must be seen
+        }
+        if focus {
+            let gid = self.group_of_tab(&tid).cloned().ok_or_else(|| no_tab(&tid))?;
+            self.apply_inner(WsCommand::SetFocus { group: gid, tab: Some(tid), pane: Some(target) }, loaded)?;
+        }
+        Ok(fx)
     }
 
     // ───────── helpers ─────────
@@ -1795,6 +1900,8 @@ impl Workspace {
                         session_name: pane_role.map(|r| session_name(name, r, None, 0)),
                         doc_path: None,
                         note: None,
+                        preview: false,
+                        preview_seq: 0,
                     },
                 );
                 pid
@@ -3696,9 +3803,10 @@ mod tests {
         let (tmp, l, mut ws) = doc_ws();
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("secret.md"), "s").unwrap();
+        std::fs::write(tmp.path().join("data.json"), "{}").unwrap();
         let before = ws.clone();
         let secret = outside.path().join("secret.md").to_string_lossy().into_owned();
-        for bad in [secret.as_str(), "../secret.md", "notes.txt", "billing", "missing.md", ""] {
+        for bad in [secret.as_str(), "../secret.md", "data.json", "billing", "missing.md", ""] {
             let e = ws.apply(open(bad), &l).unwrap_err();
             assert!(has_hangul(&e), "Korean error for {bad:?}: {e}");
             assert_eq!(ws, before, "{bad:?}: model untouched");
@@ -3712,6 +3820,9 @@ mod tests {
         let cmd = WsCommand::OpenDoc { path: "HANDOVER.md".into(), group: Some("g99".into()) };
         assert!(ws.apply(cmd, &l).is_err());
         assert_eq!(ws, before);
+        // a .txt opens as a document too (shown as is)
+        ws.apply(open("notes.txt"), &l).unwrap();
+        assert!(doc_panes(&ws).iter().any(|p| p.doc_path.as_deref() == Some(tmp.path().join("notes.txt").as_path())));
     }
 
     #[test]
@@ -3820,6 +3931,144 @@ mod tests {
         let mut w: Workspace = serde_json::from_value(raw).unwrap();
         assert_eq!(w.panes[&some_terminal].doc_path, None);
         w.normalize_and_validate().unwrap();
+    }
+
+    // ---- path preview (OpenPathSplit): one preview pane per tab, reused ----
+
+    fn split_open(pane: &str, path: &str, focus: bool) -> WsCommand {
+        WsCommand::OpenPathSplit { pane: pane.into(), path: path.into(), dir: Dir::Horizontal, focus }
+    }
+    fn previews(ws: &Workspace) -> Vec<&Pane> {
+        ws.panes.values().filter(|p| p.preview).collect()
+    }
+
+    #[test]
+    fn open_path_split_makes_one_preview_pane_per_tab_and_reuses_it() {
+        let (tmp, l, mut ws) = doc_ws();
+        let lead = pane(&ws, "api", "lead");
+        let api = tab(&ws, "api").id.clone();
+        let focus_before = (ws.focus_location(), tab(&ws, "api").last_focused_pane_id.clone());
+        let doc = tmp.path().join("api").join("HANDOVER.md");
+        let fx = ws.apply(split_open(&lead, &doc.to_string_lossy(), false), &l).unwrap();
+        let pv = previews(&ws);
+        assert_eq!(pv.len(), 1);
+        let pid = pv[0].id.clone();
+        assert_eq!(fx.spawn, vec![(pid.clone(), false)], "the launcher marks the applet Running");
+        let p = &ws.panes[&pid];
+        assert!(p.kind.is_doc());
+        assert_eq!((p.name.as_str(), p.agent.as_str(), p.preview_seq), (PREVIEW_PANE, "", 1));
+        assert_eq!(p.doc_path.as_deref(), Some(doc.as_path()));
+        assert_eq!((&p.tab, &p.cwd), (&api, &tab(&ws, "api").workspace));
+        // right after the source pane; the focus stays where it was
+        let names = pane_names(&ws, "api");
+        let at = names.iter().position(|n| n == "lead").unwrap();
+        assert_eq!(names[at + 1], PREVIEW_PANE);
+        assert_eq!((ws.focus_location(), tab(&ws, "api").last_focused_pane_id.clone()), focus_before);
+        valid(&ws);
+
+        // the wire shape the front sends (dir / focus default): same pane, new path, seq + 1
+        let c: WsCommand = serde_json::from_value(serde_json::json!({"type": "openPathSplit", "pane": lead, "path": "notes.txt"})).unwrap();
+        assert_eq!(c, split_open(&lead, "notes.txt", false));
+        let fx = ws.apply(c, &l).unwrap();
+        assert_eq!(fx, Effects::default(), "reused: nothing spawned");
+        assert_eq!(previews(&ws).len(), 1);
+        assert_eq!(ws.panes[&pid].doc_path.as_deref(), Some(tmp.path().join("notes.txt").as_path()));
+        assert_eq!(ws.panes[&pid].preview_seq, 2);
+        // the same path again still bumps (the view shows it again after a followed link)
+        ws.apply(split_open(&lead, "notes.txt", false), &l).unwrap();
+        assert_eq!(ws.panes[&pid].preview_seq, 3);
+        // from another pane of the same tab: the same preview
+        let coder = pane(&ws, "api", "coder");
+        ws.apply(split_open(&coder, "HANDOVER.md", false), &l).unwrap();
+        assert_eq!((previews(&ws).len(), ws.panes[&pid].preview_seq), (1, 4));
+        assert_eq!(tab(&ws, "api").last_focused_pane_id, focus_before.1);
+        // focus: true moves the focus to the preview
+        ws.apply(split_open(&lead, "HANDOVER.md", true), &l).unwrap();
+        assert_eq!(tab(&ws, "api").last_focused_pane_id, pid);
+        assert_eq!(ws.focus_location().map(|f| f.tab_id), Some(api.clone()));
+        valid(&ws);
+        // another tab gets its own preview
+        ws.apply(create("s", "solo"), &l).unwrap();
+        let main = pane(&ws, "s", "main");
+        ws.apply(split_open(&main, "HANDOVER.md", false), &l).unwrap();
+        assert_eq!(previews(&ws).len(), 2);
+        assert_eq!(pane_names(&ws, "s"), ["main", PREVIEW_PANE]);
+        valid(&ws);
+    }
+
+    #[test]
+    fn open_path_split_shows_images_and_refuses_what_a_preview_never_shows() {
+        let (tmp, l, mut ws) = doc_ws();
+        for f in ["api/shot.png", ".agentboard/r.md", "api/x.json", "sub/.git/y.txt"] {
+            let p = tmp.path().join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "x").unwrap();
+        }
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("o.md"), "x").unwrap();
+        let lead = pane(&ws, "api", "lead");
+        let before = ws.clone();
+        let secret = outside.path().join("o.md").to_string_lossy().into_owned();
+        for bad in [secret.as_str(), "../o.md", ".agentboard/r.md", "sub/.git/y.txt", "api/x.json", "missing.md", "\\\\host\\s\\a.md", ""] {
+            let e = ws.apply(split_open(&lead, bad, false), &l).unwrap_err();
+            assert!(has_hangul(&e), "Korean error for {bad:?}: {e}");
+            assert_eq!(ws, before, "{bad:?}: model untouched");
+        }
+        assert!(ws.apply(split_open("p999", "HANDOVER.md", false), &l).is_err());
+        assert_eq!(ws, before);
+        // an image is a preview too (the view shows it by bytes)
+        ws.apply(split_open(&lead, "api/shot.png", false), &l).unwrap();
+        let p = previews(&ws)[0];
+        assert_eq!(p.doc_path.as_deref(), Some(tmp.path().join("api").join("shot.png").as_path()));
+        valid(&ws);
+    }
+
+    #[test]
+    fn open_path_split_unmaximizes_and_matches_open_doc() {
+        let (tmp, l, mut ws) = doc_ws();
+        let lead = pane(&ws, "api", "lead");
+        let api = tab(&ws, "api").id.clone();
+        ws.apply(WsCommand::SetMaximized { tab: api.clone(), pane: Some(lead.clone()) }, &l).unwrap();
+        ws.apply(split_open(&lead, "api\\HANDOVER.md", false), &l).unwrap();
+        assert_eq!(tab(&ws, "api").maximized_pane_id, None, "the preview must be seen");
+        let pid = previews(&ws)[0].id.clone();
+        // OpenDoc of the same document (another spelling) goes to the preview: same stored spelling
+        let n = ws.tabs.len();
+        let abs = tmp.path().join("api/HANDOVER.md").to_string_lossy().replace('\\', "/");
+        ws.apply(open(&abs), &l).unwrap();
+        assert_eq!(ws.tabs.len(), n, "no second tab");
+        assert_eq!(tab(&ws, "api").last_focused_pane_id, pid);
+        // the preview stays maximized-free when it is itself the maximized pane
+        ws.apply(WsCommand::SetMaximized { tab: api.clone(), pane: Some(pid.clone()) }, &l).unwrap();
+        ws.apply(split_open(&lead, "notes.txt", false), &l).unwrap();
+        assert_eq!(tab(&ws, "api").maximized_pane_id, Some(pid));
+    }
+
+    #[test]
+    fn preview_panes_survive_workspace_json_and_are_checked() {
+        let (tmp, l, mut ws) = doc_ws();
+        let lead = pane(&ws, "api", "lead");
+        ws.apply(split_open(&lead, "notes.txt", false), &l).unwrap();
+        ws.apply(split_open(&lead, "HANDOVER.md", false), &l).unwrap();
+        let pid = previews(&ws)[0].id.clone();
+        let file = tmp.path().join("ws.json");
+        crate::persist::save_atomic(&file, &ws).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(v["panes"][&pid]["preview"], serde_json::json!(true));
+        assert_eq!(v["panes"][&pid]["previewSeq"], serde_json::json!(2));
+        assert!(v["panes"][&lead].get("preview").is_none() && v["panes"][&lead].get("previewSeq").is_none(), "defaults are not written");
+        let mut back = crate::persist::load(&file).unwrap().unwrap();
+        crate::persist::prepare_restored(&mut back, &l);
+        assert_eq!(back.clone().normalize_and_validate(), Ok(()));
+        let (a, b) = (&back.panes[&pid], &ws.panes[&pid]);
+        assert_eq!((a.preview, a.preview_seq, &a.doc_path, &a.kind), (b.preview, b.preview_seq, &b.doc_path, &b.kind));
+        // after a restart the preview is still reused
+        back.apply(split_open(&lead, "notes.txt", false), &l).unwrap();
+        assert_eq!((previews(&back).len(), back.panes[&pid].preview_seq), (1, 3));
+        // invariant: only a document pane can be the preview
+        let mut broken = ws.clone();
+        broken.panes.get_mut(&lead).unwrap().preview = true;
+        assert!(broken.normalize_and_validate().unwrap_err().contains(&lead));
     }
 
     // ---- ③ D1a: the dashboard tab ("상태"), one at most ----

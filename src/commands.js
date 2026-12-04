@@ -17,6 +17,7 @@ export const PENDING_IDS = [
   'pane.pick',
   'pane.nextAttention',
   'pane.copyMode',
+  'pane.openPath',
   'pane.paste',
   'pane.breakToTab',
   'tab.syncInput',

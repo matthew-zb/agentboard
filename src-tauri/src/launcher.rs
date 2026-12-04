@@ -1017,6 +1017,8 @@ mod tests {
             session_name: None,
             doc_path: None,
             note: None,
+            preview: false,
+            preview_seq: 0,
         }
     }
 

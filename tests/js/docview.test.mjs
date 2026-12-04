@@ -57,7 +57,7 @@ test('relative md links resolve against current doc and stay inside root', () =>
     'mailto:a@b',
     '//evil.example/a.md',
     '\\\\server\\share\\a.md',
-    'notes.txt',
+    'notes.json',
     'image.png',
     '',
     'a.md\u0000.png',
@@ -66,6 +66,8 @@ test('relative md links resolve against current doc and stay inside root', () =>
   ]) {
     assert.deepEqual(resolveDocLink(cur, bad), { type: 'ignore' }, bad);
   }
+  // a .txt next to the document opens in the view as well (shown as is)
+  assert.deepEqual(resolveDocLink(cur, 'notes.txt'), { type: 'doc', rel: 'billing/issues/20261025-x/output/notes.txt', hash: '' });
   assert.equal(joinRel('a/b', '../../..'), null);
   assert.equal(joinRel('', 'x/./y/../z.md'), 'x/z.md');
   // images: only relative paths inside the root (loaded through doc_image); everything else

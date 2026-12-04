@@ -49,12 +49,30 @@ const IMAGE_TYPES: [(&str, &str); 8] = [
 /// Top-level folders of workspaceRoot whose files are never served as images.
 const IMAGE_DENY_TOP: [&str; 2] = [".agentboard", ".git"];
 
+/// Folders a preview never shows a file from (any path segment, case-insensitive). Text files
+/// opened as documents obey it too; `.md` documents keep the older rule (root only).
+const VIEW_DENY: [&str; 2] = [".agentboard", ".git"];
+/// Most candidates one `path_probe` call answers (the rest are `None`).
+pub const PROBE_MAX: usize = 256;
+/// Longest candidate `path_probe` looks at.
+pub const PROBE_LEN_MAX: usize = 1024;
+
+/// How a viewer shows a file (by extension): markdown rendered, text as is, image by bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewKind {
+    Md,
+    Txt,
+    Image,
+}
+
 /// A validated document: `abs` = `<workspaceRoot>/<rel>` (not canonical, as the user sees it),
 /// `rel` = path under the root with `/` separators and the on-disk spelling.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocPath {
     pub abs: PathBuf,
     pub rel: String,
+    pub kind: ViewKind,
 }
 
 impl DocPath {
@@ -64,13 +82,43 @@ impl DocPath {
     }
 }
 
-fn is_md(p: &Path) -> bool {
-    p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("md"))
+fn has_ext(p: &Path, ext: &str) -> bool {
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(ext))
 }
 
-/// Validate `path` (absolute, or relative to `root`; `/` or `\`) as a document: an existing
-/// `.md` file whose canonical path is strictly inside the canonical `root`. Korean errors.
-pub fn resolve_doc(root: &Path, path: &str) -> Result<DocPath, String> {
+/// `.md`: the 「문서 열기」 list and the inbox's 「open as document」 stay markdown-only.
+fn is_md(p: &Path) -> bool {
+    has_ext(p, "md")
+}
+
+/// `.md` | `.txt`: what a document pane shows ([`resolve_doc`], its watcher, links inside a
+/// document, the preview pane).
+fn is_viewable(p: &Path) -> bool {
+    is_md(p) || has_ext(p, "txt")
+}
+
+/// The viewer kind of a file name, or None (not shown at all).
+pub fn view_kind(p: &Path) -> Option<ViewKind> {
+    if is_md(p) {
+        Some(ViewKind::Md)
+    } else if is_viewable(p) {
+        Some(ViewKind::Txt)
+    } else if image_mime(p).is_some() {
+        Some(ViewKind::Image)
+    } else {
+        None
+    }
+}
+
+/// True when any segment of `rel` is one of [`VIEW_DENY`].
+fn in_denied_dir(rel: &Path) -> bool {
+    rel.components().any(|c| VIEW_DENY.iter().any(|d| c.as_os_str().to_string_lossy().eq_ignore_ascii_case(d)))
+}
+
+/// `path` (absolute, or relative to `root`; `/` or `\`) as an existing file whose canonical
+/// path is strictly inside the canonical `root` (checked after every link is resolved).
+/// Returns the path as joined and its canonical path relative to the canonical root.
+fn resolve_in_root(root: &Path, path: &str) -> Result<(PathBuf, PathBuf), String> {
     let path = path.trim();
     if path.is_empty() {
         return Err("문서 경로가 비어 있습니다".into());
@@ -90,11 +138,135 @@ pub fn resolve_doc(root: &Path, path: &str) -> Result<DocPath, String> {
     if !real.is_file() {
         return Err(format!("문서 파일이 아닙니다: {path}"));
     }
-    if !is_md(&joined) || !is_md(&real) {
-        return Err(format!("문서 탭은 .md 파일만 열 수 있습니다: {path}"));
+    // the name as written and the real file must agree on the kind (a link cannot turn a .md
+    // name into something else)
+    if view_kind(&joined) != view_kind(&real) {
+        return Err(format!("열 수 없는 파일 종류입니다: {path}"));
     }
+    Ok((joined, rel))
+}
+
+/// `<root>/<rel>` in the user's spelling (never the `\\?\` canonical form): the same spelling
+/// `OpenDoc` stores, so 「the same document」 comparisons match.
+fn doc_path(root: &Path, rel: &Path, kind: ViewKind) -> DocPath {
     let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-    Ok(DocPath { abs: root.join(&rel), rel: parts.join("/") })
+    DocPath { abs: root.join(rel), rel: parts.join("/"), kind }
+}
+
+/// Validate `path` (absolute, or relative to `root`; `/` or `\`) as a document: an existing
+/// `.md` or `.txt` file whose canonical path is strictly inside the canonical `root`; a `.txt`
+/// never inside `.agentboard` / `.git`. Korean errors.
+pub fn resolve_doc(root: &Path, path: &str) -> Result<DocPath, String> {
+    let (joined, rel) = resolve_in_root(root, path)?;
+    let path = path.trim();
+    let kind = match view_kind(&joined) {
+        Some(k @ (ViewKind::Md | ViewKind::Txt)) => k,
+        _ => return Err(format!("문서 보기는 .md·.txt 파일만 열 수 있습니다: {path}")),
+    };
+    if kind == ViewKind::Txt && in_denied_dir(&rel) {
+        return Err(format!("이 폴더의 파일은 열 수 없습니다: {path}"));
+    }
+    Ok(doc_path(root, &rel, kind))
+}
+
+/// Lexical check of a path to preview, **before any file system call** (paths come from
+/// terminal output, which anyone can write): no UNC / device spelling (`\\host`, `//host`,
+/// `\\?\`, `\\.\` — no network lookups) unless the root itself is spelled that way, no `:`
+/// except a drive (`C:\` / `C:/`), no reserved device name segment.
+fn view_path_lexical_ok(root: &Path, path: &str) -> bool {
+    let p = path.trim();
+    if p.is_empty() || p.len() > PROBE_LEN_MAX || p.chars().any(char::is_control) {
+        return false;
+    }
+    let norm = |s: &str| s.replace('/', "\\").to_lowercase();
+    if p.starts_with("\\\\") || p.starts_with("//") {
+        let r = norm(&root.to_string_lossy());
+        if !(r.starts_with("\\\\") && norm(p).starts_with(&r)) {
+            return false;
+        }
+    }
+    for (i, c) in p.char_indices() {
+        if c == ':' {
+            let b = p.as_bytes();
+            let drive = i == 1 && b[0].is_ascii_alphabetic() && matches!(b.get(2), Some(b'\\' | b'/'));
+            if !drive {
+                return false;
+            }
+        }
+    }
+    !p.split(['/', '\\']).any(reserved_device)
+}
+
+/// A file the preview pane may show: [`resolve_doc`]'s root check for any [`ViewKind`]
+/// (md · txt · image), never inside `.agentboard` / `.git` (any segment), lexically checked
+/// first ([`view_path_lexical_ok`]).
+pub fn resolve_view(root: &Path, path: &str) -> Result<DocPath, String> {
+    if !view_path_lexical_ok(root, path) {
+        return Err(format!("이 경로는 열 수 없습니다: {}", path.chars().take(200).collect::<String>()));
+    }
+    let (joined, rel) = resolve_in_root(root, path)?;
+    let path = path.trim();
+    let Some(kind) = view_kind(&joined) else {
+        return Err(format!("미리 보기는 .md·.txt·그림 파일만 열 수 있습니다: {path}"));
+    };
+    if in_denied_dir(&rel) {
+        return Err(format!("이 폴더의 파일은 열 수 없습니다: {path}"));
+    }
+    Ok(doc_path(root, &rel, kind))
+}
+
+/// A path written in a terminal that the preview can show (`path_probe`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PathHit {
+    /// `<workspaceRoot>/<rel>` (the spelling `OpenPathSplit` and `OpenDoc` store).
+    pub path: String,
+    pub rel: String,
+    pub kind: ViewKind,
+}
+
+/// MSYS spelling `/c/x` → `C:/x`; anything else unchanged.
+fn msys_to_drive(p: &str) -> std::borrow::Cow<'_, str> {
+    let b = p.as_bytes();
+    if b.len() > 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b'/' {
+        return format!("{}:/{}", (b[1] as char).to_ascii_uppercase(), &p[3..]).into();
+    }
+    p.into()
+}
+
+fn probe_one(root: &Path, cwd: Option<&Path>, cand: &str) -> Option<PathHit> {
+    let c = cand.trim();
+    if c.is_empty() || c.len() > PROBE_LEN_MAX || c.starts_with('~') {
+        return None;
+    }
+    let c = msys_to_drive(c);
+    let p = Path::new(c.as_ref());
+    let mut tries: Vec<PathBuf> = Vec::new();
+    if p.is_absolute() {
+        tries.push(p.to_path_buf());
+    } else if !c.starts_with(['/', '\\']) {
+        // relative: the pane's working folder first, then the root
+        if let Some(d) = cwd {
+            tries.push(d.join(p));
+        }
+        if cwd != Some(root) {
+            tries.push(root.join(p));
+        }
+    }
+    tries.iter().find_map(|t| resolve_view(root, &t.to_string_lossy()).ok()).map(|d| PathHit {
+        path: d.abs.to_string_lossy().into_owned(),
+        rel: d.rel,
+        kind: d.kind,
+    })
+}
+
+/// `path_probe`: which paths written in a terminal are files the preview can show. Absolute
+/// (`C:\…`, `C:/…`, MSYS `/c/…`) as is; anything else relative to `cwd` (the pane's working
+/// folder) first, then `root`. Answers in the order of `cands`; `None` alike for a refused,
+/// missing or outside path (it never tells whether a file exists outside the root), for `~`,
+/// and for every candidate past [`PROBE_MAX`] or longer than [`PROBE_LEN_MAX`].
+pub fn probe_paths(root: &Path, cwd: Option<&Path>, cands: &[String]) -> Vec<Option<PathHit>> {
+    cands.iter().enumerate().map(|(i, c)| if i < PROBE_MAX { probe_one(root, cwd, c) } else { None }).collect()
 }
 
 /// `doc_read` result. `mtime` = milliseconds since the Unix epoch (0 if unknown).
@@ -109,6 +281,8 @@ pub struct DocText {
     pub path: String,
     /// workspaceRoot as given in settings (images: `root` + `rel` → asset URL).
     pub root: String,
+    /// `md` (rendered) or `txt` (shown as is).
+    pub kind: ViewKind,
 }
 
 fn millis(t: Option<SystemTime>) -> u64 {
@@ -131,6 +305,7 @@ pub fn read_doc(root: &Path, path: &str) -> Result<DocText, String> {
         rel: d.rel,
         path: d.abs.to_string_lossy().into_owned(),
         root: root.to_string_lossy().into_owned(),
+        kind: d.kind,
     })
 }
 
@@ -350,14 +525,16 @@ pub fn resolve_watch_path(root: &Path, path: &str) -> Result<PathBuf, String> {
         Err(e) => {
             let p = Path::new(path.trim());
             let joined = if p.is_absolute() { p.to_path_buf() } else { root.join(p) };
-            if joined.exists() || !is_md(&joined) || path.chars().any(char::is_control) {
+            if joined.exists() || !is_viewable(&joined) || path.chars().any(char::is_control) {
                 return Err(e);
             }
             let (Some(parent), Some(name)) = (joined.parent(), joined.file_name()) else { return Err(e) };
             let root_real = std::fs::canonicalize(root).map_err(|_| e.clone())?;
             let parent_real = std::fs::canonicalize(parent).map_err(|_| e.clone())?;
             match parent_real.strip_prefix(&root_real) {
-                Ok(r) if r.components().all(|c| matches!(c, Component::Normal(_))) => {
+                Ok(r) if r.components().all(|c| matches!(c, Component::Normal(_)))
+                    && !(has_ext(&joined, "txt") && in_denied_dir(r)) =>
+                {
                     Ok(root.join(r).join(name))
                 }
                 _ => Err(e),
@@ -596,7 +773,7 @@ mod tests {
         let root = tmp.path().join("root");
         let outside = tmp.path().join("outside");
         write(&root.join("billing/issues/x/output/보고서.md"), "\u{feff}# 결과\n");
-        write(&root.join("a.txt"), "x");
+        write(&root.join("a.json"), "x");
         write(&root.join("dir.md/inner.md"), "x");
         write(&outside.join("secret.md"), "s");
 
@@ -616,7 +793,7 @@ mod tests {
 
         for (bad, why) in [
             ("../outside/secret.md", "밖"),
-            ("a.txt", ".md"),
+            ("a.json", ".md·.txt"),
             ("dir.md", "파일"),
             ("nope.md", "찾을 수 없습니다"),
             ("", "비어"),
@@ -869,7 +1046,10 @@ mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         assert_eq!(resolve_watch_path(&root, "docs/t.md").unwrap(), root.join("docs").join("t.md"));
         assert_eq!(resolve_watch_path(&root, "docs/gone.md").unwrap(), root.join("docs").join("gone.md"));
-        for bad in ["nodir/gone.md", "docs/gone.txt", "../outside/gone.md", "docs"] {
+        assert_eq!(resolve_watch_path(&root, "docs/gone.txt").unwrap(), root.join("docs").join("gone.txt"));
+        std::fs::create_dir_all(root.join(".agentboard")).unwrap();
+        assert!(resolve_watch_path(&root, ".agentboard/gone.md").is_ok(), "md keeps the older rule");
+        for bad in ["nodir/gone.md", "docs/gone.json", "../outside/gone.md", "docs", ".agentboard/gone.txt"] {
             assert!(resolve_watch_path(&root, bad).is_err(), "{bad}");
         }
         assert!(resolve_watch_path(&root, &outside.join("gone.md").to_string_lossy()).is_err());
@@ -921,5 +1101,142 @@ mod tests {
             let f = issue_files(&issue2).unwrap();
             assert!(f.output.is_empty());
         }
+    }
+
+    #[test]
+    fn text_documents_open_but_never_from_agentboard_or_git() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        write(&root.join("notes/로그.txt"), "\u{feff}<b>그대로</b>\n");
+        write(&root.join(".agentboard/x.txt"), "x");
+        write(&root.join("sub/.Git/y.txt"), "x");
+        write(&root.join(".agentboard/roles/r.md"), "x");
+        let d = resolve_doc(&root, "notes/로그.txt").unwrap();
+        assert_eq!((d.rel.as_str(), d.kind), ("notes/로그.txt", ViewKind::Txt));
+        let r = read_doc(&root, "notes\\로그.txt").unwrap();
+        assert_eq!((r.text.as_str(), r.kind), ("<b>그대로</b>\n", ViewKind::Txt));
+        assert_eq!(read_doc(&root, ".agentboard/roles/r.md").unwrap().kind, ViewKind::Md, "md keeps the older rule");
+        for bad in [".agentboard/x.txt", "sub/.Git/y.txt"] {
+            assert!(resolve_doc(&root, bad).unwrap_err().contains("폴더"), "{bad}");
+        }
+        // the 「문서 열기」 list and the inbox stay markdown-only
+        assert_eq!(list_md(&root, None, LIST_MAX), Vec::<String>::new());
+    }
+
+    #[test]
+    fn view_paths_are_documents_and_images_inside_the_root_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        let outside = tmp.path().join("outside");
+        write(&root.join("docs/t.md"), "x");
+        write(&root.join("docs/n.txt"), "x");
+        write(&root.join("docs/a.png"), "x");
+        write(&root.join("docs/s.svg"), "<svg/>");
+        write(&root.join("docs/x.json"), "x");
+        write(&root.join(".agentboard/i.png"), "x");
+        write(&root.join(".agentboard/r.md"), "x");
+        write(&root.join("sub/.GIT/q.md"), "x");
+        write(&outside.join("o.md"), "x");
+
+        let v = resolve_view(&root, "docs/t.md").unwrap();
+        assert_eq!((v.rel.as_str(), v.kind), ("docs/t.md", ViewKind::Md));
+        // the spelling OpenDoc stores (root + rel, never the \\?\ canonical form)
+        assert_eq!(v.abs, root.join("docs").join("t.md"));
+        assert_eq!(v.abs, resolve_doc(&root, "docs/t.md").unwrap().abs);
+        assert!(!v.abs.to_string_lossy().starts_with("\\\\?\\"));
+        let png = root.join("docs/a.png").to_string_lossy().replace('\\', "/");
+        assert_eq!(resolve_view(&root, &png).unwrap().kind, ViewKind::Image);
+        assert_eq!(resolve_view(&root, "docs\\n.txt").unwrap().kind, ViewKind::Txt);
+        assert_eq!(resolve_view(&root, "docs/s.svg").unwrap().kind, ViewKind::Image);
+        assert_eq!(resolve_view(&root, "docs/../docs/t.md").unwrap().rel, "docs/t.md");
+
+        let outside_abs = outside.join("o.md").to_string_lossy().into_owned();
+        for bad in [
+            "../outside/o.md",
+            outside_abs.as_str(),
+            "docs/x.json",
+            ".agentboard/i.png",
+            ".agentboard/r.md",
+            "sub/.GIT/q.md",
+            "docs/missing.md",
+            "docs",
+            "\\\\host\\share\\a.md",
+            "//host/share/a.md",
+            "\\\\?\\C:\\a.md",
+            "docs/t.md:12",
+            "C:docs/t.md",
+            "docs/con.md",
+            "",
+        ] {
+            assert!(resolve_view(&root, bad).is_err(), "{bad:?}");
+        }
+        // a junction inside the root pointing outside is refused after canonicalization
+        if crate::issues::tests::link_dir(&root.join("lnk"), &outside) {
+            assert!(resolve_view(&root, "lnk/o.md").unwrap_err().contains("밖"));
+        }
+    }
+
+    #[test]
+    fn probe_answers_in_order_and_says_none_alike() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        write(&root.join("agentboard/plan.md"), "x");
+        write(&root.join("agentboard/notes.txt"), "x");
+        write(&root.join("agentboard/그림.png"), "x");
+        write(&root.join("README.md"), "x");
+        write(&root.join("plan.md"), "x");
+        write(&root.join(".agentboard/r.md"), "x");
+        write(&tmp.path().join("outside/o.md"), "x");
+        let cwd = root.join("agentboard");
+        let abs_png = root.join("agentboard").join("그림.png").to_string_lossy().replace('\\', "/");
+        // MSYS spelling of the README: /c/…/root/README.md
+        let readme = root.join("README.md").to_string_lossy().into_owned();
+        let msys = format!("/{}/{}", readme[..1].to_lowercase(), readme[3..].replace('\\', "/"));
+        let cands: Vec<String> = [
+            "plan.md",                  // the pane's folder first
+            "README.md",                // then the root
+            "agentboard\\notes.txt",    // root-relative
+            abs_png.as_str(),           // absolute C:/…
+            msys.as_str(),              // /c/…
+            "missing.md",
+            "~/x.md",
+            "../outside/o.md",
+            ".agentboard/r.md",
+            "\\\\host\\share\\x.md",
+            "/plan.md",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let got = probe_paths(&root, Some(&cwd), &cands);
+        let rels: Vec<Option<(&str, ViewKind)>> = got.iter().map(|h| h.as_ref().map(|h| (h.rel.as_str(), h.kind))).collect();
+        assert_eq!(
+            rels,
+            [
+                Some(("agentboard/plan.md", ViewKind::Md)),
+                Some(("README.md", ViewKind::Md)),
+                Some(("agentboard/notes.txt", ViewKind::Txt)),
+                Some(("agentboard/그림.png", ViewKind::Image)),
+                Some(("README.md", ViewKind::Md)),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            ]
+        );
+        let first = got[0].as_ref().unwrap();
+        assert_eq!(first.path, root.join("agentboard").join("plan.md").to_string_lossy());
+        // no pane folder: the root only
+        assert_eq!(probe_paths(&root, None, &["plan.md".to_string()])[0].as_ref().unwrap().rel, "plan.md");
+        // caps: candidates past PROBE_MAX and over-long ones are None
+        let many = vec!["README.md".to_string(); PROBE_MAX + 10];
+        let got = probe_paths(&root, None, &many);
+        assert_eq!(got.len(), PROBE_MAX + 10);
+        assert!(got[..PROBE_MAX].iter().all(Option::is_some));
+        assert!(got[PROBE_MAX..].iter().all(Option::is_none));
+        let long = format!("{}README.md", "./".repeat(PROBE_LEN_MAX));
+        assert!(probe_paths(&root, None, &[long])[0].is_none());
     }
 }

@@ -810,6 +810,25 @@ async fn doc_list_md(app: AppHandle, query: Option<String>) -> Result<Vec<String
     .map_err(|e| format!("문서 목록 작업이 중단되었습니다 — {e}"))?
 }
 
+/// Which `cands` (paths written in pane `pane_id`'s terminal) are files the preview can show
+/// (`docs::probe_paths`: the pane's working folder, then workspaceRoot; None alike for
+/// anything refused, missing or outside). Same order as `cands`.
+#[tauri::command]
+async fn path_probe(app: AppHandle, pane_id: String, cands: Vec<String>) -> Result<Vec<Option<docs::PathHit>>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.try_state::<AppState>().ok_or("앱 상태가 아직 준비되지 않았습니다")?;
+        Ok(path_probe_in(&state, &pane_id, &cands))
+    })
+    .await
+    .map_err(|e| format!("경로 확인 작업이 중단되었습니다 — {e}"))?
+}
+
+pub(crate) fn path_probe_in(state: &AppState, pane_id: &str, cands: &[String]) -> Vec<Option<docs::PathHit>> {
+    // ws taken and released before any file system call
+    let cwd = state.ws.lock().unwrap().pane_by_id(pane_id).map(|p| p.cwd.clone());
+    docs::probe_paths(&workspace_root(state), cwd.as_deref(), cands)
+}
+
 /// Watch the document a document pane shows, or the memo applet's MEMO.md (replaces the pane's
 /// previous one). The watcher thread polls mtimes every second and emits `doc-changed {paneId}`.
 /// Runs on a blocking thread (canonicalize can be slow on a network share — review #12).
@@ -1144,6 +1163,7 @@ pub fn run() {
             inbox_issue_files,
             doc_read,
             doc_list_md,
+            path_probe,
             doc_watch,
             doc_unwatch,
             doc_open_url,

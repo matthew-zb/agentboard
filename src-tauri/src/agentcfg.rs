@@ -361,6 +361,8 @@ mod tests {
             session_name: Some(session.into()),
             doc_path: None,
             note: None,
+            preview: false,
+            preview_seq: 0,
         }
     }
 

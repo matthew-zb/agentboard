@@ -346,6 +346,14 @@ export function docListMd(query = null) {
   return invoke('doc_list_md', { query });
 }
 
+/**
+ * Which `cands` (paths written in pane `paneId`'s terminal) the preview can show: same order,
+ * `{path, rel, kind: 'md'|'txt'|'image'}` or null (refused, missing or outside the root alike).
+ */
+export function pathProbe(paneId, cands) {
+  return invoke('path_probe', { paneId, cands });
+}
+
 /** Poll the document shown in `paneId` (1 s); a change emits `doc-changed {paneId}`. */
 export function docWatch(paneId, path) {
   return invoke('doc_watch', { paneId, path });

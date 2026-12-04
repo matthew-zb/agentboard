@@ -1,5 +1,7 @@
 // Document tab view (Task 14, spec §5-2): a read-only markdown viewer mounted by pane.js into an
 // applet pane `{type:'applet', kind:'doc'}` (the pane's `docPath` is the document as opened).
+// A `.txt` is shown as is (<pre>); a preview pane (OpenPathSplit) gets new paths through `sync`
+// (an image path shows a placeholder line until the image viewer exists).
 //
 // Rendering (mdviewer's engine, vendored, no CDN): marked (GFM) with highlight.js inside code
 // blocks → string pre-filter → DOMPurify (first pass; every <img src> is taken off and kept
@@ -40,8 +42,11 @@ import {
   stripCssUrls,
   mermaidId,
   rewriteMermaidRefs,
+  previewSeen,
+  previewChanged,
 } from './docview-logic.js';
 import { isFocusTrapKey, focusLost } from './inbox-logic.js';
+import { viewKindOf } from './pathlink-logic.js';
 
 const LINE_PX = 40;
 const HLJS_LANGS = [
@@ -182,6 +187,19 @@ function altSpan(img) {
   s.textContent = imgAltText(img.getAttribute('alt'));
   s.title = '작업 폴더 안의 상대 경로 이미지만 표시합니다';
   return s;
+}
+
+/**
+ * A `.txt` document: the text as is in a `<pre>` (textContent — no markdown, no HTML, no links,
+ * no images; search still works). Same shape as renderMarkdown's result.
+ */
+function renderText(text) {
+  const frag = document.createDocumentFragment();
+  const pre = document.createElement('pre');
+  pre.className = 'doc-txt';
+  pre.textContent = text;
+  frag.appendChild(pre);
+  return { frag, toc: [], anchors: new Map(), images: [] };
 }
 
 /**
@@ -478,6 +496,7 @@ export function mountDoc(paneId, model) {
    * when shown.
    */
   async function loadOnce(path, { mode, scroll = 0, hash = '' }) {
+    if (viewKindOf(path) === 'image') return showImage(path, mode);
     const gen = ++st.gen;
     const keepTop = body.scrollTop;
     let doc;
@@ -499,7 +518,7 @@ export function mountDoc(paneId, model) {
     if (gen !== st.gen || st.disposed) return false;
     let rendered;
     try {
-      rendered = await renderMarkdown(doc.text, doc.rel, paneId);
+      rendered = doc.kind === 'txt' ? renderText(doc.text) : await renderMarkdown(doc.text, doc.rel, paneId);
     } catch (err) {
       if (gen !== st.gen || st.disposed) return false;
       showMessage('문서를 표시할 수 없습니다', err);
@@ -532,6 +551,29 @@ export function mountDoc(paneId, model) {
     // diagrams change heights: put the reader back where they were unless they scrolled since
     if (gen === st.gen && !st.disposed && body.scrollTop === settled && !hash) body.scrollTop = top;
     if (gen === st.gen) refreshSearch(false);
+    return true;
+  }
+
+  /**
+   * An image path (a preview pane, `OpenPathSplit`): its viewer is not built yet — one line in
+   * its place. Kept in the history like a document. Resolves true (shown).
+   */
+  function showImage(path, mode) {
+    st.gen++; // a slower document load in flight never overwrites it
+    if (!st.hist) st.hist = createHistory({ rel: path, scroll: 0 });
+    else if (mode === 'push') st.hist.push({ rel: path, scroll: 0 }, body.scrollTop);
+    st.rel = path;
+    st.toc = [];
+    st.anchors = new Map();
+    pathEl.textContent = path;
+    pathEl.title = path;
+    stateEl.textContent = '';
+    api.docUnwatch(paneId).catch(() => {});
+    const box = el('div', 'doc-missing');
+    box.append(el('div', 'doc-pending-title', '이미지 보기 준비 중'), el('div', 'doc-missing-detail', path));
+    content.replaceChildren(box);
+    body.scrollTop = 0;
+    refreshSearch(false);
     return true;
   }
 
@@ -705,7 +747,7 @@ export function mountDoc(paneId, model) {
     if (r.type === 'anchor') scrollToId(r.id);
     else if (r.type === 'doc') load(r.rel, { mode: 'push', hash: r.hash });
     else if (r.type === 'external') api.docOpenUrl(r.url).catch((err) => deps.toast(err));
-    else deps.toast('이 링크는 열지 않습니다 (작업 폴더 안의 .md 와 http/https 링크만 엽니다)', 'info');
+    else deps.toast('이 링크는 열지 않습니다 (작업 폴더 안의 .md·.txt 와 http/https 링크만 엽니다)', 'info');
   }
   const onDrag = (e) => e.preventDefault(); // no dragging links/images out of (or into) the view
 
@@ -724,11 +766,18 @@ export function mountDoc(paneId, model) {
 
   if (model && model.docPath) load(model.docPath, { mode: 'init' });
   else showMessage('파일을 찾을 수 없습니다', '문서 경로가 없습니다');
+  let seen = previewSeen(model); // what the pane model last asked this view to show
 
   return {
     el: root,
     focus() {
       if (!root.contains(document.activeElement)) root.focus({ preventScroll: true });
+    },
+    /** Every snapshot (pane.js syncPane): a preview pane sent a new path → show it (history push). */
+    sync(next) {
+      if (st.disposed || !previewChanged(seen, next)) return;
+      seen = previewSeen(next);
+      load(next.docPath, { mode: 'push' });
     },
     dispose() {
       if (st.disposed) return;

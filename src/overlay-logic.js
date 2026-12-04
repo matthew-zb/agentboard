@@ -186,6 +186,7 @@ const LABELS = {
   'pane.pick': '창 번호로 이동',
   'pane.nextAttention': '주의 창으로 이동',
   'pane.copyMode': '복사 모드',
+  'pane.openPath': '화면 경로 열기(옆 미리 보기)',
   'pane.paste': '붙여넣기',
   'pane.breakToTab': '현재 창을 새 탭으로 떼어내기',
   'tab.syncInput': '탭 입력 동기화 토글',

@@ -195,6 +195,16 @@ test('every default keybinding has a Korean label', () => {
   }
 });
 
+test('paletteItems: 「화면 경로 열기」 is listed with its key (touch screens have no Ctrl+click)', () => {
+  const defaults = JSON.parse(readFileSync(new URL('../../src-tauri/defaults/keybindings.json', import.meta.url), 'utf8'));
+  assert.equal(defaults['pane.openPath'], 'Alt+e');
+  const items = paletteItems(fixture(), { bindings: { 'pane.openPath': 'Alt+e' }, has: () => true });
+  assert.deepEqual(
+    items.find((i) => i.action.id === 'pane.openPath'),
+    { label: '화면 경로 열기(옆 미리 보기)', hint: 'Alt+e', action: { type: 'command', id: 'pane.openPath' } },
+  );
+});
+
 test('paletteItems: commands with keys, navigation, moves, merges, specials', () => {
   const ws = fixture();
   const bindings = { 'pane.splitRight': 'Alt+\\', 'app.palette': 'Alt+;', 'pane.copyMode': 'Alt+c', 'pane.breakToTab': null };

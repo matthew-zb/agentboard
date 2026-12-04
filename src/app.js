@@ -3,6 +3,7 @@ import * as api from './api.js';
 import {
   configurePanes,
   getPane,
+  hasPane,
   syncPane,
   disposePane,
   knownPaneIds,
@@ -64,6 +65,7 @@ import { mountInbox, configureInbox, setInboxFocus, revealInboxItem } from './in
 import { mountTodo, configureTodo } from './todo.js';
 import { inboxJumpCommand } from './todo-logic.js';
 import { mountDoc, configureDocView, renderMarkdown, loadImages } from './docview.js';
+import { screenPaths } from './pathlink.js';
 import { mountMemo, configureMemo } from './memo.js';
 import { mountDashboard, configureDashboard, updateDashboard, setDashboardFocus } from './dashboard.js';
 import { configureCopyMode, toggleCopyMode, copyActive, pruneCopySessions } from './copy-ui.js';
@@ -458,6 +460,38 @@ registerCommand('pane.breakToTab', () =>
 );
 
 // ---------------------------------------------------------------- copy mode · sync · paste (Task 14)
+
+// ---------------------------------------------------------------- paths in a terminal → preview (plan/261204_창분할_경로열기)
+
+/**
+ * Show `path` (a file path_probe found in pane `pane`'s output) in the tab's preview pane, split
+ * off `pane` to the right when there is none yet; the focus stays on `pane` (a user action).
+ */
+function openPathSplit(pane, path) {
+  enqueue(() => execute([{ type: 'openPathSplit', pane, path, dir: 'horizontal', focus: false }]));
+}
+
+// Alt+e (also in the palette — touch screens have no Ctrl+click): the paths on the focused
+// terminal's screen that the preview can show, newest first → pick one → preview
+registerCommand('pane.openPath', () => {
+  const pane = current && focusedPaneId(current.workspace);
+  if (!pane || overlayOpen()) return;
+  const term = hasPane(pane) ? getPane(pane).term : null;
+  if (!term) {
+    toast('터미널 창에서 쓰는 명령입니다', 'info');
+    return;
+  }
+  screenPaths(term, pane)
+    .then(async (options) => {
+      if (!options.length) {
+        toast('화면에 열 수 있는 경로가 없습니다 (md·txt·그림)', 'info');
+        return;
+      }
+      const path = await choose('화면 경로 열기 — 옆 미리 보기 (↑↓ · 글자 · Enter)', options);
+      if (path) openPathSplit(pane, path);
+    })
+    .catch(showError);
+});
 
 registerCommand('pane.copyMode', () => {
   const pane = current && focusedPaneId(current.workspace);
@@ -963,6 +997,7 @@ configurePanes({
   report: showError,
   keyFilter: (paneId, ev) => router.termKeyFilter(paneId, ev),
   onBell,
+  openPath: (paneId, path) => openPathSplit(paneId, path),
   // Applet panes (Task 10): the inbox view replaces the xterm. Its keys are handled on the
   // applet element (bubble phase), so the router's app chords always win.
   // Document tabs (Task 14) mount the markdown viewer the same way; the memo (below the inbox)

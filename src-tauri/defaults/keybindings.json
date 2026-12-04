@@ -15,6 +15,7 @@
   "pane.pick": "Alt+q",
   "pane.nextAttention": "Alt+a",
   "pane.copyMode": "Alt+c",
+  "pane.openPath": "Alt+e",
   "tab.syncInput": "Alt+i",
   "pane.paste": "Ctrl+Shift+V",
   "tab.prev": "Ctrl+Alt+h",
