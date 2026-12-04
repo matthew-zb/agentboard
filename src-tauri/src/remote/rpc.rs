@@ -48,6 +48,8 @@ pub const TABLE: &[(&str, Rule)] = &[
     ("app_exit", r(D, false)),
     ("inbox_list", r(O, false)),
     ("board_status", r(O, false)),
+    // this PC's theme for new Claude panes: a phone's theme is its own (plan 261202 §5)
+    ("term_theme_set", r(D, false)),
     ("inbox_mark_read", r(O, true)),
     ("inbox_mark_unread", r(O, true)),
     ("inbox_confirm_done", r(O, true)),
@@ -206,7 +208,7 @@ mod tests {
         let denied: Vec<&str> = TABLE.iter().filter(|(_, r)| r.kind == Kind::Deny).map(|(n, _)| *n).collect();
         assert_eq!(
             denied,
-            ["pty_resize", "app_exit", "inbox_add_files", "doc_open_url", "autostart_set", "remote_get", "remote_set", "remote_token", "remote_token_reset", "remote_start_on_set"]
+            ["pty_resize", "app_exit", "term_theme_set", "inbox_add_files", "doc_open_url", "autostart_set", "remote_get", "remote_set", "remote_token", "remote_token_reset", "remote_start_on_set"]
         );
         assert_eq!(deny_message("app_exit"), "원격에서는 할 수 없는 동작입니다: app_exit");
         assert_eq!(unknown_message("inbox_get"), "알 수 없는 명령입니다: inbox_get");

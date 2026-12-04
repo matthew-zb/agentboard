@@ -53,11 +53,11 @@
   --find-cur: #f5c542;
   --find-cur-text: #000;
   --qr-bg: #fff;
-  /* terminal area (decision ①: dark in both themes); follows <html data-term-theme>, not data-theme */
+  /* terminal area: follows <html data-term-theme>, not data-theme (the dark terminal here) */
   --term-bg: #1e1e1e;
 }
 
-/* light theme (<html data-theme="light">, VS Code Light+ family): UI only — no --term-* here */
+/* light theme (<html data-theme="light">, VS Code Light+ family): the UI — the terminal is below */
 :root[data-theme="light"] {
   --bg: #ffffff;
   --chrome: #f3f3f3;
@@ -112,7 +112,7 @@
   --qr-bg: #ffffff;
 }
 
-/* TERMINAL_FOLLOWS_THEME (ui-prefs-logic.js) → data-term-theme="light": the terminal area goes light too */
+/* data-term-theme="light" (TERMINAL_FOLLOWS_THEME, ui-prefs-logic.js): the terminal area goes light too */
 :root[data-term-theme="light"] {
   --term-bg: var(--bg);
 }

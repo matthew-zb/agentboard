@@ -1,6 +1,7 @@
 // Theme tokens (plan/261202_상태바버튼 §1.3, Task 6): every UI color in style.css is a variable;
 // :root holds the dark values (unchanged from 0c58bc8), :root[data-theme="light"] the light ones.
-// Terminal tokens (--term-*) are dark-only (decision ①) and follow data-term-theme, not data-theme.
+// Terminal tokens (--term-*) follow data-term-theme, not data-theme: :root has the dark terminal,
+// :root[data-term-theme="light"] the light one (plan §5 — the terminal follows the theme now).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -18,7 +19,7 @@ const value = (b, name) => {
 };
 const TERM = (v) => v.startsWith('--term-');
 
-test('every UI color token has a light value; terminal tokens stay dark-only (decision ①)', () => {
+test('every UI color token has a light value; terminal tokens are not in the UI light block', () => {
   const dark = vars(block(':root'));
   const light = vars(block(':root[data-theme="light"]'));
   const ui = [...dark].filter((v) => !TERM(v));
@@ -43,9 +44,10 @@ test('the dark values of the original ten tokens are unchanged (dark screen = 0c
   for (const [k, v] of Object.entries(was)) assert.equal(value(root, k), v, k);
 });
 
-test('the terminal area paints --term-bg, which only data-term-theme can change', () => {
+test('the terminal area paints --term-bg: dark in :root, light only through data-term-theme', () => {
   assert.equal(value(block(':root'), '--term-bg'), '#1e1e1e');
   assert.match(block('.term-host'), /background:\s*var\(--term-bg\)/);
   const termLight = block(':root[data-term-theme="light"]');
   assert.deepEqual([...vars(termLight)].filter((v) => !TERM(v)), []);
+  assert.equal(value(termLight, '--term-bg'), 'var(--bg)', 'the light terminal is the UI background (#ffffff)');
 });

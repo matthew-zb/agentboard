@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! cargo run --manifest-path src-tauri/Cargo.toml --example remote_dev -- [--port 47699] [--src <dir>] [--todos]
-//!     [--demo main|first|hold|focus|error|env|tabs] [--root <missing or empty dir>]
+//!     [--demo main|first|hold|focus|error|env|tabs] [--root <missing or empty dir>] [--term-theme dark|light]
 //! ```
 //!
 //! - `--demo <scene>`: example screens for the user guide (`docs/guide/images/`) — see `mod demo`.
@@ -19,6 +19,11 @@
 //!   Role panes (Dispatcher, Manager) would start a real `claude`: they are not started here and
 //!   say so; every other pane is started by the launcher's own `run_effects`, and the sink keeps
 //!   the model in step (`launcher::on_output` / `on_exited`) like the app's `AppSink`.
+//! - `--term-theme dark|light`: light terminal check (plan 261202 §5) — this PC's terminal theme
+//!   for Claude panes (what `term_theme_set` keeps), and instead of the tabs above one tab "dev"
+//!   whose left pane runs a **real** plain `claude` (profile `claude`, so it gets the theme-only
+//!   settings file; its session files go to the user's `~/.claude` like any session) beside two
+//!   `cmd.exe` (the Dispatcher tab stays, not started, as without the flag).
 //! - `--todos`: five example todos of that item (one 진행, one 보류, one 완료, two 대기), written
 //!   to the store directly — no Manager is told (role panes are not started here).
 //! - 127.0.0.1 only (`tsHost` empty, no allowed logins). Prints the URL, the token and the temp
@@ -109,10 +114,12 @@ struct Args {
     root: Option<PathBuf>,
     /// `--todos`: five example todos of the upload-check item (see `seed_todos`).
     todos: bool,
+    /// `--term-theme dark|light`: the light terminal check (see the module doc).
+    term_theme: Option<app_lib::termtheme::TermTheme>,
 }
 
 fn args() -> Args {
-    let mut a = Args { port: DEFAULT_PORT, src: PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../src")), demo: None, root: None, todos: false };
+    let mut a = Args { port: DEFAULT_PORT, src: PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../src")), demo: None, root: None, todos: false, term_theme: None };
     let mut it = std::env::args().skip(1);
     while let Some(x) = it.next() {
         match x.as_str() {
@@ -125,7 +132,11 @@ fn args() -> Args {
             }
             "--root" => a.root = Some(PathBuf::from(it.next().expect("--root <dir>"))),
             "--todos" => a.todos = true,
-            other => panic!("unknown argument {other} (use --port N, --src DIR, --demo SCENE, --root DIR, --todos)"),
+            "--term-theme" => {
+                let t = it.next().and_then(|t| app_lib::termtheme::TermTheme::parse(&t));
+                a.term_theme = Some(t.expect("--term-theme dark|light"));
+            }
+            other => panic!("unknown argument {other} (use --port N, --src DIR, --demo SCENE, --root DIR, --todos, --term-theme T)"),
         }
     }
     a
@@ -163,7 +174,8 @@ fn write(path: PathBuf, text: &str) {
 }
 
 fn main() {
-    let Args { port, src, demo: scene, root: given_root, todos } = args();
+    let Args { port, src, demo: scene, root: given_root, todos, term_theme } = args();
+    assert!(scene.is_none() || term_theme.is_none(), "--demo 와 --term-theme 은 함께 쓰지 않습니다");
     let tmp = tempfile::Builder::new().prefix("agentboard-remote-dev-").tempdir().expect("temp folder");
     if let Some(r) = &given_root {
         let non_empty = r.exists() && std::fs::read_dir(r).map(|mut d| d.next().is_some()).unwrap_or(true);
@@ -182,9 +194,18 @@ fn main() {
             {"pane": {"name": "left", "agent": "cmd", "focus": true}},
             {"pane": {"name": "right", "agent": "cmd"}}]}}"#,
     );
-    let config = match &scene {
-        Some(s) => demo::prepare(s, &root, tmp.path()),
-        None => r#"{"dispatcher": {"agent": "claude", "template": "dispatcher-inbox"},
+    write(
+        root.join(".agentboard/templates/term-check.json"),
+        r#"{"name": "term-check", "layout": {"split": "vertical", "sizes": [60, 40], "children": [
+            {"pane": {"name": "claude", "agent": "claude", "focus": true}},
+            {"split": "horizontal", "sizes": [50, 50], "children": [
+                {"pane": {"name": "shell", "agent": "cmd"}},
+                {"pane": {"name": "git", "agent": "cmd"}}]}]}}"#,
+    );
+    let config = match (&scene, term_theme) {
+        (Some(s), _) => demo::prepare(s, &root, tmp.path()),
+        (None, Some(_)) => r#"{"tabs": [{"name": "dev", "dir": "dev", "template": "term-check"}]}"#.to_string(),
+        (None, None) => r#"{"dispatcher": {"agent": "claude", "template": "dispatcher-inbox"},
             "tabs": [{"name": "dev", "dir": "dev", "template": "dev-two"},
                      {"name": "billing", "role": "manager", "dir": "billing"}]}"#
             .to_string(),
@@ -212,6 +233,9 @@ fn main() {
         appdata.join("run"),
     ));
     let _ = sink.state.set(Arc::downgrade(&state));
+    if let Some(t) = term_theme {
+        state.term_theme.set(t).expect("no file: memory only"); // before the first spawn
+    }
 
     // role panes would run a real `claude`: shown as not started (with --demo they run the
     // stand-in that prints example output); all others via the launcher
