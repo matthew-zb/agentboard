@@ -74,7 +74,8 @@ function fileLabel(path, sub) {
 /**
  * choose() options of an issue_view_files() answer (plan §I5): the first row is always the issue
  * list itself (issues/README.md), then the files in the backend's order (03.산출물 newest first →
- * 02.회의 → 01.입수자료). label = the path under its sub-folder, hint = the sub-folder.
+ * 02.회의 → 01.입수자료). label = the path under its sub-folder (the backend's `name`, else taken
+ * from `path`), hint = the sub-folder.
  */
 export function fileOptions(view) {
   const out = [];
@@ -82,7 +83,7 @@ export function fileOptions(view) {
   const files = view && Array.isArray(view.files) ? view.files : [];
   for (const f of files) {
     if (!f || !str(f.path)) continue;
-    out.push({ label: fileLabel(f.path, f.sub), hint: str(f.sub), value: f.path });
+    out.push({ label: str(f.name) || fileLabel(f.path, f.sub), hint: str(f.sub), value: f.path });
   }
   return out;
 }

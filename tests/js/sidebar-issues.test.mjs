@@ -206,6 +206,9 @@ test('fileOptions: the issue list (README) first, then the files in the backend 
     ],
   );
   assert.deepEqual(fileOptions({ readme: VIEW.readme, files: [] }).map((o) => o.label), [README_LABEL]);
+  // the backend's `name` (path under the sub-folder, `/` separators) is the label when given
+  const named = fileOptions({ readme: VIEW.readme, files: [{ ...VIEW.files[1], name: '분석/로그.txt' }, { path: 'W:/x/03.산출물/a.md', sub: '03.산출물', name: 'a.md' }] });
+  assert.deepEqual(named.slice(1).map((o) => o.label), ['분석/로그.txt', 'a.md']);
 });
 
 test('workspaceOptions: tabs with open or held issues, most ⏳ first', () => {
