@@ -5,6 +5,7 @@ import { renderTabBar } from './tabs.js';
 import { paneMark } from './pane.js';
 import { boardEntry } from './status-logic.js';
 import { tabIssues, issueMark, issueMarkTitle } from './issues-logic.js';
+import { setIcon, splitGlyph } from './icons.js';
 
 /** Focus chain: focused group → its active tab → that tab's lastFocusedPaneId. */
 export function focusedPaneId(ws) {
@@ -214,7 +215,9 @@ export function renderSidebar(el, ws, ctx) {
       if (mark) {
         const n = document.createElement('span');
         n.className = 'tree-issues';
-        n.textContent = mark;
+        const parts = splitGlyph(mark);
+        if (parts) setIcon(n, parts[0], parts[1]);
+        else n.textContent = mark;
         n.title = issueMarkTitle(t.issues);
         n.addEventListener('mousedown', (e) => {
           e.preventDefault();
@@ -226,7 +229,9 @@ export function renderSidebar(el, ws, ctx) {
       const pul = document.createElement('ul');
       tl.appendChild(pul);
       for (const p of t.panes) {
-        const pl = item(pul, 'tree-pane', p.symbol ? `${p.symbol} ${p.name}` : p.name, false);
+        const pl = item(pul, 'tree-pane', p.name, false);
+        // the mark as an icon coloured by its state (icons.js TONES), the name after it
+        if (p.symbol) setIcon(pl.firstChild, p.symbol, ` ${p.name}`, { tone: true });
         const select = (e) => {
           e.preventDefault();
           ctx.onSelect(g.id, t.id, p.id);
