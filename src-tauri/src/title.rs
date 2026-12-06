@@ -281,7 +281,7 @@ mod tests {
     fn titles_change_only_when_the_text_does_and_keep_the_last_on_exit() {
         let t = Titles::default();
         // the gate test's run 2, in order
-        assert!(!t.feed("p1", 1, &osc(0, "C:/Users/signaled/.local/bin/claude.exe")));
+        assert!(!t.feed("p1", 1, &osc(0, "C:/Users/me/.local/bin/claude.exe")));
         assert!(!t.feed("p1", 1, &osc(0, "claude")));
         assert!(!t.feed("p1", 1, &[osc(0, "Claude Code"), osc(0, "✳ Claude Code"), osc(0, "◐ Claude Code")].concat()));
         assert_eq!(t.get("p1", 1), None);
