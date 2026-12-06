@@ -107,13 +107,16 @@ function setup(start) {
   const clock = { now: start };
   const el = doc.createElement('div');
   const stop = startClock(el, { now: () => clock.now, doc, win, setTimer: timers.set, clearTimer: timers.clear });
-  const [time, date] = el.nodes;
-  return { doc, win, timers, clock, el, stop, time, date };
+  const [card] = el.nodes;
+  const [time, date] = card.nodes;
+  return { doc, win, timers, clock, el, stop, card, time, date };
 }
 
-test('startClock: two lines, the time over the date, the weekday in its own span', () => {
-  const { el, time, date, stop } = setup(at(2026, 12, 5, 17, 4, 30)); // a Saturday
-  assert.equal(el.nodes.length, 2);
+test('startClock: one card, two lines — the time over the date, the weekday in its own span', () => {
+  const { el, card, time, date, stop } = setup(at(2026, 12, 5, 17, 4, 30)); // a Saturday
+  assert.equal(el.nodes.length, 1);
+  assert.equal(card.className, 'clock-card');
+  assert.equal(card.nodes.length, 2);
   assert.equal(time.className, 'clock-time');
   assert.equal(time.textContent, '17:04');
   assert.equal(date.className, 'clock-date');
@@ -195,6 +198,37 @@ test('startClock: stop clears the timer and the listeners; no element → a no-o
   const stop = startClock(null, { doc: fakeDoc() });
   assert.equal(typeof stop, 'function');
   stop();
+});
+
+test('style: the card sticks at the top; time 20px 600 fixed-width digits; only a weekend weekday coloured; tree rules stay in #sidebar-tree', () => {
+  const css = src('src/style.css');
+  const rule = (sel) => {
+    const m = new RegExp(`${sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`).exec(css);
+    assert.ok(m, sel);
+    return m[1];
+  };
+  assert.match(rule('#sidebar-clock'), /position:\s*sticky;\s*top:\s*0/);
+  assert.match(rule('#sidebar-clock .clock-card'), /background:\s*var\(--clock-card\)/);
+  assert.match(rule('#sidebar-clock .clock-card'), /border-radius:\s*var\(--r\)/);
+  const time = rule('#sidebar-clock .clock-time');
+  for (const want of [/font-size:\s*20px/, /font-weight:\s*600/, /font-variant-numeric:\s*tabular-nums/, /letter-spacing:\s*0\.5px/]) assert.match(time, want);
+  const date = rule('#sidebar-clock .clock-date');
+  assert.match(date, /font-size:\s*12px/);
+  assert.match(date, /color:\s*var\(--clock-date\)/);
+  assert.match(date, /white-space:\s*nowrap/, 'the date stays on one line');
+  assert.match(rule('#sidebar-clock .clock-dow[data-day="sat"]'), /color:\s*var\(--dow-sat\)/);
+  assert.match(rule('#sidebar-clock .clock-dow[data-day="sun"]'), /color:\s*var\(--dow-sun\)/);
+  assert.doesNotMatch(css, /animation[^;]*clock|clock[^{]*\{[^}]*animation/, 'no blinking colon (K12)');
+  // the tree's descendant rules are scoped to #sidebar-tree: none reach the clock (e.g. a span rule)
+  const loose = [...css.matchAll(/^#sidebar (?!\{)[^{]*\{/gm)].map((m) => m[0]);
+  assert.deepEqual(loose, [], 'no `#sidebar <descendant>` rule');
+  // the four tokens in both themes; the card and weekend colours reuse the theme's own tokens
+  const block = (sel) => css.slice(css.indexOf(`${sel} {`), css.indexOf('}', css.indexOf(`${sel} {`)));
+  for (const b of [block(':root'), block(':root[data-theme="light"]')]) {
+    for (const v of ['--clock-card', '--clock-date', '--dow-sat', '--dow-sun']) assert.match(b, new RegExp(`${v}:`), v);
+  }
+  assert.match(block(':root'), /--clock-card:\s*var\(--chrome-2\)/);
+  assert.match(block(':root[data-theme="light"]'), /--clock-card:\s*var\(--bg\)/);
 });
 
 test('wiring: the clock sits above the tree in #sidebar; the tree redraw only touches #sidebar-tree', () => {

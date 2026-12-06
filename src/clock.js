@@ -18,11 +18,15 @@ export function startClock(el, opts = {}) {
     clearTimer = (t) => clearTimeout(t),
   } = opts;
   if (!el || !doc) return () => {};
+  // one card (K9) holding the two lines
+  const card = doc.createElement('div');
+  card.className = 'clock-card';
   const timeEl = doc.createElement('div');
   timeEl.className = 'clock-time';
   const dateEl = doc.createElement('div');
   dateEl.className = 'clock-date';
-  el.replaceChildren(timeEl, dateEl);
+  card.replaceChildren(timeEl, dateEl);
+  el.replaceChildren(card);
 
   // the date line: `12월 5일 (` + the weekday in its own span + `)`; on a weekend the span gets
   // data-day="sat" | "sun" and style.css colours that one character (K11)

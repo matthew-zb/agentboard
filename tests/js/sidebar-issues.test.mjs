@@ -164,8 +164,8 @@ test('renderSidebar: pressing ⏳N opens the list and does not select the tab', 
 
 test('the mark is inline in the tab line (sidebar spans are blocks), names stay text only', () => {
   const css = readFileSync(new URL('../../src/style.css', import.meta.url), 'utf8');
-  const rule = /#sidebar \.tree-issues\s*\{([^}]*)\}/.exec(css);
-  assert.ok(rule, '#sidebar .tree-issues rule');
+  const rule = /#sidebar-tree \.tree-issues\s*\{([^}]*)\}/.exec(css);
+  assert.ok(rule, '#sidebar-tree .tree-issues rule');
   assert.match(rule[1], /display:\s*inline/);
   assert.match(rule[1], /cursor:\s*pointer/);
   const src = readFileSync(new URL('../../src/groups.js', import.meta.url), 'utf8');

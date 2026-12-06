@@ -62,6 +62,13 @@
   --find-cur: #f5c542;
   --find-cur-text: #000000;
   --qr-bg: #ffffff;
+  /* sidebar clock (plan 261206_사이드바시계 K9·K11): a card one step lighter than the sidebar; the
+     date a little lighter than --muted so it keeps 4.5:1 on the card (lead decision); only the
+     weekend weekday is coloured */
+  --clock-card: var(--chrome-2);
+  --clock-date: #8a8f99;
+  --dow-sat: var(--accent);
+  --dow-sun: var(--bad);
   /* terminal area: follows <html data-term-theme>, not data-theme (the dark terminal here) —
      the same graphite as the panes (ui-prefs-logic TERM.dark) */
   --term-bg: #18191c;
@@ -124,6 +131,10 @@
   --find-cur: #f5c542;
   --find-cur-text: #000000;
   --qr-bg: #ffffff;
+  --clock-card: var(--bg);
+  --clock-date: var(--muted);
+  --dow-sat: var(--accent);
+  --dow-sun: var(--bad);
 }
 
 /* data-term-theme="light" (TERMINAL_FOLLOWS_THEME, ui-prefs-logic.js): the terminal area goes light too */
@@ -264,10 +275,20 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 
 /* ---- sidebar: indent guides ---- */
 #sidebar { flex: 0 0 220px; overflow: auto; background: var(--chrome); border-right: 1px solid var(--line); font-size: var(--fs); user-select: none; }
-#sidebar ul { list-style: none; margin: 0; padding-left: 0; }
-#sidebar ul ul { margin-left: 9px; padding-left: 7px; border-left: 1px solid var(--line); }
-#sidebar ul.tree { padding: var(--s2) 6px; }
-#sidebar li > span { display: flex; align-items: center; gap: 6px; padding: 2px 6px; border-radius: var(--r-sm); line-height: 18px; white-space: nowrap; }
+/* the clock card at the top (plan 261206_사이드바시계 K3·K9~K12): stays while the tree scrolls, not
+   clickable; time 20px 600 with fixed-width digits, the date 12px, only a weekend weekday coloured.
+   The sidebar's background behind it so the tree does not show through the 6px gap when scrolled. */
+#sidebar-clock { position: sticky; top: 0; z-index: 1; padding: 6px 6px 0; background: var(--chrome); }
+#sidebar-clock .clock-card { padding: var(--s2) 10px; border-radius: var(--r); background: var(--clock-card); }
+#sidebar-clock .clock-time { color: var(--text); font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: 0.5px; line-height: 24px; }
+#sidebar-clock .clock-date { margin-top: 2px; color: var(--clock-date); font-size: 12px; line-height: 16px; white-space: nowrap; }
+#sidebar-clock .clock-dow[data-day="sat"] { color: var(--dow-sat); }
+#sidebar-clock .clock-dow[data-day="sun"] { color: var(--dow-sun); }
+/* the tree (renderSidebar → #sidebar-tree) */
+#sidebar-tree ul { list-style: none; margin: 0; padding-left: 0; }
+#sidebar-tree ul ul { margin-left: 9px; padding-left: 7px; border-left: 1px solid var(--line); }
+#sidebar-tree ul.tree { padding: var(--s2) 6px; }
+#sidebar-tree li > span { display: flex; align-items: center; gap: 6px; padding: 2px 6px; border-radius: var(--r-sm); line-height: 18px; white-space: nowrap; }
 .tree-group { margin-top: 6px; color: var(--faint); font-size: 10px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
 .tree-group.mark { color: var(--muted); }
 .tree-tab, .tree-pane { cursor: pointer; }
@@ -276,11 +297,11 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .tree-pane { color: var(--text); }
 .tree-tab:hover, .tree-pane:hover { background: var(--chrome-2); }
 /* 「하는 일」 under an agent pane's name: dim, indented, one line cut with 「…」 (title = all) */
-#sidebar .tree-doing { display: block; padding: 0 6px 3px; padding-left: 26px; color: var(--muted); font-size: var(--fs-s); line-height: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+#sidebar-tree .tree-doing { display: block; padding: 0 6px 3px; padding-left: 26px; color: var(--muted); font-size: var(--fs-s); line-height: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
 /* ⏳N after a tab's name (plan 261206 사이드바이슈표시): open issues; a press opens the list — the
    badge shape, at the end of the line */
-#sidebar .tree-issues { display: inline-flex; align-items: center; gap: 2px; height: 16px; box-sizing: border-box; margin-left: auto; padding: 0 6px; border-radius: var(--r-sm); background: var(--badge); color: var(--muted); font-size: var(--fs-s); font-weight: 600; line-height: 16px; cursor: pointer; }
-#sidebar .tree-issues:hover { background: var(--line-strong); color: var(--text); }
+#sidebar-tree .tree-issues { display: inline-flex; align-items: center; gap: 2px; height: 16px; box-sizing: border-box; margin-left: auto; padding: 0 6px; border-radius: var(--r-sm); background: var(--badge); color: var(--muted); font-size: var(--fs-s); font-weight: 600; line-height: 16px; cursor: pointer; }
+#sidebar-tree .tree-issues:hover { background: var(--line-strong); color: var(--text); }
 
 /* ---- overlays (Task 13) ---- */
 .ov-backdrop { position: fixed; inset: 0; z-index: 50; display: flex; justify-content: center; align-items: flex-start; padding-top: 12vh; background: var(--backdrop); }
