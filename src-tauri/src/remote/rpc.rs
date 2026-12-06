@@ -228,8 +228,6 @@ mod tests {
         assert_eq!(lookup("pty_attach").unwrap().kind, Kind::Terminal);
     }
 
-    /// 할일 칸 s·b·c (2026-12-02 todo-actions §3): Ordered like the inbox c·d, and it shows
-    /// 「원격 입력 중」.
     /// Sidebar issues (plan 261206 사이드바 이슈): the three list commands are read-only and run
     /// on their own blocking thread, like inbox_issue_files; they are real Tauri commands.
     #[test]
@@ -241,6 +239,8 @@ mod tests {
         }
     }
 
+    /// 할일 칸 s·b·c (2026-12-02 todo-actions §3): Ordered like the inbox c·d, and it shows
+    /// 「원격 입력 중」.
     #[test]
     fn todo_change_is_ordered_and_mutating() {
         assert_eq!(lookup("todo_change"), Some(r(O, true)));
