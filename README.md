@@ -235,7 +235,7 @@ split 노드(`horizontal` = 좌|우, `vertical` = 위/아래, `sizes` 퍼센트)
 | `inbox_ask(item, ask, ask_kind?)` | manager(담당) | 이미 있는 항목을 결정 대기로 표시·바꿈(⚠도 같이), `ask`가 빈 글이면 끔(답을 받았을 때). 종료 제안·사용자의 종료(`c`)·「할일로(i)」면 저절로 꺼지고 삭제하면 셈에서 빠짐. 종료 제안된 항목에는 켤 수 없음. 바뀔 때마다 타임라인 메모(「결정 대기(질문·승인): …」 / 「결정 답함(…): …」) |
 | `inbox_list(state?)` | 모두 | 항목 조회(Manager는 자기 담당, dispatcher는 전체) |
 | `inbox_confirm_done(item)` | dispatcher | 사용자가 그 항목을 종료하라고 말할 때만: 완료되지 않은 항목을 어느 상태든 완료로(인박스 `c`와 같은 일·같은 조건 — 종료 제안 전이어도 됨, 완료된 항목은 거부, 집중근무로 목록에 안 보이는 항목도). 그 항목의 끝나지 않은 할일도 완료. 그 뒤 앱이 dispatcher에게 「인박스 종료 확인」 알림을 보내 담당 Manager에게 전한다 |
-| `issue_create(title, item?)` | manager | `<작업 폴더>/issues/<YYYYMMDD-제목>/{input,output}` 생성·연결 |
+| `issue_create(title, item?)` | manager | `<작업 폴더>/issues/<YYMMDD_요약>/{01.입수자료,03.산출물}` 생성 + `issues/README.md` 표에 한 줄(⏳ 진행)·연결. 이름이 겹치면 `_2`·`_3`. 옛 `<YYYYMMDD-제목>/{input,output}` 폴더도 그대로 읽음 |
 | `hire_lead(team, brief_path, extra_prompt?)` | manager | 팀 리드 창 추가(같은 팀이면 기존 리드 반환) |
 | `hire_member(extra_prompt?)` | lead | 팀원 창 추가(팀당 상한) |
 | `dismiss(agent)` · `dismiss_team(team)` | manager, lead | 팀원 해고 · 팀 해산(리드는 자기 팀원만) |

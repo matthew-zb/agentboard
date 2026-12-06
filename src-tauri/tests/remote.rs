@@ -645,7 +645,7 @@ fn upload_saves_into_the_issue_folder() {
     assert_eq!(st, 200, "{body}");
     let v: Value = serde_json::from_str(&body).unwrap();
     let first = std::path::PathBuf::from(v["file"].as_str().unwrap());
-    assert_eq!(first, idir.join("input").join("note.md"));
+    assert_eq!(first, idir.join(app_lib::issues::INPUT_DIR).join("note.md"));
     assert_eq!(std::fs::read_to_string(&first).unwrap(), "한글 내용");
     let (st, body) = upload(a, &format!("{ok}X-AB-Name: note.md\r\n"), b"second");
     assert_eq!(st, 200, "{body}");

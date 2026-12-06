@@ -657,7 +657,7 @@ pub fn check_external_url(url: &str) -> Result<String, String> {
     Ok(url.to_string())
 }
 
-/// One file of an issue folder (`name` relative to input/ or output/, `/` separators).
+/// One file of an issue folder (`name` relative to its sub-folder, `/` separators).
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct IssueFile {
@@ -666,17 +666,22 @@ pub struct IssueFile {
     pub is_md: bool,
 }
 
-/// `inbox_issue_files` result.
+/// `inbox_issue_files` result: received material (`input`) and what we made (`output`), and the
+/// real names of those sub-folders (`01.입수자료` / `03.산출물`, or `input` / `output` in an
+/// old-layout issue) for the screen. No issue → all empty.
 #[derive(Debug, Clone, Serialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct IssueFiles {
     pub input: Vec<IssueFile>,
     pub output: Vec<IssueFile>,
+    pub input_dir: String,
+    pub output_dir: String,
 }
 
-/// Files under `<issue>/input` and `<issue>/output` (recursive, links skipped, sorted by name,
-/// at most 500 each). A sub-folder that is itself a link, or does not resolve to a direct child of
-/// the issue folder, lists nothing. `issue_dir` comes from [`crate::issues::resolve`].
+/// Files under the issue's two sub-folders ([`crate::issues::Layout::of`]; recursive, links
+/// skipped, sorted by name, at most 500 each). A sub-folder that is itself a link, or does not
+/// resolve to a direct child of the issue folder, lists nothing. `issue_dir` comes from
+/// [`crate::issues::resolve`].
 pub fn issue_files(issue_dir: &Path) -> Result<IssueFiles, String> {
     let issue_real = std::fs::canonicalize(issue_dir).map_err(|_| "이슈 폴더를 찾을 수 없습니다".to_string())?;
     let list = |sub: &str| -> Vec<IssueFile> {
@@ -728,7 +733,13 @@ pub fn issue_files(issue_dir: &Path) -> Result<IssueFiles, String> {
         }
         out
     };
-    Ok(IssueFiles { input: list("input"), output: list("output") })
+    let layout = crate::issues::Layout::of(issue_dir);
+    Ok(IssueFiles {
+        input: list(layout.input()),
+        output: list(layout.output()),
+        input_dir: layout.input().to_string(),
+        output_dir: layout.output().to_string(),
+    })
 }
 
 // ───────── watch path for a document that may not exist (yet) ─────────
@@ -1445,27 +1456,43 @@ mod tests {
         assert_eq!(f.output[ISSUE_FILES_MAX - 1].name, format!("f{:04}.md", ISSUE_FILES_MAX - 1));
     }
 
+    /// plan 261206 §4.2: `01.입수자료` / `03.산출물`, and `input` / `output` of an old-layout issue.
     #[test]
     fn issue_files_list_input_and_output() {
         let tmp = tempfile::tempdir().unwrap();
-        let issue = tmp.path().join("issues").join("20261025-x");
-        write(&issue.join("input/메일.md"), "x");
-        write(&issue.join("input/첨부.pdf"), "x");
-        write(&issue.join("output/report.md"), "x");
-        write(&issue.join("output/sub/b.md"), "x");
-        let f = issue_files(&issue).unwrap();
         let names = |v: &Vec<IssueFile>| v.iter().map(|f| (f.name.clone(), f.is_md)).collect::<Vec<_>>();
+        let issue = tmp.path().join("issues").join("261025_x");
+        write(&issue.join("01.입수자료/메일.md"), "x");
+        write(&issue.join("01.입수자료/첨부.pdf"), "x");
+        write(&issue.join("03.산출물/report.md"), "x");
+        write(&issue.join("03.산출물/sub/b.md"), "x");
+        write(&issue.join("02.회의/회의록.md"), "x");
+        let f = issue_files(&issue).unwrap();
+        assert_eq!((f.input_dir.as_str(), f.output_dir.as_str()), ("01.입수자료", "03.산출물"));
         assert_eq!(names(&f.input), [("메일.md".to_string(), true), ("첨부.pdf".to_string(), false)]);
         assert_eq!(names(&f.output), [("report.md".to_string(), true), ("sub/b.md".to_string(), true)]);
-        assert_eq!(f.output[1].path, issue.join("output").join("sub").join("b.md"));
-        // a junction at output/ pointing elsewhere is not listed
+        assert_eq!(f.output[1].path, issue.join("03.산출물").join("sub").join("b.md"));
+
+        let old = tmp.path().join("issues").join("20261025-x");
+        write(&old.join("input/메일.md"), "x");
+        write(&old.join("output/report.md"), "x");
+        let f = issue_files(&old).unwrap();
+        assert_eq!((f.input_dir.as_str(), f.output_dir.as_str()), ("input", "output"));
+        assert_eq!(names(&f.input), [("메일.md".to_string(), true)]);
+        assert_eq!(names(&f.output), [("report.md".to_string(), true)]);
+        assert_eq!(f.output[0].path, old.join("output").join("report.md"));
+
+        // a junction at the output folder pointing elsewhere is not listed (either layout)
         let outside = tmp.path().join("outside");
         write(&outside.join("o.md"), "x");
-        let issue2 = tmp.path().join("issues").join("20261025-y");
-        std::fs::create_dir_all(issue2.join("input")).unwrap();
-        if crate::issues::tests::link_dir(&issue2.join("output"), &outside) {
-            let f = issue_files(&issue2).unwrap();
-            assert!(f.output.is_empty());
+        for (name, input, output) in [("20261025-y", "input", "output"), ("261025_y", "01.입수자료", "03.산출물")] {
+            let issue2 = tmp.path().join("issues").join(name);
+            std::fs::create_dir_all(issue2.join(input)).unwrap();
+            if crate::issues::tests::link_dir(&issue2.join(output), &outside) {
+                let f = issue_files(&issue2).unwrap();
+                assert!(f.output.is_empty(), "{name}");
+                assert_eq!(f.output_dir, output, "a link never switches the layout");
+            }
         }
     }
 

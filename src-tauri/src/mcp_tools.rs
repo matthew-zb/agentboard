@@ -154,7 +154,7 @@ fn implemented() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "issue_create",
-            description: "자기 작업 폴더에 이슈 폴더(issues/<YYYYMMDD-제목>/{input,output})를 만들고, 항목을 주면 연결합니다. 반환: 이슈 id와 경로.",
+            description: "자기 작업 폴더에 이슈 폴더(issues/<YYMMDD_요약>/{01.입수자료,03.산출물})를 만들고 issues/README.md 표에 한 줄(⏳ 진행)을 넣습니다. 항목을 주면 연결합니다. 반환: 이슈 id와 경로(input = 받은 자료 폴더, output = 산출물 폴더).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -729,8 +729,12 @@ fn inbox_ask(state: &AppState, caller: &Caller, args: &Value) -> Result<Value, S
     Ok(json!(reply))
 }
 
-/// `{"issue": id, "path", "input", "output"}`. With `item`: the caller must own it, and an
-/// item that already has an issue gets that issue back (a retried call makes no new folder).
+/// `{"issue": id, "path", "input", "output", "readme"}` — `input` / `output` are the issue's
+/// received-material and output folders (`01.입수자료` / `03.산출물`, or `input` / `output` of an
+/// old-layout issue); a new issue also gets its `issues/README.md` row (`readme`), and when only
+/// that row failed the folder stays and `warning` says so. With `item`: the caller must own it,
+/// and an item that already has an issue gets that issue back (a retried call makes no new
+/// folder, no new row).
 fn issue_create(state: &AppState, caller: &Caller, args: &Value) -> Result<Value, String> {
     let title = req_str(args, "title")?;
     if title.trim().is_empty() {
@@ -738,7 +742,8 @@ fn issue_create(state: &AppState, caller: &Caller, args: &Value) -> Result<Value
     }
     cap_chars("title", &title, TITLE_MAX)?;
     let reply = |id: &str, path: &std::path::Path| {
-        json!({ "issue": id, "path": path, "input": path.join("input"), "output": path.join("output") })
+        let layout = issues::Layout::of(path);
+        json!({ "issue": id, "path": path, "input": path.join(layout.input()), "output": path.join(layout.output()) })
     };
     let item = opt_str(args, "item")?;
     if let Some(item_id) = &item {
@@ -755,13 +760,18 @@ fn issue_create(state: &AppState, caller: &Caller, args: &Value) -> Result<Value
     }
     let (_, workspace) = caller_tab(state, caller)?;
     let (id, path) = issues::create(&workspace, &title, chrono::Local::now().date_naive())?;
+    let mut out = reply(&id, &path);
+    match issues::add_to_readme(&workspace, &id, &title) {
+        Ok(readme) => out["readme"] = json!(readme),
+        Err(e) => out["warning"] = json!(format!("이슈 폴더({id})는 만들었지만 issues/README.md 표에 넣지 못했습니다 — {e}")),
+    }
     if let Some(item_id) = &item {
         state
             .inbox
             .link_issue(caller, item_id, &id, &path)
             .map_err(|e| format!("이슈 폴더({id})는 만들었지만 항목에 연결하지 못했습니다: {e}"))?;
     }
-    Ok(reply(&id, &path))
+    Ok(out)
 }
 
 /// `{"tab": <tab name>, "teams": [{"team", "panes": [{"pane","name","role","sessionName","status"}]}]}`;

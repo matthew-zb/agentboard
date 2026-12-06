@@ -269,7 +269,8 @@ pub struct InboxChanged {
     pub version: u64,
 }
 
-/// Issue sub-folder for [`Inbox::add_files`]. Wire: `"input" | "output"`.
+/// Issue sub-folder for [`Inbox::add_files`]: received material or what we made. Wire:
+/// `"input" | "output"` (the folder itself follows the issue's layout, [`Target::dir_name`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Target {
@@ -278,10 +279,13 @@ pub enum Target {
 }
 
 impl Target {
-    pub fn dir_name(self) -> &'static str {
+    /// The sub-folder of issue folder `issue_dir`: `01.입수자료` / `03.산출물`, or `input` /
+    /// `output` in an old-layout folder ([`issues::Layout::of`]).
+    pub fn dir_name(self, issue_dir: &Path) -> &'static str {
+        let layout = issues::Layout::of(issue_dir);
         match self {
-            Target::Input => "input",
-            Target::Output => "output",
+            Target::Input => layout.input(),
+            Target::Output => layout.output(),
         }
     }
 }
@@ -1040,7 +1044,8 @@ impl Inbox {
         })
     }
 
-    /// The user copies files into the linked issue's `input/` or `output/`: regular files only
+    /// The user copies files into the linked issue's `01.입수자료/` or `03.산출물/` (`input/` or
+    /// `output/` in an old-layout issue, [`Target::dir_name`]): regular files only
     /// (directories and missing paths refused before anything is copied), copies never
     /// overwrite (`name (2).ext`). The issue folder is re-derived from `owner_workspace` (the
     /// owner tab's current workspace, looked up by the caller from `ws`) and validated with
@@ -1057,7 +1062,7 @@ impl Inbox {
         if paths.is_empty() {
             return Err("복사할 파일이 없습니다".into());
         }
-        let dest = self.issue_dest(id, target, owner_workspace)?;
+        let (dest, folder) = self.issue_dest(id, target, owner_workspace)?;
         for p in paths {
             match std::fs::metadata(p) {
                 Err(_) => return Err(format!("파일을 찾을 수 없습니다: {}", file_name_of(p))),
@@ -1080,7 +1085,7 @@ impl Inbox {
         }
         if !copied.is_empty() {
             let names: Vec<String> = copied.iter().map(|d| file_name_of(d)).collect();
-            let text = format!("{}: {}", target.dir_name(), names.join(", "));
+            let text = format!("{folder}: {}", names.join(", "));
             self.update(id, |it| {
                 it.timeline.push(entry(WHO_USER, TimelineKind::FilesAdded, &text));
                 Ok(true)
@@ -1095,8 +1100,9 @@ impl Inbox {
 
     /// The checked destination folder of [`Inbox::add_files`] / [`Inbox::add_bytes`]: the item's
     /// linked issue re-derived from `owner_workspace` (must match the stored `issuePath`), then
-    /// its `input/` or `output/` — not a link, created if missing, resolving inside the issue.
-    fn issue_dest(&self, id: &str, target: Target, owner_workspace: &Path) -> Result<PathBuf, String> {
+    /// its [`Target::dir_name`] sub-folder — not a link, created if missing, resolving inside the
+    /// issue. Returns the folder and its name.
+    fn issue_dest(&self, id: &str, target: Target, owner_workspace: &Path) -> Result<(PathBuf, &'static str), String> {
         let item = self.get(id).ok_or_else(|| not_found(id))?;
         let Some(issue) = &item.issue else {
             return Err("이슈 폴더가 연결되지 않은 항목입니다 — 먼저 이슈를 만들어 주세요".into());
@@ -1113,29 +1119,30 @@ impl Inbox {
             return Err(format!("저장된 이슈 경로가 담당 탭의 이슈 폴더와 다릅니다 — 복사하지 않습니다: {issue}"));
         }
         let issue_path = &issue_path;
-        let dest = issue_path.join(target.dir_name());
+        let folder = target.dir_name(issue_path);
+        let dest = issue_path.join(folder);
         if std::fs::symlink_metadata(&dest).map_or(false, |m| m.file_type().is_symlink()) {
-            return Err(format!("이슈 폴더의 {} 폴더가 링크입니다 — 복사하지 않습니다", target.dir_name()));
+            return Err(format!("이슈 폴더의 {folder} 폴더가 링크입니다 — 복사하지 않습니다"));
         }
-        std::fs::create_dir_all(&dest).map_err(|e| format!("{} 폴더를 만들 수 없습니다 — {e}", target.dir_name()))?;
+        std::fs::create_dir_all(&dest).map_err(|e| format!("{folder} 폴더를 만들 수 없습니다 — {e}"))?;
         let inside = match (std::fs::canonicalize(&dest), std::fs::canonicalize(issue_path)) {
             (Ok(d), Ok(i)) => d.parent() == Some(i.as_path()),
             _ => false,
         };
         if !inside {
-            return Err(format!("{} 폴더가 이슈 폴더 밖을 가리킵니다 — 복사하지 않습니다", target.dir_name()));
+            return Err(format!("{folder} 폴더가 이슈 폴더 밖을 가리킵니다 — 복사하지 않습니다"));
         }
-        Ok(dest)
+        Ok((dest, folder))
     }
 
     /// Remote upload (spec §10.3): write `bytes` as `name` (already checked by
-    /// `remote::upload::sanitize_name`) into the issue's `input/` or `output/`, never overwriting
-    /// (`copy_unique`'s numbering), and note it in the timeline like `add_files`. The write runs
-    /// with no lock held.
+    /// `remote::upload::sanitize_name`) into the issue's [`Target::dir_name`] sub-folder, never
+    /// overwriting (`copy_unique`'s numbering), and note it in the timeline like `add_files`. The
+    /// write runs with no lock held.
     pub fn add_bytes(&self, id: &str, name: &str, bytes: &[u8], target: Target, owner_workspace: &Path) -> Result<PathBuf, String> {
-        let dest = self.issue_dest(id, target, owner_workspace)?;
+        let (dest, folder) = self.issue_dest(id, target, owner_workspace)?;
         let path = write_unique(name, bytes, &dest)?;
-        let text = format!("{}: {}", target.dir_name(), file_name_of(&path));
+        let text = format!("{folder}: {}", file_name_of(&path));
         self.update(id, |it| {
             it.timeline.push(entry(WHO_USER, TimelineKind::FilesAdded, &text));
             Ok(true)
@@ -1286,6 +1293,7 @@ impl Inbox {
 mod tests {
     use super::*;
     use crate::control::Caller;
+    use crate::issues::{INPUT_DIR, OUTPUT_DIR};
     use crate::roles::Role;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
@@ -1597,30 +1605,30 @@ mod tests {
         assert!(f.inbox.link_issue(&m, &id, "20261025-other", &ws.join("issues/20261025-other")).is_err());
 
         let out = f.inbox.add_files(&id, &[src.join("a.md"), src.join("noext")], Target::Input, &ws).unwrap();
-        assert_eq!(out, vec![idir.join("input").join("a.md"), idir.join("input").join("noext")]);
+        assert_eq!(out, vec![idir.join(INPUT_DIR).join("a.md"), idir.join(INPUT_DIR).join("noext")]);
         std::fs::write(src.join("a.md"), "two").unwrap();
         let out = f.inbox.add_files(&id, &[src.join("a.md"), src.join("a.md"), src.join("noext")], Target::Input, &ws).unwrap();
         assert_eq!(
             out,
-            vec![idir.join("input/a (2).md"), idir.join("input/a (3).md"), idir.join("input/noext (2)")]
+            vec![idir.join("01.입수자료/a (2).md"), idir.join("01.입수자료/a (3).md"), idir.join("01.입수자료/noext (2)")]
         );
-        assert_eq!(std::fs::read_to_string(idir.join("input/a.md")).unwrap(), "one", "never overwritten");
-        assert_eq!(std::fs::read_to_string(idir.join("input/a (2).md")).unwrap(), "two");
+        assert_eq!(std::fs::read_to_string(idir.join("01.입수자료/a.md")).unwrap(), "one", "never overwritten");
+        assert_eq!(std::fs::read_to_string(idir.join("01.입수자료/a (2).md")).unwrap(), "two");
         assert!(src.join("a.md").exists(), "copied, not moved");
         let out = f.inbox.add_files(&id, &[src.join("a.md")], Target::Output, &ws).unwrap();
-        assert_eq!(out, vec![idir.join("output/a.md")]);
+        assert_eq!(out, vec![idir.join("03.산출물/a.md")]);
         let it = f.inbox.get(&id).unwrap();
         assert_eq!(it.timeline.iter().filter(|e| e.kind == TimelineKind::FilesAdded).count(), 3);
 
         // directories and missing sources are refused (Korean), nothing copied
-        let before = std::fs::read_dir(idir.join("input")).unwrap().count();
+        let before = std::fs::read_dir(idir.join(INPUT_DIR)).unwrap().count();
         let err = f.inbox.add_files(&id, &[src.join("a.md"), src.join("sub")], Target::Input, &ws).unwrap_err();
         assert!(err.contains("폴더"), "{err}");
         let err = f.inbox.add_files(&id, &[src.join("missing.txt")], Target::Input, &ws).unwrap_err();
         assert!(err.contains("missing.txt"), "{err}");
         assert!(!err.contains(&*src.to_string_lossy()), "file name only: {err}");
         assert!(f.inbox.add_files(&id, &[], Target::Input, &ws).is_err());
-        assert_eq!(std::fs::read_dir(idir.join("input")).unwrap().count(), before);
+        assert_eq!(std::fs::read_dir(idir.join(INPUT_DIR)).unwrap().count(), before);
         // a stored link that does not look like an issue folder is not used
         {
             let mut g = f.inbox.inner.lock().unwrap();
@@ -1630,19 +1638,19 @@ mod tests {
         // a different (e.g. stale) workspace never matches the stored link either
         assert!(f.inbox.add_files(&id, &[src.join("a.md")], Target::Input, f.dir.path()).is_err());
         // nothing was ever written outside the issue folder
-        assert!(!f.dir.path().join("input").exists() && !ws.join("input").exists());
+        assert!(!f.dir.path().join(INPUT_DIR).exists() && !ws.join(INPUT_DIR).exists());
 
-        // a junction planted at the issue's input/ (pointing outside) is refused
+        // a junction planted at the issue's 03.산출물/ (pointing outside) is refused
         {
             let mut g = f.inbox.inner.lock().unwrap();
             g.items.get_mut(&id).unwrap().issue_path = Some(idir.clone());
         }
         let outside = f.dir.path().join("outside");
         std::fs::create_dir(&outside).unwrap();
-        std::fs::remove_dir_all(idir.join("output")).unwrap();
-        if crate::issues::tests::link_dir(&idir.join("output"), &outside) {
+        std::fs::remove_dir_all(idir.join(OUTPUT_DIR)).unwrap();
+        if crate::issues::tests::link_dir(&idir.join(OUTPUT_DIR), &outside) {
             let err = f.inbox.add_files(&id, &[src.join("a.md")], Target::Output, &ws).unwrap_err();
-            assert!(err.contains("output"), "{err}");
+            assert!(err.contains(OUTPUT_DIR), "{err}");
             assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "nothing copied outside");
         } else {
             eprintln!("junction/symlink creation refused by the OS — junction part skipped");
@@ -1670,12 +1678,43 @@ mod tests {
         assert_eq!(std::fs::read(&a).unwrap(), b"one");
         assert_eq!(std::fs::read(&b).unwrap(), b"two");
         assert_eq!(a.parent(), b.parent());
-        assert!(a.parent().unwrap().ends_with("input"));
+        assert!(a.parent().unwrap().ends_with(INPUT_DIR));
         assert!(b.ends_with("note (2).md"), "copy_unique's numbering: {b:?}");
         let tl = f.inbox.get(&id).unwrap().timeline;
-        assert!(tl.iter().any(|e| e.kind == TimelineKind::FilesAdded && e.text.contains("input: note.md")));
+        assert!(tl.iter().any(|e| e.kind == TimelineKind::FilesAdded && e.text.contains("01.입수자료: note.md")));
         let o = f.inbox.add_bytes(&id, "note.md", b"out", Target::Output, &ws).unwrap();
-        assert!(o.parent().unwrap().ends_with("output") && o.ends_with("note.md"));
+        assert!(o.parent().unwrap().ends_with(OUTPUT_DIR) && o.ends_with("note.md"));
+    }
+
+    /// plan 261206 §4.2: saved material lands in `01.입수자료` / `03.산출물` of a new issue and in
+    /// `input` / `output` of an old-layout one; the timeline note names the real folder.
+    #[test]
+    fn saved_files_follow_the_issue_layout() {
+        let (f, id, ws) = item_with_issue();
+        let idir = ws.join("issues").join(f.inbox.get(&id).unwrap().issue.unwrap());
+        let src = f.dir.path().join("메일.eml");
+        std::fs::write(&src, "x").unwrap();
+        let out = f.inbox.add_files(&id, &[src.clone()], Target::Input, &ws).unwrap();
+        assert_eq!(out, vec![idir.join(INPUT_DIR).join("메일.eml")]);
+        let o = f.inbox.add_bytes(&id, "보고.md", b"r", Target::Output, &ws).unwrap();
+        assert_eq!(o, idir.join(OUTPUT_DIR).join("보고.md"));
+        let notes: Vec<String> = f.inbox.get(&id).unwrap().timeline.into_iter().filter(|e| e.kind == TimelineKind::FilesAdded).map(|e| e.text).collect();
+        assert_eq!(notes, ["01.입수자료: 메일.eml", "03.산출물: 보고.md"]);
+        assert!(!idir.join("input").exists() && !idir.join("output").exists());
+
+        // an old-layout issue (made before 261206) keeps its input/ and output/
+        let old_id = f.inbox.post(&mgr(), new_item("y")).unwrap();
+        let old = ws.join("issues").join("20261025-옛-이슈");
+        std::fs::create_dir_all(old.join("input")).unwrap();
+        std::fs::create_dir_all(old.join("output")).unwrap();
+        f.inbox.link_issue(&mgr(), &old_id, "20261025-옛-이슈", &old).unwrap();
+        let out = f.inbox.add_files(&old_id, &[src], Target::Input, &ws).unwrap();
+        assert_eq!(out, vec![old.join("input").join("메일.eml")]);
+        let o = f.inbox.add_bytes(&old_id, "보고.md", b"r", Target::Output, &ws).unwrap();
+        assert_eq!(o, old.join("output").join("보고.md"));
+        let notes: Vec<String> = f.inbox.get(&old_id).unwrap().timeline.into_iter().filter(|e| e.kind == TimelineKind::FilesAdded).map(|e| e.text).collect();
+        assert_eq!(notes, ["input: 메일.eml", "output: 보고.md"]);
+        assert!(!old.join(INPUT_DIR).exists() && !old.join(OUTPUT_DIR).exists(), "no new folders in an old issue");
     }
 
     #[test]
@@ -1690,7 +1729,7 @@ mod tests {
         let (f, id, _ws) = item_with_issue();
         // a different (stale) workspace never matches the stored issue link
         let err = f.inbox.add_bytes(&id, "a.md", b"x", Target::Input, f.dir.path()).unwrap_err();
-        assert!(!f.dir.path().join("input").exists(), "{err}");
+        assert!(!f.dir.path().join(INPUT_DIR).exists(), "{err}");
     }
 
     #[test]
@@ -1706,7 +1745,7 @@ mod tests {
         f.inbox.link_issue(&m, &id, &iid, &idir).unwrap();
         // a hand-edited item: issuePath points at a look-alike folder outside the workspace
         let fake = f.dir.path().join("elsewhere").join("issues").join(&iid);
-        std::fs::create_dir_all(fake.join("input")).unwrap();
+        std::fs::create_dir_all(fake.join(INPUT_DIR)).unwrap();
         let path = f.dir.path().join("inbox").join(format!("{id}.json"));
         let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         v["issuePath"] = serde_json::json!(fake);
@@ -1715,7 +1754,7 @@ mod tests {
         assert!(errs.is_empty(), "{errs:?}");
         let err = again.add_files(&id, &[src.clone()], Target::Input, &ws).unwrap_err();
         assert!(err.contains("다릅니다"), "{err}");
-        assert_eq!(std::fs::read_dir(fake.join("input")).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(fake.join(INPUT_DIR)).unwrap().count(), 0);
         // a hand-edited issue id that escapes is rejected at load
         v["issue"] = serde_json::json!("../../x");
         std::fs::write(&path, v.to_string()).unwrap();
