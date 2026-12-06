@@ -8,6 +8,7 @@ import { fuzzyRank } from './fuzzy.js';
 import { leafIds } from './layout.js';
 import { tabGroups } from './groups.js';
 import { findNeighbor } from './geometry.js';
+import { MANUAL_WORDS } from './manual-logic.js';
 
 /** Number overlay: auto-cancel after this long without input (global constraints). */
 export const PICK_TIMEOUT_MS = 2000;
@@ -295,6 +296,7 @@ const LABELS = {
   'group.maximize': '그룹 최대화 토글',
   'app.palette': '커맨드 팔레트',
   'app.dashboard': '작업 상태',
+  'app.manual': '사용 설명서 열기',
   'app.inbox': '인박스로',
   'app.todo': '할일로 가기',
   'app.memo': '메모로',
@@ -329,6 +331,13 @@ const NOT_LISTED = new Set(['app.palette', 'pane.breakToTab', 'app.openDoc', 'pa
 const SHELL_SPLITS = ['pane.splitRightShell', 'pane.splitDownShell'];
 const SHELL_SPLIT_WORDS = '가로 세로 셸 shell 쉘';
 
+/**
+ * Palette-only commands with no default key (so never in `bindings`, which holds bound keys only)
+ * and their hidden search words: one entry each while a handler is registered, never again in
+ * the bindings list (a key the user bound shows as its hint).
+ */
+const PALETTE_ONLY = { 'app.manual': MANUAL_WORDS };
+
 /** Text the palette matches a query against: the label, then an entry's hidden `keys` words. */
 export function paletteSearchText(entry) {
   return entry.keys ? `${entry.label} ${entry.keys}` : entry.label;
@@ -361,6 +370,12 @@ export function paletteItems(ws, { bindings = {}, has = () => true, autostart = 
   if (c && !c.tab.isDispatcher) out.push({ label: '현재 탭 닫기', hint: 'Y/N 확인', action: { type: 'closeTab', tab: c.tab.id } });
   out.push({ label: '설정 오류 보기', action: { type: 'errors' } });
   out.push({ label: '설정 다시 읽기', hint: '재시작 없이', action: { type: 'reloadConfig' } });
+  for (const [id, keys] of Object.entries(PALETTE_ONLY)) {
+    if (!has(id)) continue;
+    const item = { label: commandLabel(id), keys, action: { type: 'command', id } };
+    if (bindings[id]) item.hint = bindings[id];
+    out.push(item);
+  }
   out.push({ label: '문서 열기', hint: bindings['app.openDoc'] ? `md·txt · ${bindings['app.openDoc']}` : 'md·txt', action: { type: 'openDoc' } });
   out.push({ label: '사이드바 토글', action: { type: 'sidebar' } });
   // 「이슈 목록 보기」 (plan 261206 사이드바이슈표시 §I6): no default key, found by its hidden words too
@@ -376,7 +391,7 @@ export function paletteItems(ws, { bindings = {}, has = () => true, autostart = 
 
   const ids = [...new Set(Object.keys(bindings))];
   for (const id of ids) {
-    if (NOT_LISTED.has(id) || !has(id)) continue;
+    if (NOT_LISTED.has(id) || PALETTE_ONLY[id] || !has(id)) continue;
     const item = { label: commandLabel(id), action: { type: 'command', id } };
     if (bindings[id]) item.hint = bindings[id];
     out.push(item);

@@ -113,9 +113,38 @@ pub fn view_kind(p: &Path) -> Option<ViewKind> {
     }
 }
 
-/// True when any segment of `rel` is one of [`VIEW_DENY`].
+/// True when the first two segments of `rel` are exactly `.agentboard` / `manual` (plain
+/// segments, ASCII case ignored): the app-managed copy of the user manual (`manual.rs`), the
+/// one place under `.agentboard` that previews and document images may show (plan 261206
+/// 설치판 사용설명서 M3). `.agentboard/manualx`, `.agentboard/x` and the rest of `.agentboard`
+/// are not.
+fn is_manual(rel: &Path) -> bool {
+    let mut c = rel.components();
+    match (c.next(), c.next()) {
+        (Some(Component::Normal(a)), Some(Component::Normal(b))) => {
+            a.to_string_lossy().eq_ignore_ascii_case(".agentboard") && b.to_string_lossy().eq_ignore_ascii_case(crate::manual::DIR)
+        }
+        _ => false,
+    }
+}
+
+/// True when any segment of `rel` is one of [`VIEW_DENY`] — except the leading `.agentboard` of
+/// the manual copy ([`is_manual`]); every segment below `.agentboard/manual` is still checked.
 fn in_denied_dir(rel: &Path) -> bool {
-    rel.components().any(|c| VIEW_DENY.iter().any(|d| c.as_os_str().to_string_lossy().eq_ignore_ascii_case(d)))
+    let manual = is_manual(rel);
+    rel.components()
+        .enumerate()
+        .any(|(i, c)| !(manual && i == 0) && VIEW_DENY.iter().any(|d| c.as_os_str().to_string_lossy().eq_ignore_ascii_case(d)))
+}
+
+/// True when a document image at `rel` (under the root) is refused by folder: the top segment
+/// is one of [`IMAGE_DENY_TOP`], unless it is the manual copy ([`is_manual`]), where no segment
+/// may be `.agentboard` / `.git` ([`in_denied_dir`]).
+fn image_dir_denied(rel: &Path) -> bool {
+    if is_manual(rel) {
+        return in_denied_dir(rel);
+    }
+    rel.components().next().is_some_and(|c| IMAGE_DENY_TOP.iter().any(|d| c.as_os_str().to_string_lossy().eq_ignore_ascii_case(d)))
 }
 
 /// `path` (absolute, or relative to `root`; `/` or `\`) as an existing file whose canonical
@@ -158,7 +187,7 @@ fn doc_path(root: &Path, rel: &Path, kind: ViewKind) -> DocPath {
 
 /// Validate `path` (absolute, or relative to `root`; `/` or `\`) as a document: an existing
 /// `.md` or `.txt` file whose canonical path is strictly inside the canonical `root`; a `.txt`
-/// never inside `.agentboard` / `.git`. Korean errors.
+/// never inside `.agentboard` / `.git` (the manual copy excepted, [`in_denied_dir`]). Korean errors.
 pub fn resolve_doc(root: &Path, path: &str) -> Result<DocPath, String> {
     let (joined, rel) = resolve_in_root(root, path)?;
     let path = path.trim();
@@ -201,7 +230,7 @@ fn view_path_lexical_ok(root: &Path, path: &str) -> bool {
 }
 
 /// A file the preview pane may show: [`resolve_doc`]'s root check for any [`ViewKind`]
-/// (md · txt · image), never inside `.agentboard` / `.git` (any segment), lexically checked
+/// (md · txt · image), never inside `.agentboard` / `.git` (any segment; the manual copy excepted, [`in_denied_dir`]), lexically checked
 /// first ([`view_path_lexical_ok`]).
 pub fn resolve_view(root: &Path, path: &str) -> Result<DocPath, String> {
     if !view_path_lexical_ok(root, path) {
@@ -855,7 +884,7 @@ pub fn check_image_src(src: &str) -> Result<String, String> {
 
 /// The image `src` of document `doc` (validated by [`resolve_doc`]): lexically checked
 /// ([`check_image_src`]), joined to the document's folder with `..` resolved lexically (never
-/// above the root, never into `.agentboard` / `.git`), then canonicalized and prefix-checked
+/// above the root, never into `.agentboard` / `.git` but the manual copy, [`image_dir_denied`]), then canonicalized and prefix-checked
 /// against the canonical root (junction-safe), an image extension on the real file too.
 /// Returns the file and its MIME type.
 pub fn resolve_image(root: &Path, doc: &str, src: &str) -> Result<(PathBuf, &'static str), String> {
@@ -872,20 +901,16 @@ pub fn resolve_image(root: &Path, doc: &str, src: &str) -> Result<(PathBuf, &'st
             parts.push(seg);
         }
     }
-    if parts.first().is_some_and(|t| IMAGE_DENY_TOP.iter().any(|d| d.eq_ignore_ascii_case(t))) {
+    // the path as written, then the real one (a junction at `.agentboard/manual` pointing
+    // elsewhere in `.agentboard` is refused by the second check)
+    if image_dir_denied(&parts.iter().collect::<PathBuf>()) {
         return Err(image_err(src));
     }
     let joined = parts.iter().fold(root.to_path_buf(), |p, s| p.join(s));
     let root_real = std::fs::canonicalize(root).map_err(|_| "workspaceRoot 폴더를 찾을 수 없습니다".to_string())?;
     let real = std::fs::canonicalize(&joined).map_err(|_| format!("이미지를 찾을 수 없습니다: {src}"))?;
     let inside = match real.strip_prefix(&root_real) {
-        Ok(r) => {
-            r.components().all(|c| matches!(c, Component::Normal(_)))
-                && !r
-                    .components()
-                    .next()
-                    .is_some_and(|c| IMAGE_DENY_TOP.iter().any(|d| c.as_os_str().to_string_lossy().eq_ignore_ascii_case(d)))
-        }
+        Ok(r) => r.components().all(|c| matches!(c, Component::Normal(_))) && !image_dir_denied(r),
         Err(_) => false,
     };
     if !inside || !real.is_file() {
@@ -933,7 +958,7 @@ pub struct ViewImage {
 }
 
 /// `view_image`: an image file for the preview pane, checked like every preview path
-/// ([`resolve_view`]: inside the root, never in `.agentboard` / `.git`, lexical check first),
+/// ([`resolve_view`]: inside the root, never in `.agentboard` / `.git` but the manual copy, lexical check first),
 /// as a `data:` URL of at most [`IMAGE_MAX_BYTES`]. An svg is only ever shown through `<img>`
 /// (its scripts never run), never inlined.
 pub fn read_view_image(root: &Path, path: &str) -> Result<ViewImage, String> {
@@ -1524,6 +1549,101 @@ mod tests {
         // the 「문서 열기」 list shows the text too, never from .agentboard / .git
         let rels: Vec<String> = list_docs(&root, None, &[], &[], LIST_MAX).items.into_iter().map(|i| i.rel).collect();
         assert_eq!(rels, ["notes/로그.txt"]);
+    }
+
+    const PNG: [u8; 4] = [0x89, b'P', b'N', b'G'];
+
+    fn write_png(p: &Path) {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, PNG).unwrap();
+    }
+
+    /// Plan 261206 설치판 사용설명서 M3: `.agentboard/manual` (the first two segments exactly,
+    /// ASCII case ignored) is the only part of `.agentboard` that previews (txt · image) and
+    /// document images may show; below it `.agentboard` / `.git` are refused again.
+    #[test]
+    fn manual_copy_is_the_only_agentboard_exception() {
+        assert!(is_manual(Path::new(".agentboard/manual/docs/guide/images/x.png")));
+        assert!(is_manual(Path::new(".AgentBoard/Manual/x")));
+        for no in [".agentboard/manualx/x", ".agentboard/x.png", ".agentboard", "manual/x", "x/.agentboard/manual/y", "./.agentboard/manual/x", "../.agentboard/manual/x"] {
+            assert!(!is_manual(Path::new(no)), "{no}");
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        let guide = ".agentboard/manual/docs/guide";
+        write(&root.join(guide).join("README.md"), "# 설명서");
+        write_png(&root.join(guide).join("images/x.png"));
+        write(&root.join(guide).join("notes.txt"), "t");
+        let refused = [
+            ".agentboard/inbox/i",
+            ".agentboard/x",
+            ".agentboard/manualx/m",
+            ".agentboard/manual/.git/g",
+            ".agentboard/manual/.agentboard/a",
+            ".agentboard/manual/docs/.GIT/h",
+        ];
+        for f in refused {
+            write_png(&root.join(format!("{f}.png")));
+            write(&root.join(format!("{f}.txt")), "secret");
+        }
+
+        // document images from a guide page
+        let readme = format!("{guide}/README.md");
+        assert_eq!(read_image(&root, &readme, "images/x.png").unwrap(), "data:image/png;base64,iVBORw==");
+        for bad in ["../../../inbox/i.png", "../../../x.png", "../../../manualx/m.png", "../../.git/g.png", "../../.agentboard/a.png", "../.GIT/h.png"] {
+            assert!(read_image(&root, &readme, bad).is_err(), "{bad}");
+        }
+        // the preview pane: the manual's images and text, never its neighbours
+        let v = read_view_image(&root, &format!("{guide}/images/x.png")).unwrap();
+        assert_eq!(v.rel, format!("{guide}/images/x.png"));
+        assert_eq!(resolve_view(&root, &format!("{guide}/notes.txt")).unwrap().kind, ViewKind::Txt);
+        assert_eq!(resolve_doc(&root, &format!("{guide}/notes.txt")).unwrap().kind, ViewKind::Txt);
+        for f in refused {
+            assert!(read_view_image(&root, &format!("{f}.png")).unwrap_err().contains("폴더"), "{f}.png");
+            assert!(resolve_view(&root, &format!("{f}.txt")).unwrap_err().contains("폴더"), "{f}.txt");
+            assert!(resolve_doc(&root, &format!("{f}.txt")).unwrap_err().contains("폴더"), "{f}.txt doc");
+        }
+        // still never listed in 「문서 열기」 (LIST_SKIP unchanged): the palette opens it
+        let listed = list_docs(&root, None, &[], &[], LIST_MAX).items;
+        assert!(listed.iter().all(|i| !i.rel.starts_with(".agentboard")), "{:?}", listed.iter().map(|i| &i.rel).collect::<Vec<_>>());
+
+        // ASCII case ignored (the names as they are on disk)
+        let cased = tmp.path().join("cased");
+        write(&cased.join(".AgentBoard/Manual/docs/guide/README.md"), "x");
+        write_png(&cased.join(".AgentBoard/Manual/docs/guide/images/x.png"));
+        assert!(read_image(&cased, ".AgentBoard/Manual/docs/guide/README.md", "images/x.png").is_ok());
+        assert!(read_view_image(&cased, ".AgentBoard/Manual/docs/guide/images/x.png").is_ok());
+    }
+
+    /// The exception is checked on the real path too: a junction at (or under)
+    /// `.agentboard/manual` pointing elsewhere in `.agentboard` is refused.
+    #[test]
+    fn manual_exception_is_not_a_way_around_by_junction() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        write_png(&root.join(".agentboard/inbox/i.png"));
+        write(&root.join(".agentboard/inbox/i.txt"), "secret");
+        write(&root.join(".agentboard/inbox/d.md"), "x");
+        write(&root.join("docs/t.md"), "x");
+        if !crate::issues::tests::link_dir(&root.join(".agentboard/manual"), &root.join(".agentboard/inbox")) {
+            eprintln!("junction/symlink creation refused by the OS — skipping");
+            return;
+        }
+        // written as the manual, real path in the inbox
+        assert!(read_view_image(&root, ".agentboard/manual/i.png").unwrap_err().contains("폴더"));
+        assert!(resolve_view(&root, ".agentboard/manual/i.txt").unwrap_err().contains("폴더"));
+        assert!(resolve_doc(&root, ".agentboard/manual/i.txt").unwrap_err().contains("폴더"));
+        // the as-written check passes (`.agentboard/manual/…`), the real path is refused
+        assert!(read_image(&root, "docs/t.md", "../.agentboard/manual/i.png").is_err());
+        assert!(read_image(&root, ".agentboard/manual/d.md", "i.png").is_err());
+        // a junction below the manual folder
+        let root2 = tmp.path().join("root2");
+        write_png(&root2.join(".agentboard/inbox/i.png"));
+        write(&root2.join(".agentboard/manual/docs/guide/README.md"), "x");
+        assert!(crate::issues::tests::link_dir(&root2.join(".agentboard/manual/docs/guide/images"), &root2.join(".agentboard/inbox")));
+        assert!(read_image(&root2, ".agentboard/manual/docs/guide/README.md", "images/i.png").is_err());
+        assert!(read_view_image(&root2, ".agentboard/manual/docs/guide/images/i.png").unwrap_err().contains("폴더"));
     }
 
     #[test]

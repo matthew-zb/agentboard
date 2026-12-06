@@ -33,6 +33,11 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "resources": {
+      "../docs/guide/": "manual/docs/guide/",
+      "../README.md": "manual/README.md",
+      "../History.md": "manual/History.md"
+    },
     "windows": {
       "nsis": {
         "installerIcon": "icons/icon.ico"
