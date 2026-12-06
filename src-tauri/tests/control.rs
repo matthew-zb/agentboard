@@ -207,16 +207,17 @@ fn tools_list_is_filtered_by_role() {
         tool_names(&fx, &m),
         [
             "dismiss", "dismiss_team", "env_status", "handoff_done", "hire_lead", "inbox_list", "inbox_note",
-            "inbox_post", "inbox_propose_close", "issue_create", "list_team", "need_user"
+            "inbox_post", "inbox_propose_close", "issue_create", "list_team", "need_user", "need_user_clear", "need_user_list"
         ]
     );
     assert_eq!(tool_names(&fx, &d), [
             "close_manager_tab", "config_reload", "create_manager_tab", "env_set_source", "env_skip", "env_status", "focus_set",
-            "focus_status", "handoff_done", "inbox_confirm_done", "inbox_delete", "inbox_list", "need_user", "todo_add", "todo_clear",
+            "focus_status", "handoff_done", "inbox_confirm_done", "inbox_delete", "inbox_list", "need_user", "need_user_clear",
+            "need_user_list", "todo_add", "todo_clear",
             "todo_done", "todo_hold", "todo_list", "todo_move", "todo_remove", "todo_resume", "todo_start"
         ]);
-    assert_eq!(tool_names(&fx, &l), ["dismiss", "dismiss_team", "env_status", "hire_member", "inbox_list", "list_team", "need_user"]);
-    assert_eq!(tool_names(&fx, &mb), ["env_status", "inbox_list", "need_user"]);
+    assert_eq!(tool_names(&fx, &l), ["dismiss", "dismiss_team", "env_status", "hire_member", "inbox_list", "list_team", "need_user", "need_user_clear", "need_user_list"]);
+    assert_eq!(tool_names(&fx, &mb), ["env_status", "inbox_list", "need_user", "need_user_clear", "need_user_list"]);
 
     // tool defs are complete MCP tool objects
     let r = rpc(fx.addr, Some(&m), json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).json();
