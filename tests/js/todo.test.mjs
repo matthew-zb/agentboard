@@ -1467,7 +1467,7 @@ test('style.css: the head-line hint is drawn like the memo hint; the todo button
   };
   assert.match(rule('.todo-summary'), /display:\s*flex/, 'margin-left:auto needs a flex row');
   const keys = rule('.todo-keys');
-  for (const re of [/margin-left:\s*auto/, /font-family:\s*Consolas/, /overflow:\s*hidden/, /text-overflow:\s*ellipsis/, /min-width:\s*0/, /white-space:\s*nowrap/]) assert.match(keys, re);
+  for (const re of [/margin-left:\s*auto/, /font-family:\s*var\(--hint-font\)/, /overflow:\s*hidden/, /text-overflow:\s*ellipsis/, /min-width:\s*0/, /white-space:\s*nowrap/]) assert.match(keys, re);
   assert.match(rule('.todo-btns'), /display:\s*flex/);
   assert.match(rule('.todo-btn'), /cursor:\s*pointer/);
   assert.match(rule('.todo-btn'), /var\(--btn-line\)/, 'the inbox button border');

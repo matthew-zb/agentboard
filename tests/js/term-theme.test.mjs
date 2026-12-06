@@ -24,6 +24,14 @@ const lum = (h) => {
   return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
 };
 const ratio = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
+// a token of a style.css block (`:root`, `:root[data-theme="light"]`)
+const cssVar = (sel, name) => {
+  const css = src('src/style.css');
+  const at = css.indexOf(`${sel} {`);
+  assert.ok(at >= 0, `${sel} block`);
+  const m = new RegExp(`${name}\\s*:\\s*([^;]+);`).exec(css.slice(at, css.indexOf('}', at)));
+  return m && m[1].trim();
+};
 
 test('the terminal follows the theme now (decision ① changed)', () => {
   assert.equal(TERMINAL_FOLLOWS_THEME, true);
@@ -32,17 +40,19 @@ test('the terminal follows the theme now (decision ① changed)', () => {
   assert.equal(termThemeOf('blue'), 'dark');
 });
 
-test('the dark terminal colors are exactly what they were', () => {
-  assert.deepEqual(terminalColors('dark'), { background: '#1e1e1e' });
-  assert.deepEqual(terminalColors('anything'), { background: '#1e1e1e' });
+test('the dark terminal: the xterm default colors on the UI graphite (style.css :root --term-bg, plan 261206_UI시안 §5 V4)', () => {
+  assert.equal(cssVar(':root', '--term-bg'), '#18191c');
+  assert.deepEqual(terminalColors('dark'), { background: cssVar(':root', '--term-bg') });
+  assert.deepEqual(terminalColors('anything'), { background: cssVar(':root', '--term-bg') });
 });
 
 test('the light terminal: the UI light values, 16 ANSI colors for a white background, no white text', () => {
   const c = terminalColors('light');
-  assert.equal(c.background, '#ffffff');
-  assert.equal(c.foreground, '#1f1f1f', 'UI --text');
-  assert.equal(c.cursor, '#1f1f1f');
-  assert.equal(c.cursorAccent, '#ffffff');
+  const light = ':root[data-theme="light"]';
+  assert.equal(c.background, cssVar(light, '--bg'), 'UI --bg (the light terminal is var(--bg))');
+  assert.equal(c.foreground, cssVar(light, '--text'), 'UI --text');
+  assert.equal(c.cursor, c.foreground);
+  assert.equal(c.cursorAccent, c.background);
   assert.equal(c.selectionBackground, '#cce0f7', 'UI --sel');
   for (const k of ANSI) assert.match(c[k], hex, k);
   assert.ok(ratio(c.white, c.background) >= 4.5, `white is a grey that shows: ${c.white}`);

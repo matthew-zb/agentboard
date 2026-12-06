@@ -5,7 +5,7 @@
 import { termThemeOf, terminalColors } from './ui-prefs-logic.js';
 import { setTermColors } from './pane.js';
 
-const META = { dark: '#1e1e1e', light: '#f3f3f3' };
+const META = { dark: '#18191c', light: '#f3f3f1' };
 
 export function applyTheme(theme, doc = globalThis.document, setColors = setTermColors) {
   const t = theme === 'light' ? 'light' : 'dark';

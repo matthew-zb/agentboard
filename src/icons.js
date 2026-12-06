@@ -66,13 +66,16 @@ export function splitGlyph(text) {
 
 /**
  * Fill `el` with the icon of `glyph`, then `rest` as text:
- * `<svg class="ico ico-NAME [tone]" role="img" aria-label=glyph>` `<span class="ico-alt">glyph</span>` rest.
+ * `<svg class="ico ico-NAME [tone]" role="img" aria-label=glyph>` `<span class="ico-alt">glyph</span>` rest,
+ * and `el` gets `data-symbol=glyph`.
  * Unknown `glyph`, or no SVG in `doc`: `el.textContent = glyph + rest` (as before).
  * opts: `name` — draw this icon instead (the close button's ✕ is a plain x, not 꺼짐); `tone` —
  * colour the icon by the character (TONES), for places that have no state class of their own.
  */
 export function setIcon(el, glyph, rest = '', opts = {}, doc = globalThis.document) {
   const name = opts.name || iconOf(glyph);
+  // data-symbol: the character for scripts that read the marks (guide shots), icon or not
+  if (name && el.dataset) el.dataset.symbol = glyph;
   if (!name || !ICONS[name] || !doc || typeof doc.createElementNS !== 'function') {
     el.textContent = `${glyph}${rest}`;
     return el;
