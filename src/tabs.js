@@ -1,6 +1,7 @@
 // Tab bar rendering (one per group). Drag-and-drop itself lives in dnd.js (delegated on #groups).
 // No top-level DOM access: the pure helpers are unit-tested in Node.
 import { tabActivity } from './status-logic.js';
+import { setIcon } from './icons.js';
 
 /**
  * Tab bar for `group`. `tabs` are the group's Tab objects in order. `focused` = this is the
@@ -35,7 +36,7 @@ export function renderTabBar(group, tabs, focused, opts = {}) {
       el.classList.add('dispatcher');
       const icon = document.createElement('span');
       icon.className = 'tab-icon';
-      icon.textContent = '◆';
+      setIcon(icon, '◆');
       icon.title = 'Dispatcher (고정 탭)';
       el.appendChild(icon);
     }
@@ -43,7 +44,7 @@ export function renderTabBar(group, tabs, focused, opts = {}) {
     if (act) {
       const mark = document.createElement('span');
       mark.className = `tab-act act st-${act.cls}`;
-      mark.textContent = act.sym;
+      setIcon(mark, act.sym);
       el.appendChild(mark);
     }
     const label = document.createElement('span');
@@ -56,7 +57,7 @@ export function renderTabBar(group, tabs, focused, opts = {}) {
     if (n > 0) {
       const done = document.createElement('span');
       done.className = 'tab-done';
-      done.textContent = `✓${n}`;
+      setIcon(done, '✓', String(n));
       done.title = `종료 제안 ${n}건 — 인박스에서 c`;
       el.appendChild(done);
     }

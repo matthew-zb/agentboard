@@ -11,6 +11,7 @@ import { remoteFontSize } from './remote-logic.js';
 import { FONT_DEFAULT, terminalColors, terminalContrast } from './ui-prefs-logic.js';
 import { paneActivity } from './status-logic.js';
 import { registerPathLinks } from './pathlink.js';
+import { setIcon } from './icons.js';
 
 // ---------------------------------------------------------------- pure helpers
 
@@ -523,7 +524,9 @@ export function paneHeader(pane, entry = null, nowMs = Date.now()) {
   const st = paneMark(pane, entry, nowMs);
   const status = document.createElement('span');
   status.className = `pane-status ${st.cls}`;
-  status.textContent = st.label;
+  // the mark's character as an icon (icons.js), the rest (exit code, 실패) as text
+  if (st.symbol && st.label.startsWith(st.symbol)) setIcon(status, st.symbol, st.label.slice(st.symbol.length));
+  else status.textContent = st.label;
   status.title = st.title;
   const name = document.createElement('span');
   name.className = 'pane-name';
@@ -537,7 +540,7 @@ export function paneHeader(pane, entry = null, nowMs = Date.now()) {
   if (warn) {
     const w = document.createElement('span');
     w.className = 'pane-warn';
-    w.textContent = '⚠';
+    setIcon(w, '⚠');
     w.title = warn;
     h.appendChild(w);
   }
@@ -554,7 +557,7 @@ function button(cls, text, title, onClick) {
   b.className = `pane-btn ${cls}`;
   b.type = 'button';
   b.tabIndex = -1;
-  b.textContent = text;
+  setIcon(b, text, '', cls === 'close' ? { name: 'close' } : {});
   b.title = title;
   b.addEventListener('mousedown', (ev) => {
     ev.preventDefault(); // keep DOM focus in the terminal

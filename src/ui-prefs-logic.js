@@ -47,16 +47,17 @@ export function stepFont(size, op) {
 
 export const termThemeOf = (theme) => (TERMINAL_FOLLOWS_THEME && theme === 'light' ? 'light' : 'dark');
 
-// dark: unchanged since 0c58bc8 (xterm's own colors on #1e1e1e). light (plan §5.3): the UI light
-// values (--bg, --text, --sel) and VS Code Light+'s terminal ANSI colors, whose white/brightWhite
+// The background is the UI's (style.css --term-bg / --bg, plan 261206_UI시안 §5 V4: graphite dark,
+// off-white light), so the pane header and the terminal meet without a band. dark: xterm's own
+// colors on the graphite. light (plan §5.3): the UI light values (--bg, --text, --sel) and VS Code Light+'s terminal ANSI colors, whose white/brightWhite
 // are greys — white text would vanish on the white background.
 const TERM = {
-  dark: { background: '#1e1e1e' },
+  dark: { background: '#18191c' },
   light: {
-    background: '#ffffff',
-    foreground: '#1f1f1f',
-    cursor: '#1f1f1f',
-    cursorAccent: '#ffffff',
+    background: '#fbfbfa',
+    foreground: '#202226',
+    cursor: '#202226',
+    cursorAccent: '#fbfbfa',
     selectionBackground: '#cce0f7',
     black: '#000000',
     red: '#cd3131',

@@ -18,6 +18,7 @@ import {
   refreshHeader,
 } from './pane.js';
 import { boardEntry } from './status-logic.js';
+import { setIcon } from './icons.js';
 import { closeProposedByTab } from './dashboard-logic.js';
 import { decisionsByTab, askFocusCommands, clearAskCommand } from './decision-logic.js';
 import { configureDecisionPop, hoverDecisionPop, tapDecisionPop, refreshDecisionPop, closeDecisionPop } from './decision-pop.js';
@@ -662,7 +663,11 @@ function renderStatusButtons() {
   }
   for (const b of model) {
     const el = statusButtonEls.get(b.id);
-    if (el.textContent !== b.text) el.textContent = b.text;
+    // ☀ 🌙 A− A+ ⛶ as icons (icons.js), 집중 as text; redrawn only when the text changes
+    if (el.dataset.text !== b.text) {
+      setIcon(el, b.text);
+      el.dataset.text = b.text;
+    }
     el.title = b.title;
     el.setAttribute('aria-label', b.title);
     el.classList.toggle('on', b.on);

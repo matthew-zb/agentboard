@@ -48,8 +48,8 @@ test('the terminal follows the theme (TERMINAL_FOLLOWS_THEME, plan §5 — decis
   assert.equal(TERMINAL_FOLLOWS_THEME, true);
   assert.equal(termThemeOf('light'), 'light');
   assert.equal(termThemeOf('dark'), 'dark');
-  assert.equal(terminalColors('dark').background, '#1e1e1e');
-  assert.equal(terminalColors('light').background, '#ffffff');
+  assert.equal(terminalColors('dark').background, '#18191c');
+  assert.equal(terminalColors('light').background, '#fbfbfa');
 });
 test('focusMenuOptions: three modes, the current one marked; null while unknown', () => {
   assert.equal(focusMenuOptions(null), null);
@@ -110,13 +110,13 @@ test('applyTheme: data-theme, the terminal follows (plan §5), theme-color, xter
   applyTheme('light', d, (c, t) => colors.push([c, t]));
   assert.equal(d.documentElement.dataset.theme, 'light');
   assert.equal(d.documentElement.dataset.termTheme, 'light');
-  assert.equal(d.meta.attrs.content, '#f3f3f3');
-  assert.deepEqual([colors.at(-1)[0].background, colors.at(-1)[1]], ['#ffffff', 'light']);
+  assert.equal(d.meta.attrs.content, '#f3f3f1');
+  assert.deepEqual([colors.at(-1)[0].background, colors.at(-1)[1]], ['#fbfbfa', 'light']);
   applyTheme('dark', d, (c, t) => colors.push([c, t]));
   assert.equal(d.documentElement.dataset.theme, 'dark');
   assert.equal(d.documentElement.dataset.termTheme, 'dark');
-  assert.equal(d.meta.attrs.content, '#1e1e1e');
-  assert.deepEqual(colors.at(-1), [{ background: '#1e1e1e' }, 'dark']);
+  assert.equal(d.meta.attrs.content, '#18191c');
+  assert.deepEqual(colors.at(-1), [{ background: '#18191c' }, 'dark']);
   applyTheme('blue', d, (c) => colors.push(c)); // junk → dark
   assert.equal(d.documentElement.dataset.theme, 'dark');
   // no theme-color meta (e.g. another page): no error

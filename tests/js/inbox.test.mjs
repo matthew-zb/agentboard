@@ -541,7 +541,7 @@ test('style.css: the inbox stacks head over body (list | detail); under 520px th
   assert.match(rule('.inbox-body'), /display:\s*flex/, 'list | detail side by side');
   assert.match(rule('.inbox-head'), /flex-wrap:\s*wrap/);
   const keys = rule('.inbox-keys');
-  for (const re of [/margin-left:\s*auto/, /font-family:\s*Consolas/, /overflow:\s*hidden/, /text-overflow:\s*ellipsis/, /min-width:\s*0/, /white-space:\s*nowrap/]) assert.match(keys, re, `memo-hint look: ${re}`);
+  for (const re of [/margin-left:\s*auto/, /font-family:\s*var\(--hint-font\)/, /overflow:\s*hidden/, /text-overflow:\s*ellipsis/, /min-width:\s*0/, /white-space:\s*nowrap/]) assert.match(keys, re, `memo-hint look: ${re}`);
   const at = css.indexOf('@container (max-width: 520px)');
   assert.ok(at > 0);
   const block = css.slice(at, css.indexOf('\n}', at));
