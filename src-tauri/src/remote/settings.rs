@@ -20,6 +20,31 @@ pub struct RemoteSettings {
     /// Optional Slack notice when remote access turns on (`slack.rs`); absent = off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slack: Option<SlackSettings>,
+    /// Turn remote access on when the app starts, the same path as 「원격 접속 켜기」
+    /// (plan 261204 §4.3). Absent = off. Changed by this PC's window only (`set_start_on`).
+    #[serde(default)]
+    pub start_on: bool,
+    /// A program run while remote access is on (`tunnel.rs`, plan 261204 §4.1); absent = none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tunnel: Option<TunnelSpec>,
+    /// The SSH tunnel's own port (plan 261204 §4.4): a second 127.0.0.1 listener whose
+    /// connections show as 「SSH 터널」. Absent = none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tunnel_port: Option<u16>,
+}
+
+/// `remote.json` `tunnel`: the program, its arguments and its start folder. Checked when it
+/// starts (`tunnel::check`), not when the file is read: a bad value leaves the server on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TunnelSpec {
+    /// Absolute path of the program (`.exe`).
+    pub exe: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Start folder; empty = the program's own folder.
+    #[serde(default)]
+    pub cwd: String,
 }
 
 fn default_port() -> u16 {
@@ -28,7 +53,7 @@ fn default_port() -> u16 {
 
 impl Default for RemoteSettings {
     fn default() -> Self {
-        RemoteSettings { port: DEFAULT_PORT, ts_host: String::new(), allowed_logins: Vec::new(), slack: None }
+        RemoteSettings { port: DEFAULT_PORT, ts_host: String::new(), allowed_logins: Vec::new(), slack: None, start_on: false, tunnel: None, tunnel_port: None }
     }
 }
 
@@ -48,6 +73,15 @@ impl RemoteSettings {
     /// the phone-login QR (this PC's window and the Slack notice use this same value).
     pub fn ts_url(&self) -> Option<String> {
         self.ts_host_norm().map(|h| format!("https://{h}"))
+    }
+
+    /// `tunnelPort` when usable: 1024–65535 and not `port`. Checked when remote access turns
+    /// on, not when the file is read: a bad value is an error line and the server stays on.
+    pub fn tunnel_port_check(&self) -> Result<Option<u16>, String> {
+        match self.tunnel_port {
+            Some(p) if p < 1024 || p == self.port => Err(format!("tunnelPort {p} 는 쓸 수 없습니다 — 1024~65535 이고 port 와 달라야 합니다")),
+            p => Ok(p),
+        }
     }
 
     fn validate(&self) -> Result<(), String> {
@@ -82,6 +116,35 @@ pub fn load_or_create(dir: &Path) -> Result<RemoteSettings, String> {
         }
         Err(e) => Err(format!("{}를 읽을 수 없습니다 — {e}", file.display())),
     }
+}
+
+/// `startOn` as `remote.json` says now, read at app start: nothing is created, and a missing,
+/// unreadable or broken file (one `load_or_create` would refuse) is off.
+pub fn read_start_on(dir: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(dir.join(SETTINGS_FILE)) else { return false };
+    serde_json::from_str::<RemoteSettings>(text.trim_start_matches('\u{feff}'))
+        .ok()
+        .filter(|s| s.validate().is_ok())
+        .is_some_and(|s| s.start_on)
+}
+
+/// Set `startOn` in `remote.json` (created with defaults when missing). Only that key changes:
+/// every other key keeps its value and its place (serde_json `preserve_order`); a new key goes
+/// last. A file that does not load is reported and left as it is.
+pub fn set_start_on(dir: &Path, on: bool) -> Result<bool, String> {
+    load_or_create(dir)?;
+    let file = dir.join(SETTINGS_FILE);
+    let text = std::fs::read_to_string(&file).map_err(|e| format!("{}를 읽을 수 없습니다 — {e}", file.display()))?;
+    let mut v: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+        .map_err(|e| format!("{}:{}:{} — {e}", file.display(), e.line(), e.column()))?;
+    let obj = v.as_object_mut().ok_or_else(|| format!("{} — JSON 객체가 아닙니다", file.display()))?;
+    obj.insert("startOn".into(), serde_json::Value::Bool(on));
+    let json = serde_json::to_string_pretty(&v).expect("settings serialize");
+    let tmp = dir.join(format!("{SETTINGS_FILE}.tmp"));
+    std::fs::write(&tmp, json + "\n")
+        .and_then(|_| std::fs::rename(&tmp, &file))
+        .map_err(|e| format!("{}를 쓸 수 없습니다 — {e}", file.display()))?;
+    Ok(on)
 }
 
 /// 32 random bytes as 64 lowercase hex characters.
@@ -203,6 +266,112 @@ mod tests {
         assert_eq!(s("PC.Tn.ts.net"), Some("pc.tn.ts.net".into()));
         assert_eq!(s("https://pc.tn.ts.net/"), Some("pc.tn.ts.net".into()));
         assert_eq!(s("pc.tn.ts.net."), Some("pc.tn.ts.net".into()));
+    }
+
+    /// plan 261204 §4.1: `startOn` absent = off (existing files unchanged in meaning); a new file
+    /// shows it (false) so it can be found.
+    #[test]
+    fn start_on_defaults_to_off_and_a_new_file_shows_it() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join(SETTINGS_FILE), r#"{"port": 47001}"#).unwrap();
+        assert!(!load_or_create(d.path()).unwrap().start_on);
+        std::fs::write(d.path().join(SETTINGS_FILE), r#"{"port": 47001, "startOn": true}"#).unwrap();
+        assert!(load_or_create(d.path()).unwrap().start_on);
+        std::fs::write(d.path().join(SETTINGS_FILE), r#"{"startOn": "yes"}"#).unwrap();
+        assert!(load_or_create(d.path()).is_err(), "a wrong type is a start error like the other keys");
+        let e = tempfile::tempdir().unwrap();
+        load_or_create(e.path()).unwrap();
+        let text = std::fs::read_to_string(e.path().join(SETTINGS_FILE)).unwrap();
+        assert!(text.contains("\"startOn\": false"), "{text}");
+    }
+
+    /// `tunnel` is read as written (checked only when it starts); a typo inside is a start error
+    /// like the rest of the file; absent = none, and a new file has none.
+    #[test]
+    fn tunnel_block_is_read_and_unknown_keys_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join(SETTINGS_FILE);
+        std::fs::write(&f, r#"{"tunnel": {"exe": "C:/t/tun.exe", "args": ["-c", "x.toml"], "cwd": "C:/t"}}"#).unwrap();
+        let t = load_or_create(d.path()).unwrap().tunnel.unwrap();
+        assert_eq!(t, TunnelSpec { exe: "C:/t/tun.exe".into(), args: vec!["-c".into(), "x.toml".into()], cwd: "C:/t".into() });
+        std::fs::write(&f, r#"{"tunnel": {"exe": "relative.exe"}}"#).unwrap();
+        let t = load_or_create(d.path()).unwrap().tunnel.unwrap();
+        assert_eq!((t.args.len(), t.cwd.as_str()), (0, ""), "args and cwd are optional; values are checked at start");
+        std::fs::write(&f, "{\n  \"tunnel\": {\"exe\": \"C:/t/tun.exe\", \"arg\": []}\n}").unwrap();
+        assert!(load_or_create(d.path()).unwrap_err().contains("remote.json:2:"));
+        std::fs::write(&f, r#"{"port": 47001}"#).unwrap();
+        assert_eq!(load_or_create(d.path()).unwrap().tunnel, None);
+        let e = tempfile::tempdir().unwrap();
+        load_or_create(e.path()).unwrap();
+        assert!(!std::fs::read_to_string(e.path().join(SETTINGS_FILE)).unwrap().contains("tunnel"));
+    }
+
+    #[test]
+    fn tunnel_port_is_optional_and_checked_at_start() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join(SETTINGS_FILE), r#"{"port": 47001, "tunnelPort": 50000}"#).unwrap();
+        let s = load_or_create(d.path()).unwrap();
+        assert_eq!((s.tunnel_port, s.tunnel_port_check()), (Some(50000), Ok(Some(50000))));
+        let with = |p: Option<u16>| RemoteSettings { port: 47001, tunnel_port: p, ..Default::default() };
+        assert_eq!(with(None).tunnel_port_check(), Ok(None));
+        assert!(with(Some(1023)).tunnel_port_check().unwrap_err().contains("1024"));
+        assert!(with(Some(47001)).tunnel_port_check().unwrap_err().contains("port 와 달라야"));
+        assert_eq!(with(Some(1024)).tunnel_port_check(), Ok(Some(1024)));
+        let e = tempfile::tempdir().unwrap();
+        load_or_create(e.path()).unwrap();
+        assert!(!std::fs::read_to_string(e.path().join(SETTINGS_FILE)).unwrap().contains("tunnelPort"));
+    }
+
+    /// App start asks without creating anything; anything but a readable `true` is off.
+    #[test]
+    fn read_start_on_never_creates_and_is_off_unless_true() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(!read_start_on(d.path()));
+        assert!(!d.path().join(SETTINGS_FILE).exists(), "read_start_on created remote.json");
+        let f = d.path().join(SETTINGS_FILE);
+        std::fs::write(&f, "{ broken").unwrap();
+        assert!(!read_start_on(d.path()));
+        std::fs::write(&f, r#"{"startOn": true, "unknownKey": 1}"#).unwrap();
+        assert!(!read_start_on(d.path()), "a file that would not load does not turn remote on");
+        std::fs::write(&f, "\u{feff}{\"startOn\": true}").unwrap();
+        assert!(read_start_on(d.path()));
+    }
+
+    /// `remote_start_on_set`: only `startOn` changes; every other key, its value and its order stay.
+    #[test]
+    fn set_start_on_changes_only_that_key_and_keeps_the_order() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join(SETTINGS_FILE);
+        let before = r#"{"tsHost": "pc.tn.ts.net", "port": 47001, "allowedLogins": ["a@b.c"], "slack": {"enabled": false, "holla": "C:/h/holla.exe", "workspace": "w", "channel": "D1"}}"#;
+        std::fs::write(&f, before).unwrap();
+        assert_eq!(set_start_on(d.path(), true), Ok(true));
+        let keys = |t: &str| serde_json::from_str::<serde_json::Value>(t).unwrap().as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        let after = std::fs::read_to_string(&f).unwrap();
+        assert_eq!(keys(&after), ["tsHost", "port", "allowedLogins", "slack", "startOn"]);
+        let s = load_or_create(d.path()).unwrap();
+        assert!(s.start_on);
+        assert_eq!((s.port, s.ts_host.as_str(), s.allowed_logins.as_slice()), (47001, "pc.tn.ts.net", &["a@b.c".to_string()][..]));
+        assert_eq!(s.slack.unwrap().holla, "C:/h/holla.exe");
+        // set again: the key keeps its place
+        assert_eq!(set_start_on(d.path(), false), Ok(false));
+        let again = std::fs::read_to_string(&f).unwrap();
+        assert_eq!(keys(&again), ["tsHost", "port", "allowedLogins", "slack", "startOn"]);
+        assert!(!load_or_create(d.path()).unwrap().start_on);
+        assert!(!d.path().join(format!("{SETTINGS_FILE}.tmp")).exists());
+    }
+
+    #[test]
+    fn set_start_on_creates_a_missing_file_and_never_overwrites_a_broken_one() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(set_start_on(d.path(), true), Ok(true));
+        let s = load_or_create(d.path()).unwrap();
+        assert!(s.start_on);
+        assert_eq!(s.port, DEFAULT_PORT);
+        let f = d.path().join(SETTINGS_FILE);
+        std::fs::write(&f, "{\n  \"port\": 1,\n  oops\n}").unwrap();
+        let e = set_start_on(d.path(), false).unwrap_err();
+        assert!(e.contains("remote.json:3:"), "{e}");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "{\n  \"port\": 1,\n  oops\n}");
     }
 
     #[test]

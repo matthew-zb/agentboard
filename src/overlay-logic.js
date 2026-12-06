@@ -3,10 +3,12 @@
 // No DOM access: unit-tested in Node. The UI is injected into the flows as functions.
 import { focusPaletteItems } from './focus-logic.js';
 import { remotePaletteItems } from './remote-logic.js';
+import { ISSUE_WORDS } from './issues-logic.js';
 import { fuzzyRank } from './fuzzy.js';
 import { leafIds } from './layout.js';
 import { tabGroups } from './groups.js';
 import { findNeighbor } from './geometry.js';
+import { MANUAL_WORDS } from './manual-logic.js';
 
 /** Number overlay: auto-cancel after this long without input (global constraints). */
 export const PICK_TIMEOUT_MS = 2000;
@@ -42,14 +44,99 @@ export function dirChoices(dirs, query) {
   return checkDirName(q) ? [...matches, create] : [create, ...matches];
 }
 
-/** Most rows the "문서 열기" list draws per keystroke (doc_list_md returns up to 5,000). */
+/** Most rows the "문서 열기" list draws per keystroke (doc_list returns up to 5,000). */
 export const DOC_CHOICES_MAX = 200;
+/** Most completion candidates (`doc_complete` names) drawn. */
+export const DOC_NAMES_MAX = 50;
 
-/** "문서 열기": `paths` (workspace-root relative) fuzzy-filtered by `query`, best first, capped. */
-export function docChoices(paths, query, cap = DOC_CHOICES_MAX) {
-  return fuzzyRank(paths || [], query)
+/** Row hint by where a 「문서 열기」 entry comes from (the root's walk: none). */
+const DOC_FROM_HINT = { open: '열림', recent: '최근', tab: '탭 폴더' };
+
+/**
+ * "문서 열기": `items` (`doc_list` — `{rel, kind, from}`, already in order: open → recent → tab
+ * folder → root) fuzzy-filtered by `query`; equal scores keep that order (fuzzyRank), so the open,
+ * recent and tab-folder documents come first. Rows `{label, hint, value: {open: rel}}`, capped.
+ */
+export function docChoices(items, query, cap = DOC_CHOICES_MAX) {
+  const list = items || [];
+  return fuzzyRank(
+    list.map((i) => i.rel),
+    query,
+  )
     .slice(0, cap)
-    .map((i) => paths[i]);
+    .map((i) => ({ label: list[i].rel, hint: DOC_FROM_HINT[list[i].from] || '', value: { open: list[i].rel } }));
+}
+
+/** `text` without surrounding spaces and one pair of `"` (a pasted path). */
+export function pathText(text) {
+  const t = String(text ?? '').trim();
+  return (t.length > 1 && t.startsWith('"') && t.endsWith('"') ? t.slice(1, -1) : t).trim();
+}
+
+/**
+ * Does the typed text look like a path (looked up with `doc_complete`) rather than only a fuzzy
+ * search? A separator, a drive (`C:`), or an `.md` / `.txt` ending.
+ */
+export function looksLikePath(text) {
+  const t = pathText(text);
+  return /[\\/]/.test(t) || /^[A-Za-z]:/.test(t) || /\.(md|txt)$/i.test(t);
+}
+
+/**
+ * The 「문서 열기」 rows for `query`. `list` = the loaded `doc_list` (null while reading);
+ * `path` = the last `doc_complete` answer `{asked, open, names, tabbed}` (`asked` = the text it
+ * answers, `pathText`-ed; null when none). Used only while it answers the text in the box:
+ * - `open` (the text names a document) → first row 「열기: rel」 `{open: absolute path}`;
+ * - `names` (when the text looks like a path, or right after Tab) → one row per candidate: a
+ *   folder descends into it (`{complete: text}`), a file is opened by its typed path
+ *   (`{file: text}` — looked up again: the tab folder or workspaceRoot);
+ * then the fuzzy matches of the list (`{open: rel}`). A row naming a file already shown above
+ * (the same root-relative spelling, case ignored) is left out.
+ */
+export function docPickerRows(list, query, path) {
+  const rows = [];
+  const shown = new Set();
+  const cur = path && path.asked === pathText(query) ? path : null;
+  if (cur && cur.open) {
+    rows.push({ label: `열기: ${cur.open.rel}`, hint: '경로', value: { open: cur.open.path }, cls: 'ov-open' });
+    shown.add(cur.open.rel.toLowerCase());
+  }
+  if (cur && cur.names && cur.names.length && (cur.tabbed || looksLikePath(query))) {
+    const t = cur.asked;
+    const cut = Math.max(t.lastIndexOf('/'), t.lastIndexOf('\\')) + 1;
+    const dirPart = t.slice(0, cut);
+    const sep = t.includes('\\') ? '\\' : '/';
+    for (const n of cur.names.slice(0, DOC_NAMES_MAX)) {
+      const full = dirPart + n.name;
+      if (n.dir) rows.push({ label: full + sep, hint: '폴더', value: { complete: full + sep } });
+      else if (!shown.has(full.toLowerCase())) {
+        rows.push({ label: full, hint: '파일', value: { file: full } });
+        shown.add(full.toLowerCase());
+      }
+    }
+  }
+  return rows.concat(docChoices(list ? list.items : [], query).filter((r) => !shown.has(r.label.toLowerCase())));
+}
+
+/**
+ * The line a 「문서 열기」 list shows when it has no row: reading, a path that does not open, a
+ * cut list (never just 「일치하는 문서가 없습니다」 — the file may be past the cut), or none.
+ */
+export function docEmptyText({ list, failed = null, query, pathPending = false }) {
+  if (failed) return `목록을 읽지 못했습니다: ${failed}`;
+  if (looksLikePath(query)) {
+    return pathPending ? '경로 확인 중…' : '열 수 없는 경로입니다 — 없음 · workspaceRoot 밖 · md/txt 아님 (Tab: 폴더 완성)';
+  }
+  if (!list) return '목록을 읽는 중…';
+  if (list.partial) return '목록에 없습니다 — 목록 일부입니다. 경로를 붙여넣거나 Tab 으로 폴더를 찾으세요';
+  if (!list.items.length) return 'md·txt 파일이 없습니다';
+  return '일치하는 문서가 없습니다';
+}
+
+/** The 「문서 열기」 title: marks a cut list (`stopped` = where, for the tooltip). */
+export function docPickerTitle(list) {
+  if (!list || !list.partial) return { text: '문서 열기', tip: '' };
+  return { text: '문서 열기 — 목록 일부 (경로 입력·Tab)', tip: list.stopped ? `「${list.stopped}」에서 멈춤 — 경로를 붙여넣거나 Tab 으로 폴더를 찾으세요` : '' };
 }
 
 /** Templates with the configured default first (unknown default → unchanged). */
@@ -180,12 +267,15 @@ const LABELS = {
   'pane.resizeRight': '창 크기 조절: 오른쪽',
   'pane.splitRight': '창 좌우 분할',
   'pane.splitDown': '창 상하 분할',
+  'pane.splitRightShell': '셸로 창 좌우 분할',
+  'pane.splitDownShell': '셸로 창 상하 분할',
   'pane.maximize': '창 최대화 토글',
   'pane.close': '창 닫기',
   'pane.restart': '창 재시작',
   'pane.pick': '창 번호로 이동',
   'pane.nextAttention': '주의 창으로 이동',
   'pane.copyMode': '복사 모드',
+  'pane.openPath': '화면 경로 열기(옆 미리 보기)',
   'pane.paste': '붙여넣기',
   'pane.breakToTab': '현재 창을 새 탭으로 떼어내기',
   'tab.syncInput': '탭 입력 동기화 토글',
@@ -206,9 +296,12 @@ const LABELS = {
   'group.maximize': '그룹 최대화 토글',
   'app.palette': '커맨드 팔레트',
   'app.dashboard': '작업 상태',
+  'app.manual': '사용 설명서 열기',
   'app.inbox': '인박스로',
   'app.todo': '할일로 가기',
   'app.memo': '메모로',
+  'app.openDoc': '문서 열기',
+  'issues.list': '이슈 목록 보기',
   'ui.fontBigger': '터미널 글자 크게',
   'ui.fontSmaller': '터미널 글자 작게',
   'ui.fontReset': '터미널 글자 기본 크기',
@@ -228,13 +321,34 @@ export function commandLabel(id) {
 }
 
 /** Ids not listed as plain commands (the palette itself; ids with a dedicated entry). */
-const NOT_LISTED = new Set(['app.palette', 'pane.breakToTab']);
+const NOT_LISTED = new Set(['app.palette', 'pane.breakToTab', 'app.openDoc', 'pane.splitRightShell', 'pane.splitDownShell', 'issues.list']);
 
 /**
- * Palette entries `{label, hint?, action}` for the workspace. `bindings` = id → key string (null =
+ * Palette-only commands with no default key (plan 261204 §5, H1/H3): listed while a pane is
+ * focused, found by the hidden words too (the user says 가로/세로; people read those directions
+ * either way, so the label keeps the app's 좌우/상하).
+ */
+const SHELL_SPLITS = ['pane.splitRightShell', 'pane.splitDownShell'];
+const SHELL_SPLIT_WORDS = '가로 세로 셸 shell 쉘';
+
+/**
+ * Palette-only commands with no default key (so never in `bindings`, which holds bound keys only)
+ * and their hidden search words: one entry each while a handler is registered, never again in
+ * the bindings list (a key the user bound shows as its hint).
+ */
+const PALETTE_ONLY = { 'app.manual': MANUAL_WORDS };
+
+/** Text the palette matches a query against: the label, then an entry's hidden `keys` words. */
+export function paletteSearchText(entry) {
+  return entry.keys ? `${entry.label} ${entry.keys}` : entry.label;
+}
+
+/**
+ * Palette entries `{label, hint?, keys?, action}` for the workspace (`keys` = hidden search words,
+ * [`paletteSearchText`]). `bindings` = id → key string (null =
  * unbound); `has(id)` = a handler is registered. Actions:
  * `{type:'command', id}` | `{type:'ws', cmds}` | `{type:'rename', tab}` | `{type:'errors'}` |
- * `{type:'sidebar'}` | `{type:'openDoc'}` (pick a workspace .md file → OpenDoc) |
+ * `{type:'sidebar'}` | `{type:'openDoc'}` (「문서 열기」: pick a workspace md / txt file → OpenDoc) |
  * `{type:'reloadConfig'}` (config_reload: settings re-read without restarting any pane) |
  * `{type:'autostart', on}` (login autostart; listed only when `autostart` — the current state,
  * true/false — is known).
@@ -246,12 +360,30 @@ export function paletteItems(ws, { bindings = {}, has = () => true, autostart = 
 
   if (c && !c.tab.isDispatcher) out.push({ label: '탭 이름 바꾸기', action: { type: 'rename', tab: c.tab.id } });
   if (c && c.pane) out.push({ label: '현재 창을 새 탭으로 떼어내기', action: { type: 'ws', cmds: [{ type: 'breakPaneToTab', pane: c.pane }] } });
+  for (const id of SHELL_SPLITS) {
+    if (!c || !c.pane || !has(id)) continue;
+    const item = { label: commandLabel(id), keys: SHELL_SPLIT_WORDS, action: { type: 'command', id } };
+    if (bindings[id]) item.hint = bindings[id]; // a key the user bound in keybindings.json
+    out.push(item);
+  }
   // ④ RF1: closing a tab (Y/N). Manager / handover tabs too (R3 a: this is handover's only way out)
   if (c && !c.tab.isDispatcher) out.push({ label: '현재 탭 닫기', hint: 'Y/N 확인', action: { type: 'closeTab', tab: c.tab.id } });
   out.push({ label: '설정 오류 보기', action: { type: 'errors' } });
   out.push({ label: '설정 다시 읽기', hint: '재시작 없이', action: { type: 'reloadConfig' } });
-  out.push({ label: '문서 열기', hint: 'md 파일', action: { type: 'openDoc' } });
+  for (const [id, keys] of Object.entries(PALETTE_ONLY)) {
+    if (!has(id)) continue;
+    const item = { label: commandLabel(id), keys, action: { type: 'command', id } };
+    if (bindings[id]) item.hint = bindings[id];
+    out.push(item);
+  }
+  out.push({ label: '문서 열기', hint: bindings['app.openDoc'] ? `md·txt · ${bindings['app.openDoc']}` : 'md·txt', action: { type: 'openDoc' } });
   out.push({ label: '사이드바 토글', action: { type: 'sidebar' } });
+  // 「이슈 목록 보기」 (plan 261206 사이드바이슈표시 §I6): no default key, found by its hidden words too
+  if (has('issues.list')) {
+    const item = { label: commandLabel('issues.list'), keys: ISSUE_WORDS, action: { type: 'command', id: 'issues.list' } };
+    if (bindings['issues.list']) item.hint = bindings['issues.list'];
+    out.push(item);
+  }
   if (autostart === true) out.push({ label: '로그인 시 자동 실행 끄기', hint: '현재: 켜짐', action: { type: 'autostart', on: false } });
   if (autostart === false) out.push({ label: '로그인 시 자동 실행 켜기', hint: '현재: 꺼짐', action: { type: 'autostart', on: true } });
   out.push(...remotePaletteItems(remote)); // 원격 접속 (this PC only: unknown/remote browser → none)
@@ -259,7 +391,7 @@ export function paletteItems(ws, { bindings = {}, has = () => true, autostart = 
 
   const ids = [...new Set(Object.keys(bindings))];
   for (const id of ids) {
-    if (NOT_LISTED.has(id) || !has(id)) continue;
+    if (NOT_LISTED.has(id) || PALETTE_ONLY[id] || !has(id)) continue;
     const item = { label: commandLabel(id), action: { type: 'command', id } };
     if (bindings[id]) item.hint = bindings[id];
     out.push(item);

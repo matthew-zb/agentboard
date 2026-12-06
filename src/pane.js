@@ -8,8 +8,10 @@ import { SearchAddon } from './vendor/addon-search.mjs';
 import { WebglAddon } from './vendor/addon-webgl.mjs';
 import * as api from './api.js';
 import { remoteFontSize } from './remote-logic.js';
-import { FONT_DEFAULT, terminalColors } from './ui-prefs-logic.js';
+import { FONT_DEFAULT, terminalColors, terminalContrast } from './ui-prefs-logic.js';
 import { paneActivity } from './status-logic.js';
+import { registerPathLinks } from './pathlink.js';
+import { setIcon } from './icons.js';
 
 // ---------------------------------------------------------------- pure helpers
 
@@ -207,6 +209,9 @@ const entries = new Map();
 /** Status bar settings (plan/261202_상태바버튼): terminal font px and xterm colors for every pane. */
 let termFont = FONT_DEFAULT;
 let termColors = terminalColors('dark');
+/** Terminal theme, and the Claude theme each pane started with (board claudeThemes): its contrast. */
+let termTheme = 'dark';
+let claudeThemes = {};
 
 /** Terminal font for every pane (this PC: refit → pty_resize when cols/rows change; remote: refit). */
 export function setTermFontSize(px) {
@@ -218,10 +223,26 @@ export function setTermFontSize(px) {
   }
 }
 
-/** xterm colors for every pane (decision ①: stays dark unless TERMINAL_FOLLOWS_THEME). */
-export function setTermColors(colors) {
+/** xterm colors of terminal theme `theme` for every pane (plan §5: the terminal follows the theme). */
+export function setTermColors(colors, theme = 'dark') {
   termColors = colors;
-  for (const e of entries.values()) if (e.term) e.term.options.theme = colors;
+  termTheme = theme;
+  for (const [id, e] of entries) {
+    if (e.term) e.term.options.theme = colors;
+    applyContrast(id, e);
+  }
+}
+
+/** The board's `claudeThemes` ({pane: 'dark' | 'light'}): a Claude pane keeps the theme it started with. */
+export function setClaudeThemes(map) {
+  claudeThemes = map && typeof map === 'object' ? map : {};
+  for (const [id, e] of entries) applyContrast(id, e);
+}
+
+function applyContrast(id, e) {
+  if (!e.term) return;
+  const ratio = terminalContrast(termTheme, claudeThemes[id]);
+  if (e.term.options.minimumContrastRatio !== ratio) e.term.options.minimumContrastRatio = ratio;
 }
 let hooks = {
   send: (cmd) => api.send(cmd),
@@ -231,6 +252,7 @@ let hooks = {
   syncTargets: () => null,
   onBell: () => {},
   mountApplet: () => null,
+  openPath: () => {},
 };
 let remoteWired = false; // remote: pty-size / reconnect listeners registered (once per page)
 
@@ -239,7 +261,8 @@ let remoteWired = false; // remote: pty-size / reconnect listeners registered (o
  * (pane clicked while not focused), `report(error)` (status bar message),
  * `keyFilter(paneId, KeyboardEvent) -> bool` (xterm attachCustomKeyEventHandler: false = an app
  * shortcut, xterm must not process it), `syncTargets(paneId) -> paneId[] | null` (sync input), `onBell(paneId)` (terminal bell in a live pane),
- * `mountApplet(kind, paneId, model) -> {el, focus(), dispose()} | null` (applet view; null keeps the placeholder).
+ * `mountApplet(kind, paneId, model) -> {el, focus(), dispose(), sync?(model)} | null` (applet view; null keeps the placeholder),
+ * `openPath(paneId, path)` (a Ctrl+clicked path in a terminal → the preview pane).
  */
 export function configurePanes(h) {
   hooks = { ...hooks, ...h };
@@ -384,6 +407,7 @@ function createEntry(id) {
     fontSize: termFont, // remote: the starting size, fitRemote then draws fit + (termFont − 14)
     allowProposedApi: true,
     theme: termColors,
+    minimumContrastRatio: terminalContrast(termTheme, claudeThemes[id]),
   });
   const fitAddon = new FitAddon();
   const search = new SearchAddon();
@@ -392,6 +416,7 @@ function createEntry(id) {
   term.loadAddon(search);
   term.unicode.activeVersion = '11';
   term.open(inner);
+  registerPathLinks(term, id, (path) => hooks.openPath(id, path)); // paths in the output → preview
   // App shortcuts never reach xterm (the document capture router already handles them).
   term.attachCustomKeyEventHandler((ev) => hooks.keyFilter(id, ev));
   try {
@@ -499,7 +524,9 @@ export function paneHeader(pane, entry = null, nowMs = Date.now()) {
   const st = paneMark(pane, entry, nowMs);
   const status = document.createElement('span');
   status.className = `pane-status ${st.cls}`;
-  status.textContent = st.label;
+  // the mark's character as an icon (icons.js), the rest (exit code, 실패) as text
+  if (st.symbol && st.label.startsWith(st.symbol)) setIcon(status, st.symbol, st.label.slice(st.symbol.length));
+  else status.textContent = st.label;
   status.title = st.title;
   const name = document.createElement('span');
   name.className = 'pane-name';
@@ -513,7 +540,7 @@ export function paneHeader(pane, entry = null, nowMs = Date.now()) {
   if (warn) {
     const w = document.createElement('span');
     w.className = 'pane-warn';
-    w.textContent = '⚠';
+    setIcon(w, '⚠');
     w.title = warn;
     h.appendChild(w);
   }
@@ -530,7 +557,7 @@ function button(cls, text, title, onClick) {
   b.className = `pane-btn ${cls}`;
   b.type = 'button';
   b.tabIndex = -1;
-  b.textContent = text;
+  setIcon(b, text, '', cls === 'close' ? { name: 'close' } : {});
   b.title = title;
   b.addEventListener('mousedown', (ev) => {
     ev.preventDefault(); // keep DOM focus in the terminal
@@ -586,6 +613,7 @@ export function syncPane(pane, ctx) {
   e.el.classList.toggle('focused', !!ctx.focused);
   if (!e.term) {
     // applet: no process to attach to, nothing to restart into
+    if (e.applet && e.applet.sync) e.applet.sync(pane); // a preview shows a new path
     e.prevState = state;
     return e;
   }

@@ -207,16 +207,17 @@ fn tools_list_is_filtered_by_role() {
         tool_names(&fx, &m),
         [
             "dismiss", "dismiss_team", "env_status", "handoff_done", "hire_lead", "inbox_list", "inbox_note",
-            "inbox_post", "inbox_propose_close", "issue_create", "list_team", "need_user"
+            "inbox_post", "inbox_propose_close", "issue_create", "list_team", "need_user", "need_user_clear", "need_user_list"
         ]
     );
     assert_eq!(tool_names(&fx, &d), [
             "close_manager_tab", "config_reload", "create_manager_tab", "env_set_source", "env_skip", "env_status", "focus_set",
-            "focus_status", "handoff_done", "inbox_confirm_done", "inbox_delete", "inbox_list", "need_user", "todo_add", "todo_clear",
+            "focus_status", "handoff_done", "inbox_confirm_done", "inbox_delete", "inbox_list", "need_user", "need_user_clear",
+            "need_user_list", "todo_add", "todo_clear",
             "todo_done", "todo_hold", "todo_list", "todo_move", "todo_remove", "todo_resume", "todo_start"
         ]);
-    assert_eq!(tool_names(&fx, &l), ["dismiss", "dismiss_team", "env_status", "hire_member", "inbox_list", "list_team", "need_user"]);
-    assert_eq!(tool_names(&fx, &mb), ["env_status", "inbox_list", "need_user"]);
+    assert_eq!(tool_names(&fx, &l), ["dismiss", "dismiss_team", "env_status", "hire_member", "inbox_list", "list_team", "need_user", "need_user_clear", "need_user_list"]);
+    assert_eq!(tool_names(&fx, &mb), ["env_status", "inbox_list", "need_user", "need_user_clear", "need_user_list"]);
 
     // tool defs are complete MCP tool objects
     let r = rpc(fx.addr, Some(&m), json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).json();
@@ -464,31 +465,45 @@ fn inbox_tools_over_mcp() {
     fx.state.inbox.todo_started(&id, "하나 더").unwrap();
     assert_eq!(list(&m, json!({"state":"in_progress"})).len(), 1);
 
-    // issue_create: folder in the caller tab's workspace, linked; a retry returns the same issue
+    // issue_create (plan 261206 §4.2): issues/<YYMMDD_요약>/{01.입수자료,03.산출물} in the caller
+    // tab's workspace, one README row, linked; a retry returns the same issue (no new row)
+    use app_lib::issues::{INPUT_DIR, OUTPUT_DIR};
+    let issue_dirs = || std::fs::read_dir(workspace.join("issues")).unwrap().flatten().filter(|e| e.path().is_dir()).count();
+    let readme = || std::fs::read_to_string(workspace.join("issues").join("README.md")).unwrap();
     let res = call(&fx, &m, "issue_create", json!({"item":id,"title":"결제 실패"}));
     assert_eq!(res["isError"], false, "{res}");
     let v: Value = serde_json::from_str(&text(&res)).unwrap();
     let issue = v["issue"].as_str().unwrap().to_string();
-    assert!(issue.ends_with("-결제-실패"), "{issue}");
+    assert!(issue.ends_with("_결제_실패") && issue.len() == "YYMMDD_결제_실패".len(), "{issue}");
     let path = std::path::PathBuf::from(v["path"].as_str().unwrap());
     assert_eq!(path, workspace.join("issues").join(&issue));
-    assert!(path.join("input").is_dir() && path.join("output").is_dir());
+    assert!(path.join(INPUT_DIR).is_dir() && path.join(OUTPUT_DIR).is_dir());
+    assert_eq!(v["input"].as_str().map(std::path::PathBuf::from), Some(path.join(INPUT_DIR)));
+    assert_eq!(v["output"].as_str().map(std::path::PathBuf::from), Some(path.join(OUTPUT_DIR)));
+    assert_eq!(v["readme"].as_str().map(std::path::PathBuf::from), Some(workspace.join("issues").join("README.md")));
+    assert!(v.get("warning").is_none(), "{v}");
+    let row = format!("| `{issue}/` | 결제 실패 | ⏳ 진행 |");
+    assert!(readme().starts_with("규칙 = 작업공간 CLAUDE.md 의 이슈 절\n\n| 디렉토리 | 이슈 | 상태 |\n"), "{}", readme());
+    assert!(readme().ends_with(&format!("{row}\n")), "{}", readme());
     let again: Value = serde_json::from_str(&text(&call(&fx, &m, "issue_create", json!({"item":id,"title":"결제 실패"})))).unwrap();
     assert_eq!(again["issue"], issue.as_str());
-    assert_eq!(std::fs::read_dir(workspace.join("issues")).unwrap().count(), 1);
+    assert_eq!(again["input"], v["input"]);
+    assert_eq!(issue_dirs(), 1);
+    assert_eq!(readme().matches("| ⏳ 진행 |").count(), 1, "a retry adds no row");
     assert_eq!(fx.state.inbox.get(&id).unwrap().issue.as_deref(), Some(issue.as_str()));
-    // without an item: just a folder; unknown item: error, nothing created
+    // without an item: just a folder (and its row); unknown item: error, nothing created
     let v: Value = serde_json::from_str(&text(&call(&fx, &m, "issue_create", json!({"title":"메모 정리"})))).unwrap();
-    assert!(v["issue"].as_str().unwrap().ends_with("-메모-정리"));
+    assert!(v["issue"].as_str().unwrap().ends_with("_메모_정리"));
     assert_eq!(call(&fx, &m, "issue_create", json!({"item":"nope","title":"x"}))["isError"], true);
     assert_eq!(call(&fx, &d, "issue_create", json!({"title":"x"}))["isError"], true);
-    assert_eq!(std::fs::read_dir(workspace.join("issues")).unwrap().count(), 2);
+    assert_eq!(issue_dirs(), 2);
+    assert_eq!(readme().matches("| ⏳ 진행 |").count(), 2);
 
     // the user's file copy lands in the issue folder
     let src = workspace.join("note.md");
     std::fs::write(&src, "x").unwrap();
     let out = fx.state.inbox.add_files(&id, &[src], app_lib::inbox::Target::Output, &workspace).unwrap();
-    assert_eq!(out, vec![path.join("output").join("note.md")]);
+    assert_eq!(out, vec![path.join(OUTPUT_DIR).join("note.md")]);
 
     // content caps (Korean errors); schema-required fields are enforced
     let long = "가".repeat(201);

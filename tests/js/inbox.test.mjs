@@ -24,6 +24,7 @@ import {
   TODO_SOURCE,
 } from '../../src/inbox-logic.js';
 import { buildList, buildHead, buildDetail, flatFiles } from '../../src/inbox.js';
+import { issueDirName } from '../../src/inbox.js';
 import { readFileSync } from 'node:fs';
 
 const item = (id, state, read, extra = {}) => ({
@@ -304,6 +305,24 @@ test('close proposals stay easy to find without moving up: badge, bar, bold and 
   assert.equal(part(buildHead(fakeDoc(), rows.slice(0, 2), {}), 'inbox-proposed'), undefined, 'none: no note');
 });
 
+test('no 결정 mark in the inbox (plan 261204 §11: 「결정 N」 is need_user on the tab): an item with the old ask fields shows as before', () => {
+  const has = (e, c) => !!e && ((e.classList && e.classList.contains(c)) || String(e.className || '').split(' ').includes(c));
+  const withAsk = item('12:00', 'new', false, { ask: '배포 A안 / B안?', askKind: 'approval', askedAt: '2026-12-06T12:00:00+09:00' });
+  const plain = item('12:00', 'new', false);
+  const shape = (el) => all(el).map((e) => [String(e.className || ''), e.dataset && e.dataset.id ? 'row' : '', e.textContent]);
+  const list = buildList(fakeDoc(), [withAsk], {});
+  assert.deepEqual(shape(list), shape(buildList(fakeDoc(), [plain], {})), 'the same row as without');
+  assert.ok(!all(list).some((e) => ['inbox-ask-mark', 'inbox-ask', 'asking'].some((c) => has(e, c))));
+  assert.ok(!all(list).some((e) => String(e.textContent || '').includes('결정·')));
+  const detail = buildDetail(fakeDoc(), withAsk, {});
+  assert.ok(!all(detail).some((e) => has(e, 'inbox-ask-field')));
+  assert.ok(!all(detail).some((e) => has(e, 'inbox-field') && String(e.textContent).startsWith('결정 대기')));
+  const src = readFileSync(new URL('../../src/inbox-logic.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(src, /pendingAsk|askKindLabel/);
+  const css = readFileSync(new URL('../../src/style.css', import.meta.url), 'utf8');
+  assert.doesNotMatch(css, /inbox-ask|\.inbox-row\.asking/);
+});
+
 test('detail buttons follow canDo (c on any open item, not done) and show their keys', () => {
   const doc = fakeDoc();
   const d = buildDetail(doc, item('10:00', 'in_progress', true), { focused: false });
@@ -383,6 +402,19 @@ test('detail lists issue input/output files; .md rows are marked, selection only
   // no issue → no list even when files are passed
   const d3 = buildDetail(fakeDoc(), item('10:00', 'new', false), { files });
   assert.ok(!all(d3).some((e) => e.className === 'inbox-file'));
+});
+
+test('issue file lists are headed by the real folder names (plan 261206 §4.2)', () => {
+  const titles = (files) =>
+    all(buildDetail(fakeDoc(), item('10:00', 'in_progress', true, { issue: '261025_x', issuePath: 'C:/w/issues/261025_x' }), { files }))
+      .filter((e) => e.className === 'inbox-files-title')
+      .map((e) => e.textContent);
+  const one = [{ name: 'a.md', path: 'p', isMd: true }];
+  assert.deepEqual(titles({ input: one, output: [], inputDir: '01.입수자료', outputDir: '03.산출물' }), ['01.입수자료/ (1)', '03.산출물/ (0)']);
+  assert.deepEqual(titles({ input: [], output: one, inputDir: 'input', outputDir: 'output' }), ['input/ (0)', 'output/ (1)'], 'an old issue keeps its names');
+  assert.deepEqual(titles({ input: [], output: [] }), ['01.입수자료/ (0)', '03.산출물/ (0)'], 'names not sent → the new names');
+  assert.equal(issueDirName(null, 'input'), '01.입수자료');
+  assert.equal(issueDirName({ inputDir: 'input', outputDir: 'output' }, 'output'), 'output');
 });
 
 test('unknown owners (R29): marked from inbox_list, labelled, and not instructable', () => {
@@ -509,7 +541,7 @@ test('style.css: the inbox stacks head over body (list | detail); under 520px th
   assert.match(rule('.inbox-body'), /display:\s*flex/, 'list | detail side by side');
   assert.match(rule('.inbox-head'), /flex-wrap:\s*wrap/);
   const keys = rule('.inbox-keys');
-  for (const re of [/margin-left:\s*auto/, /font-family:\s*Consolas/, /overflow:\s*hidden/, /text-overflow:\s*ellipsis/, /min-width:\s*0/, /white-space:\s*nowrap/]) assert.match(keys, re, `memo-hint look: ${re}`);
+  for (const re of [/margin-left:\s*auto/, /font-family:\s*var\(--hint-font\)/, /overflow:\s*hidden/, /text-overflow:\s*ellipsis/, /min-width:\s*0/, /white-space:\s*nowrap/]) assert.match(keys, re, `memo-hint look: ${re}`);
   const at = css.indexOf('@container (max-width: 520px)');
   assert.ok(at > 0);
   const block = css.slice(at, css.indexOf('\n}', at));

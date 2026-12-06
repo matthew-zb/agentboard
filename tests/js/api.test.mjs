@@ -85,15 +85,17 @@ test('focusGet / focusSet invoke focus_get and focus_set { mode }', async () => 
   delete globalThis.__TAURI__;
 });
 
-// ---- 할일 칸에서 직접 바꾸기 (todo-actions A1): todo_change { id, action }, resolves to the warning
+// ---- 할일 칸에서 직접 바꾸기 (todo-actions A1): todo_change { id, action }, resolves to
+// {warning, resumed} (2026-12-06: resumed = the held todo brought back after the 진행 one ended)
 import { todoChange } from '../../src/api.js';
 
-test('todoChange invokes todo_change { id, action } and resolves to its warning', async () => {
+test('todoChange invokes todo_change { id, action } and resolves to {warning, resumed}', async () => {
   const calls = [];
-  globalThis.__TAURI__ = { core: { invoke: async (cmd, args) => (calls.push([cmd, args]), args.action === 'hold' ? '경고' : null) } };
-  assert.equal(await todoChange('t1', 'start'), null);
-  assert.equal(await todoChange('t1', 'hold'), '경고');
-  await todoChange('t2', 'done');
+  const reply = (a) => (a === 'done' ? { warning: '경고', resumed: 't3' } : { warning: null, resumed: null });
+  globalThis.__TAURI__ = { core: { invoke: async (cmd, args) => (calls.push([cmd, args]), reply(args.action)) } };
+  assert.deepEqual(await todoChange('t1', 'start'), { warning: null, resumed: null });
+  assert.deepEqual(await todoChange('t1', 'hold'), { warning: null, resumed: null });
+  assert.deepEqual(await todoChange('t2', 'done'), { warning: '경고', resumed: 't3' });
   assert.deepEqual(calls, [
     ['todo_change', { id: 't1', action: 'start' }],
     ['todo_change', { id: 't1', action: 'hold' }],
@@ -197,7 +199,12 @@ test('with __TAURI__ nothing changes (resize, exit go to invoke)', async () => {
     await api.resize('p1', 100, 30);
     await api.appExit();
     await api.remoteSet(true);
-    assert.deepEqual(seen, [['pty_resize', { pane: 'p1', cols: 100, rows: 30 }], ['app_exit', undefined], ['remote_set', { on: true }]]);
+    await api.remoteStartOnSet(1);
+    await api.remoteInputLog();
+    assert.deepEqual(seen, [
+      ['pty_resize', { pane: 'p1', cols: 100, rows: 30 }], ['app_exit', undefined], ['remote_set', { on: true }],
+      ['remote_start_on_set', { on: true }], ['remote_input_log', undefined],
+    ]);
   } finally {
     restoreGlobal('__TAURI__', saved);
   }

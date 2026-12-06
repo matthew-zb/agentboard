@@ -195,6 +195,16 @@ test('every default keybinding has a Korean label', () => {
   }
 });
 
+test('paletteItems: 「화면 경로 열기」 is listed with its key (touch screens have no Ctrl+click)', () => {
+  const defaults = JSON.parse(readFileSync(new URL('../../src-tauri/defaults/keybindings.json', import.meta.url), 'utf8'));
+  assert.equal(defaults['pane.openPath'], 'Alt+e');
+  const items = paletteItems(fixture(), { bindings: { 'pane.openPath': 'Alt+e' }, has: () => true });
+  assert.deepEqual(
+    items.find((i) => i.action.id === 'pane.openPath'),
+    { label: '화면 경로 열기(옆 미리 보기)', hint: 'Alt+e', action: { type: 'command', id: 'pane.openPath' } },
+  );
+});
+
 test('paletteItems: commands with keys, navigation, moves, merges, specials', () => {
   const ws = fixture();
   const bindings = { 'pane.splitRight': 'Alt+\\', 'app.palette': 'Alt+;', 'pane.copyMode': 'Alt+c', 'pane.breakToTab': null };
@@ -221,6 +231,41 @@ test('paletteItems: commands with keys, navigation, moves, merges, specials', ()
   // the Dispatcher tab cannot be renamed → no rename entry while it is focused
   ws.groups.g1.activeTabId = 't1';
   assert.equal(paletteItems(ws, { bindings, has }).find((i) => i.label === '탭 이름 바꾸기'), undefined);
+});
+
+// ---- plan 261204 §5: 「셸로 창 좌우/상하 분할」 (palette only, hidden search words) ----
+
+import { paletteSearchText } from '../../src/overlay-logic.js';
+import { fuzzyRank } from '../../src/fuzzy.js';
+
+test('paletteItems: the two shell splits are listed without a key and found by 가로 / 세로 / 셸', () => {
+  const defaults = JSON.parse(readFileSync(new URL('../../src-tauri/defaults/keybindings.json', import.meta.url), 'utf8'));
+  assert.equal(defaults['pane.splitRightShell'], null, 'no default key (H3)');
+  assert.equal(defaults['pane.splitDownShell'], null);
+  // the app gets non-null keys only (config default_keybindings), so the entries come from paletteItems itself
+  const bindings = Object.fromEntries(Object.entries(defaults).filter(([, v]) => v != null));
+  const items = paletteItems(fixture(), { bindings, has: () => true });
+  const shell = items.filter((i) => /Shell$/.test(i.action.id || ''));
+  assert.deepEqual(shell, [
+    { label: '셸로 창 좌우 분할', keys: '가로 세로 셸 shell 쉘', action: { type: 'command', id: 'pane.splitRightShell' } },
+    { label: '셸로 창 상하 분할', keys: '가로 세로 셸 shell 쉘', action: { type: 'command', id: 'pane.splitDownShell' } },
+  ]);
+  assert.ok(!shell.some((i) => i.label.includes('가로')), 'the hidden words are not shown');
+  const texts = items.map(paletteSearchText);
+  for (const q of ['가로', '세로', '셸', 'shell', '쉘', '셸로 창']) {
+    const found = fuzzyRank(texts, q).map((i) => items[i].action.id);
+    assert.ok(found.includes('pane.splitRightShell') && found.includes('pane.splitDownShell'), `${q}: ${found}`);
+  }
+  // the plain splits keep their labels and keys
+  assert.ok(items.some((i) => i.label === '창 좌우 분할' && i.hint === 'Alt+\\'));
+  // a key the user bound shows as the hint, still listed once
+  const bound = paletteItems(fixture(), { bindings: { ...bindings, 'pane.splitDownShell': 'Alt+Shift+-' }, has: () => true });
+  const down = bound.filter((i) => i.action.id === 'pane.splitDownShell');
+  assert.equal(down.length, 1);
+  assert.equal(down[0].hint, 'Alt+Shift+-');
+  // no handler, or no focused pane → not listed
+  assert.equal(paletteItems(fixture(), { bindings, has: (id) => !/Shell$/.test(id) }).filter((i) => /Shell$/.test(i.action.id || '')).length, 0);
+  assert.equal(paletteSearchText({ label: 'x' }), 'x');
 });
 
 // ---- new-tab wizard flow (UI injected) ----

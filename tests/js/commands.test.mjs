@@ -85,6 +85,9 @@ test('split / close / maximize / restart target the focused pane', () => {
   const ws = fixture();
   assert.deepEqual(planCommand('pane.splitRight', ws, geo), [{ type: 'splitPane', pane: 'p2', dir: 'horizontal' }]);
   assert.deepEqual(planCommand('pane.splitDown', ws, geo), [{ type: 'splitPane', pane: 'p2', dir: 'vertical' }]);
+  // plan 261204 §5: the palette's shell splits — same direction words, plus shell (the backend opens the shell)
+  assert.deepEqual(planCommand('pane.splitRightShell', ws, geo), [{ type: 'splitPane', pane: 'p2', dir: 'horizontal', shell: true }]);
+  assert.deepEqual(planCommand('pane.splitDownShell', ws, geo), [{ type: 'splitPane', pane: 'p2', dir: 'vertical', shell: true }]);
   assert.deepEqual(planCommand('pane.close', ws, geo), [{ type: 'closePane', pane: 'p2' }]);
   assert.deepEqual(planCommand('pane.restart', ws, geo), [{ type: 'restartPane', pane: 'p2' }]);
   assert.deepEqual(planCommand('pane.maximize', ws, geo), [{ type: 'setMaximized', tab: 't2', pane: 'p2' }]);

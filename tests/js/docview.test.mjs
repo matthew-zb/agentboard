@@ -25,7 +25,7 @@ import {
   linkChoices,
   docLinks,
 } from '../../src/docview-logic.js';
-import { docChoices, paletteItems } from '../../src/overlay-logic.js';
+import { docChoices, docPickerRows, docEmptyText, docPickerTitle, looksLikePath, pathText, paletteItems, commandLabel } from '../../src/overlay-logic.js';
 
 test('relative md links resolve against current doc and stay inside root', () => {
   const cur = 'billing/issues/20261025-x/output/보고서.md';
@@ -57,7 +57,7 @@ test('relative md links resolve against current doc and stay inside root', () =>
     'mailto:a@b',
     '//evil.example/a.md',
     '\\\\server\\share\\a.md',
-    'notes.txt',
+    'notes.json',
     'image.png',
     '',
     'a.md\u0000.png',
@@ -66,6 +66,8 @@ test('relative md links resolve against current doc and stay inside root', () =>
   ]) {
     assert.deepEqual(resolveDocLink(cur, bad), { type: 'ignore' }, bad);
   }
+  // a .txt next to the document opens in the view as well (shown as is)
+  assert.deepEqual(resolveDocLink(cur, 'notes.txt'), { type: 'doc', rel: 'billing/issues/20261025-x/output/notes.txt', hash: '' });
   assert.equal(joinRel('a/b', '../../..'), null);
   assert.equal(joinRel('', 'x/./y/../z.md'), 'x/z.md');
   // images: only relative paths inside the root (loaded through doc_image); everything else
@@ -244,7 +246,7 @@ test('inbox issue files: Tab enters the file list, j/k/Enter/Esc inside it', () 
   assert.equal(fileModeKey(key('KeyI')), null);
 });
 
-test('palette: 문서 열기 entry and capped fuzzy doc choices', () => {
+test('palette: 문서 열기 entry (md·txt, its key) and capped fuzzy doc choices in list order', () => {
   const ws = {
     groupLayout: { group: 'g1' },
     groups: { g1: { id: 'g1', name: 'main', tabIds: ['t1'], activeTabId: 't1' } },
@@ -252,14 +254,92 @@ test('palette: 문서 열기 entry and capped fuzzy doc choices', () => {
     panes: { p1: { id: 'p1', name: 'dispatcher', tab: 't1' } },
     focus: { groupId: 'g1' },
   };
-  const it = paletteItems(ws, {}).find((i) => i.label === '문서 열기');
-  assert.deepEqual(it && it.action, { type: 'openDoc' });
-  const paths = ['billing/issues/x/output/보고서.md', 'HANDOVER.md', 'api/README.md'];
-  assert.deepEqual(docChoices(paths, '보고'), ['billing/issues/x/output/보고서.md']);
-  assert.deepEqual(docChoices(paths, ''), paths);
-  const many = Array.from({ length: 1000 }, (_, i) => `d/${i}.md`);
+  const docs = paletteItems(ws, { bindings: { 'app.openDoc': 'Ctrl+Alt+p' } }).filter((i) => i.label === '문서 열기');
+  assert.equal(docs.length, 1, 'one entry: app.openDoc is not listed again as a command');
+  assert.deepEqual(docs[0].action, { type: 'openDoc' });
+  assert.equal(docs[0].hint, 'md·txt · Ctrl+Alt+p');
+  assert.equal(paletteItems(ws, {}).find((i) => i.label === '문서 열기').hint, 'md·txt');
+  assert.equal(commandLabel('app.openDoc'), '문서 열기');
+
+  const items = [
+    { rel: 'api/HANDOVER.md', kind: 'md', from: 'open' },
+    { rel: 'notes/로그.txt', kind: 'txt', from: 'recent' },
+    { rel: 'billing/a.md', kind: 'md', from: 'tab' },
+    { rel: 'billing/issues/x/output/보고서.md', kind: 'md', from: 'root' },
+  ];
+  assert.deepEqual(docChoices(items, '보고'), [{ label: 'billing/issues/x/output/보고서.md', hint: '', value: { open: 'billing/issues/x/output/보고서.md' } }]);
+  // empty query: the list order (open → recent → tab folder → root) and where each comes from
+  assert.deepEqual(
+    docChoices(items, '').map((r) => [r.label, r.hint]),
+    [
+      ['api/HANDOVER.md', '열림'],
+      ['notes/로그.txt', '최근'],
+      ['billing/a.md', '탭 폴더'],
+      ['billing/issues/x/output/보고서.md', ''],
+    ],
+  );
+  // equal scores keep that order: the tab folder's a.md before the root's
+  const tie = [
+    { rel: 'b/a.md', kind: 'md', from: 'tab' },
+    { rel: 'c/a.md', kind: 'md', from: 'root' },
+  ];
+  assert.deepEqual(docChoices(tie, 'a.md').map((r) => r.label), ['b/a.md', 'c/a.md']);
+  const many = Array.from({ length: 1000 }, (_, i) => ({ rel: `d/${i}.md`, kind: 'md', from: 'root' }));
   assert.equal(docChoices(many, '', 200).length, 200);
   assert.equal(docChoices(many, 'd/1', 50).length, 50);
+});
+
+test('문서 열기: a typed or pasted path — 「열기: rel」 first, folder names, Tab-only names', () => {
+  for (const t of ['plan/', 'plan\\x', 'C:', 'C:\\work', 'README.md', '로그.TXT', '"C:\\a b\\c.md"', '/c/workspace']) assert.ok(looksLikePath(t), t);
+  for (const t of ['', 'readme', '보고서', 'plan 2611']) assert.ok(!looksLikePath(t), t);
+  assert.equal(pathText('  "C:\\a b\\c.md" '), 'C:\\a b\\c.md');
+  assert.equal(pathText(' plan/ '), 'plan/');
+
+  const list = { items: [{ rel: 'plan/a.md', kind: 'md', from: 'root' }], partial: false, stopped: null };
+  const open = { path: 'C:\\root\\plan\\a.md', rel: 'plan/a.md', kind: 'md' };
+  // the answer for the text in the box: 「열기」, then the names (a folder descends, a file opens);
+  // the file 「열기」 names is not repeated as a name row or a list row
+  const path = { asked: 'plan/a', open, names: [{ name: 'a-dir', dir: true }, { name: 'a.md', dir: false }, { name: 'ab.txt', dir: false }], tabbed: false };
+  assert.deepEqual(
+    docPickerRows(list, 'plan/a', path).map((r) => [r.label, r.hint, r.value]),
+    [
+      ['열기: plan/a.md', '경로', { open: 'C:\\root\\plan\\a.md' }],
+      ['plan/a-dir/', '폴더', { complete: 'plan/a-dir/' }],
+      ['plan/ab.txt', '파일', { file: 'plan/ab.txt' }],
+    ],
+  );
+  // a name row and the same file in the list: shown once (as the name row)
+  const folder = { asked: 'plan/', open: null, names: [{ name: 'A.md', dir: false }], tabbed: false };
+  assert.deepEqual(docPickerRows(list, 'plan/', folder).map((r) => [r.label, r.hint]), [['plan/A.md', '파일']]);
+  // a backslash path completes with backslashes
+  const bs = docPickerRows(null, 'plan\\', { asked: 'plan\\', open: null, names: [{ name: '261130', dir: true }], tabbed: false });
+  assert.deepEqual(bs.map((r) => r.value), [{ complete: 'plan\\261130\\' }]);
+  // an answer for another text is not used (typed on since)
+  assert.deepEqual(docPickerRows(list, 'plan/ab', path).map((r) => r.label), []);
+  // a plain word lists names only after Tab
+  const word = { asked: 'pl', open: null, names: [{ name: 'plan', dir: true }], tabbed: false };
+  assert.deepEqual(docPickerRows(list, 'pl', word).map((r) => r.label), ['plan/a.md']);
+  assert.deepEqual(docPickerRows(list, 'pl', { ...word, tabbed: true }).map((r) => r.label), ['plan/', 'plan/a.md']);
+  // quotes around a pasted path still match the answer
+  assert.equal(docPickerRows(null, '"plan/a"', path)[0].label, '열기: plan/a.md');
+});
+
+test('문서 열기: the empty line never just says 「일치하는 문서가 없습니다」 when the list is cut', () => {
+  const full = { items: [{ rel: 'a.md', kind: 'md', from: 'root' }], partial: false, stopped: null };
+  const cut = { items: [{ rel: 'a.md', kind: 'md', from: 'root' }], partial: true, stopped: 'srcs/big' };
+  assert.equal(docEmptyText({ list: null, query: '' }), '목록을 읽는 중…');
+  assert.equal(docEmptyText({ list: null, query: 'zz' }), '목록을 읽는 중…');
+  assert.match(docEmptyText({ list: null, failed: 'x', query: '' }), /목록을 읽지 못했습니다: x/);
+  assert.equal(docEmptyText({ list: full, query: 'zz' }), '일치하는 문서가 없습니다');
+  assert.match(docEmptyText({ list: cut, query: 'zz' }), /목록 일부입니다.*경로를 붙여넣거나 Tab/);
+  assert.equal(docEmptyText({ list: { items: [], partial: false }, query: '' }), 'md·txt 파일이 없습니다');
+  assert.equal(docEmptyText({ list: full, query: 'plan/zz', pathPending: true }), '경로 확인 중…');
+  assert.match(docEmptyText({ list: full, query: 'plan/zz' }), /^열 수 없는 경로입니다 — 없음 · workspaceRoot 밖 · md\/txt 아님/);
+  assert.deepEqual(docPickerTitle(full), { text: '문서 열기', tip: '' });
+  assert.deepEqual(docPickerTitle(null), { text: '문서 열기', tip: '' });
+  const t = docPickerTitle(cut);
+  assert.equal(t.text, '문서 열기 — 목록 일부 (경로 입력·Tab)');
+  assert.match(t.tip, /srcs\/big/);
 });
 
 test('heading ids are namespaced: no document can produce an app id', () => {

@@ -172,6 +172,26 @@ pub struct Pane {
     /// (`<workspaceRoot>/<rel>`). Never trusted on use — `docs::resolve_doc` re-validates it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc_path: Option<PathBuf>,
+    /// Team panes only: what the pane was hired for — a member's first line of the hiring
+    /// instruction, a lead's team brief title (`hire_member` / `hire_lead`). Set once when it
+    /// is added; the sidebar's 「하는 일」 line when the session has no title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// The tab's preview pane (a document pane `OpenPathSplit` made and reuses; one per tab).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preview: bool,
+    /// Bumped by every `OpenPathSplit` into this preview pane: the view shows `doc_path` again
+    /// even when it is the same path (the reader may have followed a link away meanwhile).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub preview_seq: u64,
+    /// Shell panes (`shelldir`): the folder the shell last reported (OSC 7 / OSC 9;9). The
+    /// shell starts there again (app restart, pane restart) while it is still a folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_dir: Option<PathBuf>,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 impl Pane {
@@ -237,6 +257,32 @@ pub struct Tab {
     /// never reused while the team exists; the entry goes away with the team (Task 8).
     #[serde(default)]
     pub team_seq: BTreeMap<String, usize>,
+    /// `need_user` questions not cleared yet, oldest first, at most [`ASKS_MAX`] — the tab's
+    /// 「결정 N」 (plan 261204 §11). Saved with the workspace (they survive a restart, unlike
+    /// attention) and gone with the tab.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asks: Vec<PendingAsk>,
+}
+
+/// Most [`Tab::asks`] per tab; a new one past it pushes the oldest out (logged).
+pub const ASKS_MAX: usize = 20;
+
+/// A `need_user` question still waiting for its answer (`Tab::asks`). Wire / file shape:
+/// `{"id":"q3","reason":"…","at":"2026-12-06T15:20:01+09:00","pane":"p7","from":"billing"}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingAsk {
+    /// `q<N>` from [`Counters::ask`]: never reused, across restarts too.
+    pub id: String,
+    /// The cleaned reason ([`clean_reason`]); a team session's begins with `{session}: `.
+    pub reason: String,
+    /// When it was asked: local RFC 3339, seconds (like inbox stamps).
+    pub at: String,
+    /// The pane that asked. It may be gone since (a team that left, a restart).
+    pub pane: PaneId,
+    /// Session name of the asker.
+    #[serde(default)]
+    pub from: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -269,6 +315,9 @@ pub struct Counters {
     pub group: u64,
     pub tab: u64,
     pub pane: u64,
+    /// Last [`PendingAsk`] number (`q<N>`); 0 in files from before 「결정 N」.
+    #[serde(default)]
+    pub ask: u64,
 }
 
 /// What a config reload did (`config_reload` reply: `{added, keptMissing, promptsUpdated}`).
@@ -294,7 +343,15 @@ pub struct Workspace {
     pub last_location: Option<Location>,
     pub group_maximized: Option<GroupId>,
     pub counters: Counters,
+    /// Documents opened lately (`OpenDoc`, an md / txt `OpenPathSplit`), newest first: paths
+    /// under workspaceRoot (`/` separators), each once (case-insensitive), at most
+    /// [`RECENT_DOCS_MAX`]. The 「문서 열기」 list shows them after the open documents.
+    #[serde(default)]
+    pub recent_docs: Vec<String>,
 }
+
+/// Most entries of `Workspace::recent_docs`.
+pub const RECENT_DOCS_MAX: usize = 20;
 
 /// Process side effects of a command, executed by the launcher.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -324,7 +381,15 @@ pub enum WsCommand {
     CloseTab { tab: TabId },
     RenameTab { tab: TabId, name: String },
     // panes
-    SplitPane { pane: PaneId, dir: Dir },
+    /// New pane next to `pane`. Without `shell` it follows the pane's kind and opens in the tab
+    /// folder (Alt+\ / Alt+-); with `shell` (palette 「셸로 창 … 분할」, plan 261204 §5) it is
+    /// always the app's shell profile ([`crate::profiles::SHELL_PROFILE`]) in `pane`'s folder.
+    SplitPane {
+        pane: PaneId,
+        dir: Dir,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        shell: bool,
+    },
     ClosePane { pane: PaneId },
     RestartPane { pane: PaneId },
     /// Nightly refresh (Task 11): like [`WsCommand::RestartPane`] — kill, then spawn a new
@@ -344,17 +409,34 @@ pub enum WsCommand {
         role: Role,
         #[serde(default)]
         prompt: Option<String>,
+        /// What the pane is hired for ([`Pane::note`]).
+        #[serde(default)]
+        note: Option<String>,
     },
     /// Kill and remove every pane of team `team` in `tab`; its column (and an emptied team
     /// area) disappears.
     RemoveTeam { tab: TabId, team: String },
     // documents (Task 14)
     /// User action only (inbox detail, palette — no MCP tool sends it). `path` (absolute or
-    /// relative to workspaceRoot) must be an existing `.md` inside workspaceRoot after
+    /// relative to workspaceRoot) must be an existing `.md` / `.txt` inside workspaceRoot after
     /// canonicalization. Already open → SetFocus to that pane; else a new one-pane tab named
     /// after the file (phase-1 dedupe) in `group` (default: the focused group), which takes the
     /// focus either way.
     OpenDoc { path: String, group: Option<GroupId> },
+    /// User action (Ctrl+click on a path in a terminal, `pane.openPath`). `path` (absolute, as
+    /// `path_probe` answered) is checked again by `docs::resolve_view` (md · txt · image inside
+    /// workspaceRoot, never `.agentboard` / `.git`). Shown in the tab's preview pane (reused:
+    /// its `doc_path` changes, `preview_seq` + 1); without one, a new preview pane is split off
+    /// `pane` towards `dir` (default: to the right). `focus: false` (default) keeps the focus
+    /// where it was; a maximized pane that would hide the preview is un-maximized.
+    OpenPathSplit {
+        pane: PaneId,
+        path: String,
+        #[serde(default = "right")]
+        dir: Dir,
+        #[serde(default)]
+        focus: bool,
+    },
     /// User action (palette, `app.dashboard` key). The work-status dashboard, at most one: an
     /// open one takes the focus (wherever it was moved); else a one-pane tab "상태" (dashboard
     /// applet, no process) at the end of `group` (default: the focused group), focused.
@@ -375,6 +457,16 @@ pub enum WsCommand {
         #[serde(default)]
         kind: Option<AttentionKind>,
     },
+    // 결정 N (plan 261204 §11)
+    /// `need_user`: question `reason` (cleaned again) of `pane` waits on `tab`, the pane's tab;
+    /// it gets the next id (`q<N>`). Past [`ASKS_MAX`] the oldest go (logged).
+    /// App-internal: never read from the frontend or the phone (`skip_deserializing`), so a
+    /// screen cannot forge `from` / `at`.
+    #[serde(skip_deserializing)]
+    AddAsk { tab: TabId, pane: PaneId, reason: String, at: String, from: Option<String> },
+    /// Drop question `id` from `tab` (the user's ✕ on the 「결정 N」 list, `need_user_clear`).
+    /// An id that is no longer there changes nothing (a screen may be behind).
+    ClearAsk { tab: TabId, id: String },
     // groups (Task 8)
     /// `index` is the final position after the tab is removed from its old spot; out of range appends.
     MoveTab { tab: TabId, group: GroupId, index: usize },
@@ -383,6 +475,14 @@ pub enum WsCommand {
     CloseGroup { group: GroupId },
     SetGroupMaximized { group: Option<GroupId> },
 }
+
+/// `OpenPathSplit`'s default direction: the preview opens to the right of the pane.
+fn right() -> Dir {
+    Dir::Horizontal
+}
+
+/// Name of a preview pane.
+pub const PREVIEW_PANE: &str = "미리 보기";
 
 fn no_pane(id: &str) -> String {
     format!("창 '{id}'을(를) 찾을 수 없습니다")
@@ -427,7 +527,8 @@ impl Workspace {
             focus: Focus { group_id: String::new() },
             last_location: None,
             group_maximized: None,
-            counters: Counters { group: specs.len() as u64, tab: 0, pane: 0 },
+            counters: Counters { group: specs.len() as u64, ..Counters::default() },
+            recent_docs: Vec::new(),
         };
 
         // tabs — Dispatcher first
@@ -496,6 +597,7 @@ impl Workspace {
                 | WsCommand::RemoveTeam { .. }
                 | WsCommand::ClosePane { .. }
                 | WsCommand::OpenDoc { .. }
+                | WsCommand::OpenPathSplit { .. }
                 | WsCommand::OpenDashboard { .. }
         );
         let fx = next.apply_inner(cmd, loaded)?;
@@ -596,6 +698,7 @@ impl Workspace {
         self.counters.group = self.counters.group.max(max_of(self.groups.keys().collect()));
         self.counters.tab = self.counters.tab.max(max_of(self.tabs.keys().collect()));
         self.counters.pane = self.counters.pane.max(max_of(self.panes.keys().collect()));
+        self.counters.ask = self.counters.ask.max(max_of(self.tabs.values().flat_map(|t| t.asks.iter().map(|a| &a.id)).collect()));
         Ok(())
     }
 
@@ -610,6 +713,9 @@ impl Workspace {
             }
             if p.kind.is_doc() != p.doc_path.is_some() {
                 return Err(format!("창 '{pid}'의 문서 경로가 창 종류와 맞지 않습니다"));
+            }
+            if p.preview && !p.kind.is_doc() {
+                return Err(format!("미리 보기 창 '{pid}'이(가) 문서 창이 아닙니다"));
             }
         }
         if self.tabs.values().filter(|t| t.role == Some(Role::Handover)).count() > 1 {
@@ -990,14 +1096,25 @@ impl Workspace {
                 self.check_tab_name(&name, Some(&tab))?;
                 self.tabs.get_mut(&tab).unwrap().name = name;
             }
-            SplitPane { pane, dir } => {
+            SplitPane { pane, dir, shell } => {
                 let src = self.pane(&pane)?.clone();
                 let t = &self.tabs[&src.tab];
                 let names: BTreeSet<String> = t.layout.leaves().iter().map(|p| self.panes[p].name.clone()).collect();
                 let name = (1..).map(|n| format!("pane-{n}")).find(|n| !names.contains(n)).unwrap();
-                let cwd = t.workspace.clone();
                 // the new pane is always a plain terminal (an applet has no agent to copy)
-                let agent = if src.kind.is_applet() { loaded.config.default_agent.clone() } else { src.agent.clone() };
+                let (agent, cwd) = if shell {
+                    let shell_agent = crate::profiles::SHELL_PROFILE;
+                    if !loaded.profiles.contains_key(shell_agent) {
+                        return Err(format!("셸 프로필 '{shell_agent}'이(가) 없습니다 — 설정을 다시 읽어 주세요"));
+                    }
+                    // the focused pane's folder; an applet (inbox, document) has none of its own
+                    let cwd = if src.kind.is_applet() { t.workspace.clone() } else { src.cwd.clone() };
+                    (shell_agent.to_string(), cwd)
+                } else if src.kind.is_applet() {
+                    (loaded.config.default_agent.clone(), t.workspace.clone())
+                } else {
+                    (src.agent.clone(), t.workspace.clone())
+                };
                 let id = self.new_pane_id();
                 self.panes.insert(
                     id.clone(),
@@ -1020,6 +1137,10 @@ impl Workspace {
                         team: None,
                         session_name: None,
                         doc_path: None,
+                        note: None,
+                        preview: false,
+                        preview_seq: 0,
+                        last_dir: None,
                     },
                 );
                 let t = self.tabs.get_mut(&src.tab).unwrap();
@@ -1137,6 +1258,7 @@ impl Workspace {
                         // a broken-off tab is a plain tab; the pane keeps its own role
                         role: None,
                         team_seq: BTreeMap::new(),
+                        asks: Vec::new(),
                     },
                 );
                 self.panes.get_mut(&pane).unwrap().tab = nid.clone();
@@ -1149,12 +1271,13 @@ impl Workspace {
                     self.detach_tab(&tid);
                 }
             }
-            AddTeamPane { tab, team, role, prompt } => {
-                let id = self.add_team_pane(&tab, &team, role, prompt, loaded)?;
+            AddTeamPane { tab, team, role, prompt, note } => {
+                let id = self.add_team_pane(&tab, &team, role, prompt, note, loaded)?;
                 fx.spawn.push((id, true));
             }
             RemoveTeam { tab, team } => fx.kill = self.remove_team(&tab, &team)?,
             OpenDoc { path, group } => fx = self.open_doc(&path, group, loaded)?,
+            OpenPathSplit { pane, path, dir, focus } => fx = self.open_path_split(&pane, &path, dir, focus, loaded)?,
             OpenDashboard { group } => fx = self.open_dashboard(group, loaded)?,
             SetFocus { group, tab, pane } => {
                 let g = self.group(&group)?;
@@ -1219,6 +1342,27 @@ impl Workspace {
                 } else {
                     p.clear_attention();
                 }
+            }
+            AddAsk { tab, pane, reason, at, from } => {
+                self.tab(&tab)?;
+                if self.pane(&pane)?.tab != tab {
+                    return Err(format!("창 '{pane}'이(가) 탭 '{tab}'에 없습니다"));
+                }
+                let reason = clean_reason(&reason).ok_or("사유가 비어 있습니다")?;
+                self.counters.ask += 1;
+                let id = format!("q{}", self.counters.ask);
+                let t = self.tabs.get_mut(&tab).unwrap();
+                t.asks.push(PendingAsk { id, reason, at, pane, from });
+                if t.asks.len() > ASKS_MAX {
+                    let gone: Vec<PendingAsk> = t.asks.drain(..t.asks.len() - ASKS_MAX).collect();
+                    for a in gone {
+                        eprintln!("[agentboard] 탭 '{}'의 결정 대기가 {ASKS_MAX}개를 넘어 가장 오래된 {}({})을(를) 뺐습니다: {}", t.name, a.id, a.at, a.reason);
+                    }
+                }
+            }
+            ClearAsk { tab, id } => {
+                self.tab(&tab)?;
+                self.tabs.get_mut(&tab).unwrap().asks.retain(|a| a.id != id);
             }
             MoveTab { tab, group, index } => {
                 self.tab(&tab)?;
@@ -1305,7 +1449,7 @@ impl Workspace {
     }
 
     /// `AddTeamPane`: checks, creates the pane, places it (see [`TEAM_SLOT`]). Returns its id.
-    fn add_team_pane(&mut self, tab: &str, team: &str, role: Role, prompt: Option<String>, loaded: &Loaded) -> Result<PaneId, String> {
+    fn add_team_pane(&mut self, tab: &str, team: &str, role: Role, prompt: Option<String>, note: Option<String>, loaded: &Loaded) -> Result<PaneId, String> {
         let t = self.tab(tab)?;
         if t.role != Some(Role::Manager) {
             return Err("팀은 Manager 탭에만 둘 수 있습니다".into());
@@ -1371,6 +1515,10 @@ impl Workspace {
                 team: Some(team.to_string()),
                 session_name: Some(sname),
                 doc_path: None,
+                note,
+                preview: false,
+                preview_seq: 0,
+                last_dir: None,
             },
         );
         match &lead {
@@ -1555,6 +1703,10 @@ impl Workspace {
                 team: None,
                 session_name: None,
                 doc_path: None,
+                note: None,
+                preview: false,
+                preview_seq: 0,
+                last_dir: None,
             },
         );
         self.tabs.insert(
@@ -1572,6 +1724,7 @@ impl Workspace {
                 sync_input: false,
                 role: None,
                 team_seq: BTreeMap::new(),
+                asks: Vec::new(),
             },
         );
         self.groups.get_mut(&gid).unwrap().tab_ids.push(tid.clone());
@@ -1587,6 +1740,7 @@ impl Workspace {
         }
         let root = &loaded.settings.workspace_root;
         let doc = docs::resolve_doc(root, path)?;
+        self.note_recent_doc(&doc.rel); // on a clone: a later refusal leaves the model untouched
         // an open tab with the same document: compare validated forms (spelling-independent);
         // a stored path that no longer validates (file gone) simply does not match
         let existing = self.panes.values().find(|p| {
@@ -1628,6 +1782,10 @@ impl Workspace {
                 team: None,
                 session_name: None,
                 doc_path: Some(doc.abs.clone()),
+                note: None,
+                preview: false,
+                preview_seq: 0,
+                last_dir: None,
             },
         );
         self.tabs.insert(
@@ -1645,6 +1803,7 @@ impl Workspace {
                 sync_input: false,
                 role: None,
                 team_seq: BTreeMap::new(),
+                asks: Vec::new(),
             },
         );
         self.groups.get_mut(&gid).unwrap().tab_ids.push(tid.clone());
@@ -1654,7 +1813,79 @@ impl Workspace {
         Ok(Effects { spawn: vec![(pid, false)], kill: Vec::new() })
     }
 
+    /// `OpenPathSplit` (see there).
+    fn open_path_split(&mut self, pane: &str, path: &str, dir: Dir, focus: bool, loaded: &Loaded) -> Result<Effects, String> {
+        let tid = self.pane(pane)?.tab.clone();
+        let view = docs::resolve_view(&loaded.settings.workspace_root, path)?;
+        if view.kind != docs::ViewKind::Image {
+            self.note_recent_doc(&view.rel);
+        }
+        let mut fx = Effects::default();
+        let existing = self.tabs[&tid].layout.leaves().into_iter().find(|p| self.panes.get(p).is_some_and(|p| p.preview));
+        let target = match existing {
+            Some(pid) => {
+                let p = self.panes.get_mut(&pid).unwrap();
+                p.doc_path = Some(view.abs);
+                p.preview_seq += 1;
+                pid
+            }
+            None => {
+                let id = self.new_pane_id();
+                let cwd = self.tabs[&tid].workspace.clone();
+                self.panes.insert(
+                    id.clone(),
+                    Pane {
+                        id: id.clone(),
+                        name: PREVIEW_PANE.into(),
+                        tab: tid.clone(),
+                        agent: String::new(),
+                        args: Vec::new(),
+                        env: BTreeMap::new(),
+                        cwd,
+                        prompt: None,
+                        status: PaneStatus::Starting,
+                        attention: false,
+                        prompt_warning: false,
+                        attention_reason: None,
+                        attention_kind: None,
+                        kind: PaneKind::Applet { kind: DOC_APPLET.into() },
+                        role: None,
+                        team: None,
+                        session_name: None,
+                        doc_path: Some(view.abs),
+                        note: None,
+                        preview: true,
+                        preview_seq: 1,
+                        last_dir: None,
+                    },
+                );
+                self.tabs.get_mut(&tid).unwrap().layout.split_leaf(&pane.to_string(), id.clone(), dir, false);
+                // the launcher marks the applet Running (no process)
+                fx.spawn.push((id.clone(), false));
+                id
+            }
+        };
+        let t = self.tabs.get_mut(&tid).unwrap();
+        if t.maximized_pane_id.as_ref().is_some_and(|m| *m != target) {
+            t.maximized_pane_id = None; // the preview must be seen
+        }
+        if focus {
+            let gid = self.group_of_tab(&tid).cloned().ok_or_else(|| no_tab(&tid))?;
+            self.apply_inner(WsCommand::SetFocus { group: gid, tab: Some(tid), pane: Some(target) }, loaded)?;
+        }
+        Ok(fx)
+    }
+
     // ───────── helpers ─────────
+
+    /// `rel` first in `recent_docs` (an equal one, case-insensitive, moves up), at most
+    /// [`RECENT_DOCS_MAX`].
+    fn note_recent_doc(&mut self, rel: &str) {
+        let low = rel.to_lowercase();
+        self.recent_docs.retain(|r| r.to_lowercase() != low);
+        self.recent_docs.insert(0, rel.to_string());
+        self.recent_docs.truncate(RECENT_DOCS_MAX);
+    }
 
     fn pane(&self, id: &str) -> Result<&Pane, String> {
         self.panes.get(id).ok_or_else(|| no_pane(id))
@@ -1782,6 +2013,10 @@ impl Workspace {
                         team: None,
                         session_name: pane_role.map(|r| session_name(name, r, None, 0)),
                         doc_path: None,
+                        note: None,
+                        preview: false,
+                        preview_seq: 0,
+                        last_dir: None,
                     },
                 );
                 pid
@@ -1805,6 +2040,7 @@ impl Workspace {
                 sync_input: false,
                 role,
                 team_seq: BTreeMap::new(),
+                asks: Vec::new(),
             },
         );
         id
@@ -2051,7 +2287,7 @@ mod tests {
         assert_eq!(ws.focus.group_id, g.id);
         assert_eq!(g.active_tab_id, d.id);
         assert_eq!(ws.last_location, None);
-        assert_eq!(ws.counters, Counters { group: 1, tab: 2, pane: 4 });
+        assert_eq!(ws.counters, Counters { group: 1, tab: 2, pane: 4, ask: 0 });
         assert_eq!(ws.running_count(), 4);
     }
 
@@ -2136,12 +2372,70 @@ mod tests {
         }
     }
 
+    /// Direction of the split that holds leaf `id` directly.
+    fn parent_dir(n: &LayoutNode<PaneId>, id: &PaneId) -> Option<Dir> {
+        match n {
+            LayoutNode::Leaf(_) => None,
+            LayoutNode::Split { dir, children, .. } => {
+                if children.iter().any(|c| matches!(c, LayoutNode::Leaf(x) if x == id)) {
+                    Some(*dir)
+                } else {
+                    children.iter().find_map(|c| parent_dir(c, id))
+                }
+            }
+        }
+    }
+
+    /// plan 261204 §5: 「셸로 창 좌우/상하 분할」 — always the shell profile, in the focused
+    /// pane's folder, focused; from an agent pane, a shell pane and an applet alike.
+    #[test]
+    fn split_pane_shell_opens_the_shell_in_the_panes_folder() {
+        let l = loaded_fixture();
+        let mut ws = Workspace::from_config(&l);
+        let lead = pane(&ws, "api", "lead");
+        assert_eq!(ws.panes[&lead].agent, "claude");
+        let sub = root(&l).join("api").join("server");
+        ws.panes.get_mut(&lead).unwrap().cwd = sub.clone();
+        for (dir, from_shell) in [(Dir::Horizontal, false), (Dir::Vertical, false), (Dir::Horizontal, true), (Dir::Vertical, true)] {
+            let src = if from_shell { pane(&ws, "api", "tests") } else { lead.clone() };
+            let src_cwd = ws.panes[&src].cwd.clone();
+            let fx = ws.apply(WsCommand::SplitPane { pane: src.clone(), dir, shell: true }, &l).unwrap();
+            assert_eq!(fx.spawn.len(), 1);
+            let new = fx.spawn[0].0.clone();
+            let p = &ws.panes[&new];
+            assert_eq!(p.agent, crate::profiles::SHELL_PROFILE, "{dir:?} from shell={from_shell}");
+            assert_eq!(p.kind, PaneKind::Terminal);
+            assert_eq!((p.role, p.prompt.as_deref()), (None, None));
+            assert_eq!(p.cwd, src_cwd, "the focused pane's folder");
+            assert_eq!(tab(&ws, "api").last_focused_pane_id, new, "focus moves to the new shell");
+            assert_eq!(parent_dir(&tab(&ws, "api").layout, &new), Some(dir));
+            assert_eq!(parent_dir(&tab(&ws, "api").layout, &src), Some(dir), "split next to the source");
+        }
+        assert_eq!(ws.panes.values().filter(|p| p.cwd == sub).count(), 3, "lead + its two shells");
+        // the plain split is unchanged: the source's kind, the tab folder
+        let fx = ws.apply(WsCommand::SplitPane { pane: lead.clone(), dir: Dir::Vertical, shell: false }, &l).unwrap();
+        let p = &ws.panes[&fx.spawn[0].0];
+        assert_eq!((p.agent.as_str(), p.cwd.clone()), ("claude", root(&l).join("api")));
+        // from an applet (no folder of its own): the tab folder
+        ws.panes.get_mut(&lead).unwrap().kind = PaneKind::Applet { kind: "inbox".into() };
+        let fx = ws.apply(WsCommand::SplitPane { pane: lead.clone(), dir: Dir::Vertical, shell: true }, &l).unwrap();
+        let p = &ws.panes[&fx.spawn[0].0];
+        assert_eq!((p.agent.as_str(), p.cwd.clone()), (crate::profiles::SHELL_PROFILE, root(&l).join("api")));
+        // no shell profile: refused, nothing changes
+        let mut no_shell = loaded_fixture();
+        no_shell.profiles.remove(crate::profiles::SHELL_PROFILE);
+        let before = ws.clone();
+        let err = ws.apply(WsCommand::SplitPane { pane: pane(&ws, "api", "coder"), dir: Dir::Vertical, shell: true }, &no_shell).unwrap_err();
+        assert!(err.contains("셸"), "{err}");
+        assert_eq!(ws, before);
+    }
+
     #[test]
     fn split_pane_adds_and_focuses() {
         let l = loaded_fixture();
         let mut ws = Workspace::from_config(&l);
         let tests = pane(&ws, "api", "tests");
-        let fx = ws.apply(WsCommand::SplitPane { pane: tests.clone(), dir: Dir::Vertical }, &l).unwrap();
+        let fx = ws.apply(WsCommand::SplitPane { pane: tests.clone(), dir: Dir::Vertical, shell: false }, &l).unwrap();
         assert_eq!(fx.spawn.len(), 1);
         assert!(fx.kill.is_empty());
         let new = fx.spawn[0].0.clone();
@@ -2152,11 +2446,11 @@ mod tests {
         assert_eq!(p.prompt, None);
         assert_eq!(p.tab, tab(&ws, "api").id);
         assert_eq!(tab(&ws, "api").last_focused_pane_id, new);
-        let fx = ws.apply(WsCommand::SplitPane { pane: pane(&ws, "api", "lead"), dir: Dir::Horizontal }, &l).unwrap();
+        let fx = ws.apply(WsCommand::SplitPane { pane: pane(&ws, "api", "lead"), dir: Dir::Horizontal, shell: false }, &l).unwrap();
         assert_eq!(ws.panes[&fx.spawn[0].0].name, "pane-2");
         assert_eq!(ws.panes[&fx.spawn[0].0].agent, "claude");
         let before = ws.clone();
-        assert!(ws.apply(WsCommand::SplitPane { pane: "p999".into(), dir: Dir::Vertical }, &l).is_err());
+        assert!(ws.apply(WsCommand::SplitPane { pane: "p999".into(), dir: Dir::Vertical, shell: false }, &l).is_err());
         assert_eq!(ws, before);
     }
 
@@ -2529,7 +2823,7 @@ mod tests {
         ws.set_status(&disp, PaneStatus::Running);
         assert_eq!(ws.running_count(), 1, "an applet is not a live process");
         // splitting an applet makes a terminal pane with the default agent
-        ws.apply(WsCommand::SplitPane { pane: inbox.clone(), dir: Dir::Vertical }, &l).unwrap();
+        ws.apply(WsCommand::SplitPane { pane: inbox.clone(), dir: Dir::Vertical, shell: false }, &l).unwrap();
         let new = ws.tabs[&ws.panes[&inbox].tab].last_focused_pane_id.clone();
         assert_eq!(ws.panes[&new].kind, PaneKind::Terminal);
         assert_eq!(ws.panes[&new].agent, l.config.default_agent);
@@ -2679,6 +2973,81 @@ mod tests {
         assert!(v.get("attentionKind").is_none());
         let p: Pane = serde_json::from_value(v).unwrap();
         assert_eq!(p.attention_kind, None, "a workspace.json without the field loads");
+    }
+
+    /// 결정 N (plan 261204 §11): `AddAsk` lists a question on the tab of the pane that asked
+    /// (cleaned reason, ids `q<N>` never reused), at most [`ASKS_MAX`] — the oldest go first;
+    /// `ClearAsk` drops one (an id already gone changes nothing); the questions go with the tab
+    /// and stay through a restart's runtime reset and role restore. Wire shape, and the screen
+    /// cannot send `addAsk` (`skip_deserializing`) while `clearAsk` parses.
+    #[test]
+    fn asks_are_listed_capped_cleared_and_go_with_the_tab() {
+        let (l, mut ws) = role_ws();
+        let billing = tab(&ws, "billing").id.clone();
+        let mgr = ws.standing_pane(&billing).unwrap();
+        let hand = tab(&ws, "handover").id.clone();
+        let add = |ws: &mut Workspace, tab: &str, pane: &str, reason: &str| -> Result<String, String> {
+            let at = "2026-12-06T15:00:00+09:00".to_string();
+            let cmd = WsCommand::AddAsk { tab: tab.into(), pane: pane.into(), reason: reason.into(), at, from: Some("billing".into()) };
+            ws.apply(cmd, &l).map(|_| format!("q{}", ws.counters.ask))
+        };
+        let ids = |ws: &Workspace| ws.tabs[&billing].asks.iter().map(|a| a.id.clone()).collect::<Vec<_>>();
+        assert_eq!(add(&mut ws, &billing, &mgr, "  배포\n할까요?\u{7} \u{202E}").unwrap(), "q1");
+        let a = &ws.tabs[&billing].asks[0];
+        assert_eq!(
+            (a.reason.as_str(), a.at.as_str(), a.pane.as_str(), a.from.as_deref()),
+            ("배포 할까요?", "2026-12-06T15:00:00+09:00", mgr.as_str(), Some("billing"))
+        );
+        // refused, nothing changes: an empty reason, a pane of another tab, an unknown tab
+        let before = ws.clone();
+        assert!(add(&mut ws, &billing, &mgr, " \u{7}\n").unwrap_err().contains("비어"));
+        assert!(add(&mut ws, &hand, &mgr, "x").unwrap_err().contains("없습니다"));
+        assert!(add(&mut ws, "t999", &mgr, "x").is_err());
+        assert_eq!(ws, before);
+        // clear one; again (a screen that is behind) changes nothing; an unknown tab is refused
+        add(&mut ws, &billing, &mgr, "둘째").unwrap();
+        ws.apply(WsCommand::ClearAsk { tab: billing.clone(), id: "q1".into() }, &l).unwrap();
+        assert_eq!(ids(&ws), ["q2"]);
+        ws.apply(WsCommand::ClearAsk { tab: billing.clone(), id: "q1".into() }, &l).unwrap();
+        assert_eq!(ids(&ws), ["q2"]);
+        assert!(ws.apply(WsCommand::ClearAsk { tab: "t999".into(), id: "q2".into() }, &l).is_err());
+        // past 20 the oldest go; ids keep counting
+        for i in 0..ASKS_MAX {
+            add(&mut ws, &billing, &mgr, &format!("질문 {i}")).unwrap();
+        }
+        let now = ids(&ws);
+        assert_eq!(now.len(), ASKS_MAX);
+        assert_eq!((now[0].as_str(), now[ASKS_MAX - 1].as_str()), ("q3", "q22"), "q2 (the oldest) went, oldest first");
+        // a restart's runtime reset and role restore keep them (unlike attention)
+        let mut back = ws.clone();
+        back.reset_runtime_state();
+        back.restore_roles(&l);
+        assert_eq!(ids(&back), now);
+        // wire / file shape; absent when empty; an older file without them reads
+        let v = serde_json::to_value(&ws.tabs[&billing]).unwrap();
+        assert_eq!(
+            v["asks"][0],
+            serde_json::json!({"id": "q3", "reason": "질문 0", "at": "2026-12-06T15:00:00+09:00", "pane": mgr, "from": "billing"})
+        );
+        let empty = serde_json::to_value(&ws.tabs[&hand]).unwrap();
+        assert!(empty.get("asks").is_none(), "{empty}");
+        let t: Tab = serde_json::from_value(empty).unwrap();
+        assert!(t.asks.is_empty());
+        let c: Counters = serde_json::from_str(r#"{"group":1,"tab":2,"pane":3}"#).unwrap();
+        assert_eq!(c.ask, 0);
+        // counters behind the listed ids (hand-edited file) are raised
+        let mut behind = ws.clone();
+        behind.counters.ask = 0;
+        behind.normalize_and_validate().unwrap();
+        assert_eq!(behind.counters.ask, 22);
+        // the screen sends clearAsk, never addAsk
+        let c: WsCommand = serde_json::from_str(r#"{"type":"clearAsk","tab":"t2","id":"q3"}"#).unwrap();
+        assert_eq!(c, WsCommand::ClearAsk { tab: "t2".into(), id: "q3".into() });
+        let forged = r#"{"type":"addAsk","tab":"t2","pane":"p2","reason":"x","at":"2000-01-01T00:00:00+09:00","from":"dispatcher"}"#;
+        assert!(serde_json::from_str::<WsCommand>(forged).is_err());
+        // closing the tab takes its questions
+        ws.apply(WsCommand::CloseTab { tab: billing.clone() }, &l).unwrap();
+        assert!(ws.tabs.values().all(|t| t.asks.is_empty()));
     }
 
     #[test]
@@ -3194,8 +3563,12 @@ mod tests {
 
     #[test]
     fn ws_command_json_shape() {
+        // the old call (no `shell`) still parses and means the plain split; it serializes back as it was
         let c: WsCommand = serde_json::from_str(r#"{"type":"splitPane","pane":"p1","dir":"vertical"}"#).unwrap();
-        assert_eq!(c, WsCommand::SplitPane { pane: "p1".into(), dir: Dir::Vertical });
+        assert_eq!(c, WsCommand::SplitPane { pane: "p1".into(), dir: Dir::Vertical, shell: false });
+        assert_eq!(serde_json::to_value(&c).unwrap(), serde_json::json!({"type":"splitPane","pane":"p1","dir":"vertical"}));
+        let c: WsCommand = serde_json::from_str(r#"{"type":"splitPane","pane":"p1","dir":"horizontal","shell":true}"#).unwrap();
+        assert_eq!(c, WsCommand::SplitPane { pane: "p1".into(), dir: Dir::Horizontal, shell: true });
         let c: WsCommand = serde_json::from_str(r#"{"type":"setFocus","group":"g1","tab":null,"pane":null}"#).unwrap();
         assert_eq!(c, WsCommand::SetFocus { group: "g1".into(), tab: None, pane: None });
         assert_eq!(
@@ -3237,7 +3610,7 @@ mod tests {
         }
         assert_eq!(v["groupLayout"], serde_json::json!({"leaf":"g1"}));
         assert_eq!(v["focus"], serde_json::json!({"groupId":"g1"}));
-        assert_eq!(v["counters"], serde_json::json!({"group":1,"tab":2,"pane":4}));
+        assert_eq!(v["counters"], serde_json::json!({"group":1,"tab":2,"pane":4,"ask":0}));
         let t = &v["tabs"]["t1"];
         for k in ["isDispatcher", "lastFocusedPaneId", "maximizedPaneId", "syncInput", "workspace", "layout"] {
             assert!(t.get(k).is_some(), "{k}");
@@ -3261,7 +3634,7 @@ mod tests {
         {"split":"vertical","slot":"team","children":[{"pane":{"name":"notes","agent":"powershell"}},{"pane":{"name":"log","agent":"powershell"}}]}]}}"#;
 
     fn add(tab: &str, team: &str, role: Role) -> WsCommand {
-        WsCommand::AddTeamPane { tab: tab.into(), team: team.into(), role, prompt: Some("go".into()) }
+        WsCommand::AddTeamPane { tab: tab.into(), team: team.into(), role, prompt: Some("go".into()), note: None }
     }
     fn find_slot<'a>(n: &'a LayoutNode<PaneId>, slot: &str) -> Option<&'a LayoutNode<PaneId>> {
         match n {
@@ -3683,9 +4056,11 @@ mod tests {
         let (tmp, l, mut ws) = doc_ws();
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("secret.md"), "s").unwrap();
+        std::fs::write(tmp.path().join("data.json"), "{}").unwrap();
+        ws.recent_docs = vec!["api/HANDOVER.md".into()]; // a refusal never touches the recent list either
         let before = ws.clone();
         let secret = outside.path().join("secret.md").to_string_lossy().into_owned();
-        for bad in [secret.as_str(), "../secret.md", "notes.txt", "billing", "missing.md", ""] {
+        for bad in [secret.as_str(), "../secret.md", "data.json", "billing", "missing.md", ""] {
             let e = ws.apply(open(bad), &l).unwrap_err();
             assert!(has_hangul(&e), "Korean error for {bad:?}: {e}");
             assert_eq!(ws, before, "{bad:?}: model untouched");
@@ -3699,6 +4074,9 @@ mod tests {
         let cmd = WsCommand::OpenDoc { path: "HANDOVER.md".into(), group: Some("g99".into()) };
         assert!(ws.apply(cmd, &l).is_err());
         assert_eq!(ws, before);
+        // a .txt opens as a document too (shown as is)
+        ws.apply(open("notes.txt"), &l).unwrap();
+        assert!(doc_panes(&ws).iter().any(|p| p.doc_path.as_deref() == Some(tmp.path().join("notes.txt").as_path())));
     }
 
     #[test]
@@ -3807,6 +4185,180 @@ mod tests {
         let mut w: Workspace = serde_json::from_value(raw).unwrap();
         assert_eq!(w.panes[&some_terminal].doc_path, None);
         w.normalize_and_validate().unwrap();
+    }
+
+    // ---- path preview (OpenPathSplit): one preview pane per tab, reused ----
+
+    fn split_open(pane: &str, path: &str, focus: bool) -> WsCommand {
+        WsCommand::OpenPathSplit { pane: pane.into(), path: path.into(), dir: Dir::Horizontal, focus }
+    }
+    fn previews(ws: &Workspace) -> Vec<&Pane> {
+        ws.panes.values().filter(|p| p.preview).collect()
+    }
+
+    #[test]
+    fn open_path_split_makes_one_preview_pane_per_tab_and_reuses_it() {
+        let (tmp, l, mut ws) = doc_ws();
+        let lead = pane(&ws, "api", "lead");
+        let api = tab(&ws, "api").id.clone();
+        let focus_before = (ws.focus_location(), tab(&ws, "api").last_focused_pane_id.clone());
+        let doc = tmp.path().join("api").join("HANDOVER.md");
+        let fx = ws.apply(split_open(&lead, &doc.to_string_lossy(), false), &l).unwrap();
+        let pv = previews(&ws);
+        assert_eq!(pv.len(), 1);
+        let pid = pv[0].id.clone();
+        assert_eq!(fx.spawn, vec![(pid.clone(), false)], "the launcher marks the applet Running");
+        let p = &ws.panes[&pid];
+        assert!(p.kind.is_doc());
+        assert_eq!((p.name.as_str(), p.agent.as_str(), p.preview_seq), (PREVIEW_PANE, "", 1));
+        assert_eq!(p.doc_path.as_deref(), Some(doc.as_path()));
+        assert_eq!((&p.tab, &p.cwd), (&api, &tab(&ws, "api").workspace));
+        // right after the source pane; the focus stays where it was
+        let names = pane_names(&ws, "api");
+        let at = names.iter().position(|n| n == "lead").unwrap();
+        assert_eq!(names[at + 1], PREVIEW_PANE);
+        assert_eq!((ws.focus_location(), tab(&ws, "api").last_focused_pane_id.clone()), focus_before);
+        valid(&ws);
+
+        // the wire shape the front sends (dir / focus default): same pane, new path, seq + 1
+        let c: WsCommand = serde_json::from_value(serde_json::json!({"type": "openPathSplit", "pane": lead, "path": "notes.txt"})).unwrap();
+        assert_eq!(c, split_open(&lead, "notes.txt", false));
+        let fx = ws.apply(c, &l).unwrap();
+        assert_eq!(fx, Effects::default(), "reused: nothing spawned");
+        assert_eq!(previews(&ws).len(), 1);
+        assert_eq!(ws.panes[&pid].doc_path.as_deref(), Some(tmp.path().join("notes.txt").as_path()));
+        assert_eq!(ws.panes[&pid].preview_seq, 2);
+        // the same path again still bumps (the view shows it again after a followed link)
+        ws.apply(split_open(&lead, "notes.txt", false), &l).unwrap();
+        assert_eq!(ws.panes[&pid].preview_seq, 3);
+        // from another pane of the same tab: the same preview
+        let coder = pane(&ws, "api", "coder");
+        ws.apply(split_open(&coder, "HANDOVER.md", false), &l).unwrap();
+        assert_eq!((previews(&ws).len(), ws.panes[&pid].preview_seq), (1, 4));
+        assert_eq!(tab(&ws, "api").last_focused_pane_id, focus_before.1);
+        // focus: true moves the focus to the preview
+        ws.apply(split_open(&lead, "HANDOVER.md", true), &l).unwrap();
+        assert_eq!(tab(&ws, "api").last_focused_pane_id, pid);
+        assert_eq!(ws.focus_location().map(|f| f.tab_id), Some(api.clone()));
+        valid(&ws);
+        // another tab gets its own preview
+        ws.apply(create("s", "solo"), &l).unwrap();
+        let main = pane(&ws, "s", "main");
+        ws.apply(split_open(&main, "HANDOVER.md", false), &l).unwrap();
+        assert_eq!(previews(&ws).len(), 2);
+        assert_eq!(pane_names(&ws, "s"), ["main", PREVIEW_PANE]);
+        valid(&ws);
+    }
+
+    #[test]
+    fn open_path_split_shows_images_and_refuses_what_a_preview_never_shows() {
+        let (tmp, l, mut ws) = doc_ws();
+        for f in ["api/shot.png", ".agentboard/r.md", "api/x.json", "sub/.git/y.txt"] {
+            let p = tmp.path().join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "x").unwrap();
+        }
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("o.md"), "x").unwrap();
+        let lead = pane(&ws, "api", "lead");
+        ws.recent_docs = vec!["api/HANDOVER.md".into()]; // a refusal never touches the recent list either
+        let before = ws.clone();
+        let secret = outside.path().join("o.md").to_string_lossy().into_owned();
+        for bad in [secret.as_str(), "../o.md", ".agentboard/r.md", "sub/.git/y.txt", "api/x.json", "missing.md", "\\\\host\\s\\a.md", ""] {
+            let e = ws.apply(split_open(&lead, bad, false), &l).unwrap_err();
+            assert!(has_hangul(&e), "Korean error for {bad:?}: {e}");
+            assert_eq!(ws, before, "{bad:?}: model untouched");
+        }
+        assert!(ws.apply(split_open("p999", "HANDOVER.md", false), &l).is_err());
+        assert_eq!(ws, before);
+        // an image is a preview too (the view shows it by bytes) — not a recent document
+        ws.apply(split_open(&lead, "api/shot.png", false), &l).unwrap();
+        let p = previews(&ws)[0];
+        assert_eq!(p.doc_path.as_deref(), Some(tmp.path().join("api").join("shot.png").as_path()));
+        assert_eq!(ws.recent_docs, ["api/HANDOVER.md"]);
+        valid(&ws);
+    }
+
+    #[test]
+    fn recent_docs_keep_the_last_twenty_opened_once_each() {
+        let (tmp, l, mut ws) = doc_ws();
+        let lead = pane(&ws, "api", "lead");
+        ws.apply(open("HANDOVER.md"), &l).unwrap();
+        ws.apply(split_open(&lead, "notes.txt", false), &l).unwrap();
+        // the same document again (another spelling: absolute, other case) moves up, once
+        let abs = tmp.path().join("handover.MD").to_string_lossy().into_owned();
+        ws.apply(open(&abs), &l).unwrap();
+        assert_eq!(ws.recent_docs, ["HANDOVER.md", "notes.txt"], "rel with the on-disk spelling, case-insensitively once");
+        // reopening an open tab counts too
+        ws.apply(open("notes.txt"), &l).unwrap();
+        ws.apply(open("notes.txt"), &l).unwrap();
+        assert_eq!(ws.recent_docs[0], "notes.txt");
+        // at most 20, newest first
+        for i in 0..25 {
+            let f = format!("d/{i:02}.md");
+            std::fs::create_dir_all(tmp.path().join("d")).unwrap();
+            std::fs::write(tmp.path().join(&f), "x").unwrap();
+            ws.apply(open(&f), &l).unwrap();
+        }
+        assert_eq!(ws.recent_docs.len(), RECENT_DOCS_MAX);
+        assert_eq!(ws.recent_docs[0], "d/24.md");
+        assert_eq!(ws.recent_docs[19], "d/05.md");
+        // workspace.json: kept, and a file without the field loads empty
+        let back: Workspace = serde_json::from_str(&serde_json::to_string(&ws).unwrap()).unwrap();
+        assert_eq!(back.recent_docs, ws.recent_docs);
+        let mut v = serde_json::to_value(&ws).unwrap();
+        v.as_object_mut().unwrap().remove("recentDocs");
+        let old: Workspace = serde_json::from_value(v).unwrap();
+        assert!(old.recent_docs.is_empty());
+        valid(&ws);
+    }
+
+    #[test]
+    fn open_path_split_unmaximizes_and_matches_open_doc() {
+        let (tmp, l, mut ws) = doc_ws();
+        let lead = pane(&ws, "api", "lead");
+        let api = tab(&ws, "api").id.clone();
+        ws.apply(WsCommand::SetMaximized { tab: api.clone(), pane: Some(lead.clone()) }, &l).unwrap();
+        ws.apply(split_open(&lead, "api\\HANDOVER.md", false), &l).unwrap();
+        assert_eq!(tab(&ws, "api").maximized_pane_id, None, "the preview must be seen");
+        let pid = previews(&ws)[0].id.clone();
+        // OpenDoc of the same document (another spelling) goes to the preview: same stored spelling
+        let n = ws.tabs.len();
+        let abs = tmp.path().join("api/HANDOVER.md").to_string_lossy().replace('\\', "/");
+        ws.apply(open(&abs), &l).unwrap();
+        assert_eq!(ws.tabs.len(), n, "no second tab");
+        assert_eq!(tab(&ws, "api").last_focused_pane_id, pid);
+        // the preview stays maximized-free when it is itself the maximized pane
+        ws.apply(WsCommand::SetMaximized { tab: api.clone(), pane: Some(pid.clone()) }, &l).unwrap();
+        ws.apply(split_open(&lead, "notes.txt", false), &l).unwrap();
+        assert_eq!(tab(&ws, "api").maximized_pane_id, Some(pid));
+    }
+
+    #[test]
+    fn preview_panes_survive_workspace_json_and_are_checked() {
+        let (tmp, l, mut ws) = doc_ws();
+        let lead = pane(&ws, "api", "lead");
+        ws.apply(split_open(&lead, "notes.txt", false), &l).unwrap();
+        ws.apply(split_open(&lead, "HANDOVER.md", false), &l).unwrap();
+        let pid = previews(&ws)[0].id.clone();
+        let file = tmp.path().join("ws.json");
+        crate::persist::save_atomic(&file, &ws).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(v["panes"][&pid]["preview"], serde_json::json!(true));
+        assert_eq!(v["panes"][&pid]["previewSeq"], serde_json::json!(2));
+        assert!(v["panes"][&lead].get("preview").is_none() && v["panes"][&lead].get("previewSeq").is_none(), "defaults are not written");
+        let mut back = crate::persist::load(&file).unwrap().unwrap();
+        crate::persist::prepare_restored(&mut back, &l);
+        assert_eq!(back.clone().normalize_and_validate(), Ok(()));
+        let (a, b) = (&back.panes[&pid], &ws.panes[&pid]);
+        assert_eq!((a.preview, a.preview_seq, &a.doc_path, &a.kind), (b.preview, b.preview_seq, &b.doc_path, &b.kind));
+        // after a restart the preview is still reused
+        back.apply(split_open(&lead, "notes.txt", false), &l).unwrap();
+        assert_eq!((previews(&back).len(), back.panes[&pid].preview_seq), (1, 3));
+        // invariant: only a document pane can be the preview
+        let mut broken = ws.clone();
+        broken.panes.get_mut(&lead).unwrap().preview = true;
+        assert!(broken.normalize_and_validate().unwrap_err().contains(&lead));
     }
 
     // ---- ③ D1a: the dashboard tab ("상태"), one at most ----

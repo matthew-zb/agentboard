@@ -200,3 +200,12 @@ test('default app.inbox / app.todo / app.memo keys resolve, and app.js handles t
   const app = readFileSync(new URL('../../src/app.js', import.meta.url), 'utf8');
   for (const id of ['app.inbox', 'app.todo', 'app.memo']) assert.ok(app.includes(`registerCommand('${id}'`), id);
 });
+
+// ---- plan 261204 ③: 「문서 열기」 has its own key
+test('default app.openDoc = Ctrl+Alt+p resolves, and app.js handles it', () => {
+  const defaults = JSON.parse(readFileSync(new URL('../../src-tauri/defaults/keybindings.json', import.meta.url), 'utf8'));
+  assert.equal(defaults['app.openDoc'], 'Ctrl+Alt+p');
+  assert.equal(matchEvent(buildKeymap(defaults), checklistEvent('KeyP', 'CA')), 'app.openDoc');
+  const app = readFileSync(new URL('../../src/app.js', import.meta.url), 'utf8');
+  assert.ok(app.includes("registerCommand('app.openDoc'"));
+});

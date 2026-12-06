@@ -5,7 +5,8 @@
 //! One client's load is bounded (spec §13 T9): at most `ORDERED_MAX` ordered and
 //! `CONCURRENT_QUEUE` concurrent calls waiting, `CONCURRENT_MAX` concurrent ones running; a call
 //! beyond that is answered 「요청이 너무 많습니다」.
-use super::hub::{Outgoing, Registration, KICK_CODE, KICK_REASON, MAX_CLIENTS};
+use super::hub::{Outgoing, Registration, Who, KICK_CODE, KICK_REASON, MAX_CLIENTS};
+use super::inputlog::Kind::{Command, Input};
 use super::rpc::{self, Kind};
 use super::server::{session_ok, Ctx, IN_MAX, PING, WS_MAX};
 use super::{auth, frames};
@@ -64,11 +65,8 @@ pub async fn upgrade<H: StateHost>(
     if ctx.hub.client_count() >= MAX_CLIENTS {
         return (StatusCode::SERVICE_UNAVAILABLE, "원격 접속이 너무 많습니다").into_response();
     }
-    let login = match via {
-        auth::Via::Tailnet { login } => Some(login),
-        auth::Via::Local => None,
-    };
-    ws.max_message_size(WS_MAX).max_frame_size(WS_MAX).on_upgrade(move |socket| run(ctx, login, socket))
+    let who = via.who();
+    ws.max_message_size(WS_MAX).max_frame_size(WS_MAX).on_upgrade(move |socket| run(ctx, who, socket))
 }
 
 fn close(code: u16, reason: &str) -> Message {
@@ -97,8 +95,8 @@ fn dispatch_blocking<H: StateHost>(ctx: &Ctx<H>, cmd: &str, args: &Value) -> Res
     }
 }
 
-async fn run<H: StateHost>(ctx: Arc<Ctx<H>>, login: Option<String>, mut socket: WebSocket) {
-    let Ok(Registration { id, mut rx, kill }) = ctx.hub.register(login) else {
+async fn run<H: StateHost>(ctx: Arc<Ctx<H>>, who: Who, mut socket: WebSocket) {
+    let Ok(Registration { id, mut rx, kill }) = ctx.hub.register(who.clone()) else {
         let _ = socket.send(close(1013, "원격 접속이 너무 많습니다")).await;
         return;
     };
@@ -145,8 +143,8 @@ async fn run<H: StateHost>(ctx: Arc<Ctx<H>>, login: Option<String>, mut socket: 
             },
             _ = ping.tick() => if socket.send(Message::Ping(Vec::new().into())).await.is_err() { break },
             msg = socket.recv() => match msg {
-                Some(Ok(Message::Text(t))) => on_text(&ctx, id, &queues, t.as_str()),
-                Some(Ok(Message::Binary(b))) => if !on_binary(&ctx, id, &b) { let _ = socket.send(close(1003, "잘못된 프레임입니다")).await; break },
+                Some(Ok(Message::Text(t))) => on_text(&ctx, id, &who, &queues, t.as_str()),
+                Some(Ok(Message::Binary(b))) => if !on_binary(&ctx, id, &who, &b) { let _ = socket.send(close(1003, "잘못된 프레임입니다")).await; break },
                 // The client closed. tungstenite has queued our Close reply (its state is now
                 // "closed by peer", where `send` refuses to write); its next read flushes that
                 // reply — so read once more (bounded) and the handshake completes (not 1006).
@@ -159,7 +157,7 @@ async fn run<H: StateHost>(ctx: Arc<Ctx<H>>, login: Option<String>, mut socket: 
     ctx.hub.unregister(id);
 }
 
-fn on_text<H: StateHost>(ctx: &Arc<Ctx<H>>, client: u64, queues: &Queues, text: &str) {
+fn on_text<H: StateHost>(ctx: &Arc<Ctx<H>>, client: u64, who: &Who, queues: &Queues, text: &str) {
     let Ok(v) = serde_json::from_str::<Value>(text) else { return };
     if v["t"] != "call" {
         return;
@@ -176,7 +174,13 @@ fn on_text<H: StateHost>(ctx: &Arc<Ctx<H>>, client: u64, queues: &Queues, text: 
         return reply(ctx, client, call, Err(json!(rpc::deny_message(&cmd))));
     }
     if rule.mutating {
-        ctx.hub.note_input();
+        ctx.hub.note_input(who);
+        // the command's name only — never its arguments (plan 261204 §4.5)
+        ctx.hub.input_log().record(who.via, who.login.as_deref(), None, Command, Some(&cmd), || None);
+    }
+    if cmd == "remote_input_log" {
+        // read-only, from the hub (not the app state): answered here
+        return reply(ctx, client, call, Ok(serde_json::to_value(ctx.hub.input_log().recent()).expect("log serialize")));
     }
     match rule.kind {
         Kind::Terminal if cmd == "pty_attach" => {
@@ -200,15 +204,20 @@ fn on_text<H: StateHost>(ctx: &Arc<Ctx<H>>, client: u64, queues: &Queues, text: 
 }
 
 /// IN / RAW in arrival order, inline (queue pushes never block). false = close the connection.
-fn on_binary<H: StateHost>(ctx: &Arc<Ctx<H>>, client: u64, buf: &[u8]) -> bool {
+fn on_binary<H: StateHost>(ctx: &Arc<Ctx<H>>, client: u64, who: &Who, buf: &[u8]) -> bool {
     let Ok(f) = frames::decode(buf) else { return false };
     let Some(call) = f.call else { return false };
     let r = match f.kind {
         frames::IN if f.body.len() > IN_MAX => Err(json!(format!("입력이 너무 깁니다: {}바이트(최대 {IN_MAX})", f.body.len()))),
         frames::IN if std::str::from_utf8(&f.body).is_err() => Err(json!("입력이 UTF-8 이 아닙니다")),
         frames::IN => {
-            ctx.hub.note_input();
-            with_state(ctx, |s| crate::write_user(s, &f.pane, &f.body))
+            ctx.hub.note_input(who);
+            with_state(ctx, |s| {
+                crate::write_user(s, &f.pane, &f.body)?;
+                // when, where and from whom — never the bytes (plan 261204 §4.5)
+                ctx.hub.input_log().record(who.via, who.login.as_deref(), Some(&f.pane), Input, None, || crate::pane_label(s, &f.pane));
+                Ok(())
+            })
         }
         frames::RAW => with_state(ctx, |s| crate::write_raw(s, &f.pane, &f.body)),
         _ => return false, // OUT / SNAP never come from a client

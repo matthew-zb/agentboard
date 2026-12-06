@@ -2,7 +2,7 @@
 //! the same output, and an old generation's exit keeps a respawned pane's subscribers.
 use app_lib::pty::{PtyManager, PtySink, SpawnSpec};
 use app_lib::remote::frames;
-use app_lib::remote::hub::{Outgoing, RemoteHub};
+use app_lib::remote::hub::{Outgoing, RemoteHub, Who};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -98,7 +98,7 @@ fn remote_attach_has_no_gap_or_duplicate_under_concurrent_output() {
     let (sink, hub, pty) = setup();
     pty.spawn("a1", spec("cmd.exe", &["/c", "for /L %i in (1,1,6000) do @echo line-%i-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"])).unwrap();
     assert!(wait_until(|| !pty.snapshot("a1").is_empty()));
-    let reg = hub.register(None).unwrap();
+    let reg = hub.register(Who::local()).unwrap();
     hub.attach(&pty, reg.id, "a1", 42).unwrap();
     let s2 = sink.clone();
     let msgs = collect(reg.rx, move || !s2.exits.lock().unwrap().is_empty()).join().unwrap();
@@ -112,7 +112,7 @@ fn two_clients_get_the_same_output() {
     let (sink, hub, pty) = setup();
     pty.spawn("b1", spec("cmd.exe", &["/c", "echo one & ping -n 2 127.0.0.1 >nul & echo two-marker"])).unwrap();
     assert!(wait_until(|| pty.size("b1").is_some()));
-    let (ra, rb) = (hub.register(None).unwrap(), hub.register(None).unwrap());
+    let (ra, rb) = (hub.register(Who::local()).unwrap(), hub.register(Who::local()).unwrap());
     hub.attach(&pty, ra.id, "b1", 1).unwrap();
     hub.attach(&pty, rb.id, "b1", 2).unwrap();
     let (s1, s2) = (sink.clone(), sink.clone());
@@ -131,7 +131,7 @@ fn old_generation_exit_keeps_respawned_subscribers() {
     let g1 = pty.spawn("c", spec("cmd.exe", &["/c", "exit 0"])).unwrap();
     assert!(wait_until(|| sink.exits.lock().unwrap().iter().any(|(_, g)| *g == g1)));
     let _g2 = pty.spawn("c", spec("cmd.exe", &["/c", "ping -n 3 127.0.0.1 >nul & echo gen2-marker"])).unwrap();
-    let reg = hub.register(None).unwrap();
+    let reg = hub.register(Who::local()).unwrap();
     assert!(wait_until(|| pty.size("c").is_some()));
     hub.attach(&pty, reg.id, "c", 5).unwrap();
     hub.drop_pane_if_current("c", g1, &pty); // late exit of gen 1: must not drop gen 2's subscriber
@@ -143,6 +143,6 @@ fn old_generation_exit_keeps_respawned_subscribers() {
 #[test]
 fn attach_to_unknown_pane_fails_with_the_tauri_message() {
     let (_sink, hub, pty) = setup();
-    let reg = hub.register(None).unwrap();
+    let reg = hub.register(Who::local()).unwrap();
     assert_eq!(hub.attach(&pty, reg.id, "nope", 1).unwrap_err(), "프로세스가 없는 창입니다: nope");
 }

@@ -17,6 +17,7 @@ export const PENDING_IDS = [
   'pane.pick',
   'pane.nextAttention',
   'pane.copyMode',
+  'pane.openPath',
   'pane.paste',
   'pane.breakToTab',
   'tab.syncInput',
@@ -29,6 +30,10 @@ export const PENDING_IDS = [
   'app.inbox',
   'app.todo',
   'app.memo',
+  // 「문서 열기」 (plan 261204 ③): app.js registers it
+  'app.openDoc',
+  // 「사용 설명서 열기」 (plan 261206 설치판 사용설명서 M4): palette only, app.js registers it
+  'app.manual',
   // status bar buttons (plan/261202_상태바버튼): app.js registers them, nothing to plan here
   'ui.fontBigger',
   'ui.fontSmaller',
@@ -36,6 +41,8 @@ export const PENDING_IDS = [
   'ui.theme',
   'ui.focusMode',
   'ui.fullscreen',
+  // 「이슈 목록 보기」 (plan 261206 사이드바이슈표시 §I6): palette only, app.js registers it
+  'issues.list',
 ];
 
 const nine = (prefix) => Array.from({ length: 9 }, (_, i) => `${prefix}${i + 1}`);
@@ -52,6 +59,8 @@ export const CORE_IDS = [
   'pane.resizeRight',
   'pane.splitRight',
   'pane.splitDown',
+  'pane.splitRightShell',
+  'pane.splitDownShell',
   'pane.maximize',
   'pane.close',
   'pane.restart',
@@ -168,6 +177,11 @@ export function planCommand(id, ws, geo = {}) {
       return [{ type: 'splitPane', pane, dir: 'horizontal' }];
     case 'pane.splitDown':
       return [{ type: 'splitPane', pane, dir: 'vertical' }];
+    // palette 「셸로 창 좌우/상하 분할」 (plan 261204 §5): a shell in the focused pane's folder
+    case 'pane.splitRightShell':
+      return [{ type: 'splitPane', pane, dir: 'horizontal', shell: true }];
+    case 'pane.splitDownShell':
+      return [{ type: 'splitPane', pane, dir: 'vertical', shell: true }];
     case 'pane.close':
       return [{ type: 'closePane', pane }];
     case 'pane.restart':

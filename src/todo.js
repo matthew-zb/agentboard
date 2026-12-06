@@ -35,6 +35,10 @@ import {
   todoKeysHint,
   entersFromOtherPane,
   DONE_TOAST,
+  todoOwner,
+  isPersonal,
+  resumedToast,
+  NO_ITEM_TOAST,
 } from './todo-logic.js';
 import { moveSelection, keepSelection, isFocusTrapKey, focusLost } from './inbox-logic.js';
 
@@ -46,7 +50,7 @@ const deps = {
   openUrl: () => {}, // (url): system browser
   toast: (m) => console.error('[agentboard]', m),
   confirm: async () => false, // (msg, {enterYes}): app.js Y/N dialog → bool
-  change: (id, action) => api.todoChange(id, action), // todo_change: warning string | null, rejects with the refusal
+  change: (id, action) => api.todoChange(id, action), // todo_change: {warning, resumed}, rejects with the refusal
 };
 
 /** `{openItem(itemId, fromPane), openUrl(url), toast(msg, kind?), confirm(msg, opts)}` (app.js). */
@@ -101,7 +105,7 @@ function runningCard(doc, todo, { items, nowMs, today }) {
   const head = el(doc, 'div', 'todo-head');
   head.append(el(doc, 'span', 'todo-state', '▶ 진행'), ...numberSpan(doc, no));
   if (item && item.state === 'close_proposed') head.appendChild(el(doc, 'span', 'todo-close', '종료 제안'));
-  head.appendChild(el(doc, 'span', 'todo-owner', todo.owner));
+  head.appendChild(el(doc, 'span', 'todo-owner', todoOwner(todo)));
   // 제목 without its number (the whole title on hover)
   const title = el(doc, 'div', 'todo-title', rest);
   title.title = String(todo.title ?? '');
@@ -152,9 +156,9 @@ function detailBox(doc, detail, today, todo) {
 
 const ROW_ICON = { active: '▶', held: '⏸', waiting: '○', done: '✅' };
 
-/** What follows `번호 제목` on a list line: `· 담당` and the state's own part. */
+/** What follows `번호 제목` on a list line: `· 담당` (「개인」 without one) and the state's own part. */
 function rowTail(todo, kind, { nowMs, today }) {
-  const owner = ` · ${todo.owner}`;
+  const owner = ` · ${todoOwner(todo)}`;
   if (kind === 'active') return owner;
   if (kind === 'held') return `${owner} · 보류`;
   if (kind === 'waiting') return `${owner} · 등록 ${addedText(todo.added, nowMs)}`;
@@ -414,7 +418,8 @@ export function mountTodo(paneId) {
   /**
    * s / b / c and the buttons (`action` = start | hold | done): check against the list on screen
    * (info toast, no dialog), then Y/N (Y only: Enter does not answer) → todo_change (core picks
-   * start / resume and still decides) → the success toast, and the warning when the owner
+   * start / resume and still decides) → the success toast, `N번을 이어서 진행합니다` when finishing
+   * the 진행 one brought a held one back (`resumed`, 자동 재개), and the warning when the owner
    * Manager could not be told.
    */
   const change = (action) => {
@@ -428,9 +433,11 @@ export function mountTodo(paneId) {
     }
     flow(async () => {
       if (!(await deps.confirm(todoConfirmText(t, c.call), { enterYes: false }))) return;
-      const warning = await deps.change(t.id, action);
+      const before = st.todos; // the resumed one's title, as it was on screen
+      const r = (await deps.change(t.id, action)) || {};
       deps.toast(DONE_TOAST[c.call], 'info');
-      if (warning) deps.toast(warning);
+      if (r.resumed) deps.toast(resumedToast(before, r.resumed), 'info');
+      if (r.warning) deps.toast(r.warning);
     });
   };
 
@@ -451,10 +458,12 @@ export function mountTodo(paneId) {
       } else st.open = !st.open;
       render();
     },
-    // o: the card's 진행 todo (nothing without one) or the selected line → its inbox item
+    // o: the card's 진행 todo (nothing without one) or the selected line → its inbox item (a
+    // personal todo has none: a toast)
     inbox: () => {
       const t = target();
-      if (t) deps.openItem(t.item, paneId);
+      if (t && isPersonal(t)) deps.toast(NO_ITEM_TOAST, 'info');
+      else if (t) deps.openItem(t.item, paneId);
     },
     start: () => change('start'),
     hold: () => change('hold'),

@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! cargo run --manifest-path src-tauri/Cargo.toml --example remote_dev -- [--port 47699] [--src <dir>] [--todos]
-//!     [--demo main|first|hold|focus|error|env|tabs] [--root <missing or empty dir>]
+//!     [--demo main|first|hold|focus|error|env|tabs] [--root <missing or empty dir>] [--term-theme dark|light]
 //! ```
 //!
 //! - `--demo <scene>`: example screens for the user guide (`docs/guide/images/`) — see `mod demo`.
@@ -19,6 +19,11 @@
 //!   Role panes (Dispatcher, Manager) would start a real `claude`: they are not started here and
 //!   say so; every other pane is started by the launcher's own `run_effects`, and the sink keeps
 //!   the model in step (`launcher::on_output` / `on_exited`) like the app's `AppSink`.
+//! - `--term-theme dark|light`: light terminal check (plan 261202 §5) — this PC's terminal theme
+//!   for Claude panes (what `term_theme_set` keeps), and instead of the tabs above one tab "dev"
+//!   whose left pane runs a **real** plain `claude` (profile `claude`, so it gets the theme-only
+//!   settings file; its session files go to the user's `~/.claude` like any session) beside two
+//!   `cmd.exe` (the Dispatcher tab stays, not started, as without the flag).
 //! - `--todos`: five example todos of that item (one 진행, one 보류, one 완료, two 대기), written
 //!   to the store directly — no Manager is told (role panes are not started here).
 //! - 127.0.0.1 only (`tsHost` empty, no allowed logins). Prints the URL, the token and the temp
@@ -109,10 +114,12 @@ struct Args {
     root: Option<PathBuf>,
     /// `--todos`: five example todos of the upload-check item (see `seed_todos`).
     todos: bool,
+    /// `--term-theme dark|light`: the light terminal check (see the module doc).
+    term_theme: Option<app_lib::termtheme::TermTheme>,
 }
 
 fn args() -> Args {
-    let mut a = Args { port: DEFAULT_PORT, src: PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../src")), demo: None, root: None, todos: false };
+    let mut a = Args { port: DEFAULT_PORT, src: PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../src")), demo: None, root: None, todos: false, term_theme: None };
     let mut it = std::env::args().skip(1);
     while let Some(x) = it.next() {
         match x.as_str() {
@@ -125,7 +132,11 @@ fn args() -> Args {
             }
             "--root" => a.root = Some(PathBuf::from(it.next().expect("--root <dir>"))),
             "--todos" => a.todos = true,
-            other => panic!("unknown argument {other} (use --port N, --src DIR, --demo SCENE, --root DIR, --todos)"),
+            "--term-theme" => {
+                let t = it.next().and_then(|t| app_lib::termtheme::TermTheme::parse(&t));
+                a.term_theme = Some(t.expect("--term-theme dark|light"));
+            }
+            other => panic!("unknown argument {other} (use --port N, --src DIR, --demo SCENE, --root DIR, --todos, --term-theme T)"),
         }
     }
     a
@@ -163,7 +174,8 @@ fn write(path: PathBuf, text: &str) {
 }
 
 fn main() {
-    let Args { port, src, demo: scene, root: given_root, todos } = args();
+    let Args { port, src, demo: scene, root: given_root, todos, term_theme } = args();
+    assert!(scene.is_none() || term_theme.is_none(), "--demo 와 --term-theme 은 함께 쓰지 않습니다");
     let tmp = tempfile::Builder::new().prefix("agentboard-remote-dev-").tempdir().expect("temp folder");
     if let Some(r) = &given_root {
         let non_empty = r.exists() && std::fs::read_dir(r).map(|mut d| d.next().is_some()).unwrap_or(true);
@@ -182,9 +194,18 @@ fn main() {
             {"pane": {"name": "left", "agent": "cmd", "focus": true}},
             {"pane": {"name": "right", "agent": "cmd"}}]}}"#,
     );
-    let config = match &scene {
-        Some(s) => demo::prepare(s, &root, tmp.path()),
-        None => r#"{"dispatcher": {"agent": "claude", "template": "dispatcher-inbox"},
+    write(
+        root.join(".agentboard/templates/term-check.json"),
+        r#"{"name": "term-check", "layout": {"split": "vertical", "sizes": [60, 40], "children": [
+            {"pane": {"name": "claude", "agent": "claude", "focus": true}},
+            {"split": "horizontal", "sizes": [50, 50], "children": [
+                {"pane": {"name": "shell", "agent": "cmd"}},
+                {"pane": {"name": "git", "agent": "cmd"}}]}]}}"#,
+    );
+    let config = match (&scene, term_theme) {
+        (Some(s), _) => demo::prepare(s, &root, tmp.path()),
+        (None, Some(_)) => r#"{"tabs": [{"name": "dev", "dir": "dev", "template": "term-check"}]}"#.to_string(),
+        (None, None) => r#"{"dispatcher": {"agent": "claude", "template": "dispatcher-inbox"},
             "tabs": [{"name": "dev", "dir": "dev", "template": "dev-two"},
                      {"name": "billing", "role": "manager", "dir": "billing"}]}"#
             .to_string(),
@@ -212,6 +233,9 @@ fn main() {
         appdata.join("run"),
     ));
     let _ = sink.state.set(Arc::downgrade(&state));
+    if let Some(t) = term_theme {
+        state.term_theme.set(t).expect("no file: memory only"); // before the first spawn
+    }
 
     // role panes would run a real `claude`: shown as not started (with --demo they run the
     // stand-in that prints example output); all others via the launcher
@@ -288,7 +312,7 @@ fn main() {
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
             .await
             .unwrap_or_else(|e| panic!("127.0.0.1:{port} 를 열 수 없습니다 — {e}"));
-        let settings = RemoteSettings { port, ts_host: String::new(), allowed_logins: Vec::new(), slack: None };
+        let settings = RemoteSettings { port, ..Default::default() };
         server.start_on(state.clone(), Arc::new(DirAssets(src.clone())), listener, settings).await.expect("start");
         server.token().expect("token")
     });
@@ -515,6 +539,16 @@ mod demo {
         state.ui.board_changed();
     }
 
+    /// The terminal title Claude Code sets for session `name` once it has summed up the
+    /// conversation (`✳ <topic>`, OSC 0), fed as if it came in the session's output.
+    fn title(state: &AppState, name: &str, topic: &str) {
+        let p = session_pane(state, name);
+        let gen = state.pty.current_gen(&p.id).unwrap_or_else(|| panic!("[demo] no process: {name}"));
+        if state.titles.feed(&p.id, gen, format!("\x1b]0;\u{2733} {topic}\x07").as_bytes()) {
+            state.ui.board_changed();
+        }
+    }
+
     /// The sessions of [`BOARD`] that this scene has.
     fn board_all(state: &AppState, names: &[&str]) {
         for (name, prompt, reply, ago) in BOARD.iter().filter(|b| names.contains(&b.0)) {
@@ -647,7 +681,7 @@ mod demo {
             .get(&report)
             .and_then(|i| i.issue_path.clone())
             .unwrap_or_else(|| panic!("[demo] issue path: {issue}"));
-        write(std::path::PathBuf::from(idir).join("output").join("리포트-초안.md"), REPORT_MD);
+        write(std::path::PathBuf::from(idir).join(app_lib::issues::OUTPUT_DIR).join("리포트-초안.md"), REPORT_MD);
 
         // todos without an item (the app makes one): three waiting (title numbers 「3.」·「c12-1.」
         // and none), one done and one held — one 진행 at a time, so each is started in turn
@@ -678,7 +712,9 @@ mod demo {
         );
         pause();
 
-        // a new item and a decision request (⚠ on the billing tab)
+        // a new item and a decision request (? on the billing tab): the question waits on the tab
+        // — billing's first 「결정 N」 entry (q1), until the Manager's need_user_clear or the
+        // user's ✕
         post(
             state,
             &m,
@@ -701,11 +737,21 @@ mod demo {
         let lead_pane = lead["pane"].as_str().unwrap().to_string();
         let lp = wait_pane(state, |p| p.id == lead_pane);
         let l = caller(state, &lp);
-        for _ in 0..2 {
-            call(state, &l, "hire_member", json!({}));
+        // each member's first extra line is its sidebar 「하는 일」 until a title comes (roster.md)
+        for part in ["거래처별 정산 표 담당", "요약 문단·차트 담당"] {
+            call(state, &l, "hire_member", json!({ "extra_prompt": part }));
         }
+        // a team session's question counts on its Manager's tab as 「billing-batch-lead: …」, so
+        // billing shows 결정 2. Its ⚠ has been looked at (off) — the question stays until cleared.
+        call(state, &l, "need_user", json!({ "reason": "m1 합계가 원장과 1건 다릅니다 — 원장 기준으로 맞출까요?" }));
+        let seen = WsCommand::SetAttention { pane: l.pane.clone(), on: false, reason: None, kind: None };
+        app_lib::launcher::execute(state, seen).unwrap_or_else(|e| panic!("[demo] attention: {e}"));
         // the team: lead ● · m1 ● · m2 ○ (its part sent to the lead)
         board_all(state, &["billing-batch-lead", "billing-batch-m1", "billing-batch-m2"]);
+        // sidebar 「하는 일」: dispatcher and lead have a topic title; billing shows its 진행 todo
+        // (1번), m1·m2 what they were hired for
+        title(state, "dispatcher", "인박스 새 항목 정리");
+        title(state, "billing-batch-lead", "m1 합계 불일치 재확인");
 
         if scene == "tabs" {
             // ops ⚠ (a permission question while it works) · web ◌ (no board entry) ·
@@ -745,6 +791,6 @@ mod demo {
     }
 
     const REPORT_MD: &str = "# 12월 정산 리포트 (초안)\n\n설명서용 예시 문서입니다.\n\n## 요약\n\n- 거래처 18곳, 합계 2,030,000원\n- 전월 대비 4% 증가 — B사 신규 계약\n\n## 흐름\n\n```mermaid\nflowchart LR\n    A[원장 추출] --> B[거래처별 표]\n    B --> C{합계 일치?}\n    C -- 예 --> D[요약·차트]\n    C -- 아니오 --> B\n    D --> E[리포트 초안]\n```\n\n## 남은 일\n\n1. 늦게 온 거래처 1곳 반영\n2. 차트 색 맞추기\n";
-    const BRIEF_MD: &str = "상태: 진행 중\n\n# 팀 batch — 12월 정산 리포트 초안\n\n- 맡긴 이: billing (Manager)\n- 목표: 거래처별 정산 표와 요약 문단·차트로 리포트 초안을 만든다.\n- 산출물: issues/ 의 12월 정산 리포트 output/\n- 완료 기준: 합계가 원장과 맞고, 전월 대비 증감 설명이 있다.\n";
+    const BRIEF_MD: &str = "상태: 진행 중\n\n# 팀 batch — 12월 정산 리포트 초안\n\n- 맡긴 이: billing (Manager)\n- 목표: 거래처별 정산 표와 요약 문단·차트로 리포트 초안을 만든다.\n- 산출물: issues/ 의 12월 정산 리포트 03.산출물/\n- 완료 기준: 합계가 원장과 맞고, 전월 대비 증감 설명이 있다.\n";
     const ROSTER_MD: &str = "# roster — 팀 batch\n\n- 리드: billing-batch-lead\n- m1: 거래처별 정산 표\n- m2: 요약 문단·차트\n";
 }

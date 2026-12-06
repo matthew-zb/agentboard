@@ -259,6 +259,12 @@ export function boardStatus() {
   return invoke('board_status');
 }
 
+/** This PC's terminal theme (`'dark'` | `'light'`) for the Claude panes the app starts from now on
+ * (plan 261202 §5). This PC only: a remote client is refused (its theme is its own). */
+export function termThemeSet(theme) {
+  return invoke('term_theme_set', { theme });
+}
+
 export function inboxMarkRead(id) {
   return invoke('inbox_mark_read', { id });
 }
@@ -317,8 +323,10 @@ export function todoList() {
 
 /**
  * The user changes a todo from the 할일 applet: `action` = 'start' (대기 → 진행, 보류 → 재개)
- * | 'hold' | 'done' — the dispatcher's todo_* rules and notices. Resolves to a warning string
- * (the owner Manager could not be told; the change stands) or null; rejects with the refusal.
+ * | 'hold' | 'done' — the dispatcher's todo_* rules and notices. Resolves to `{warning, resumed}`:
+ * `warning` = why the owner Manager could not be told (the change stands) or null, `resumed` = the
+ * id of the held todo that went 진행 by itself because the 진행 one was finished (자동 재개) or
+ * null; rejects with the refusal.
  */
 export function todoChange(id, action) {
   return invoke('todo_change', { id, action });
@@ -334,6 +342,33 @@ export function inboxIssueFiles(id) {
   return invoke('inbox_issue_files', { id });
 }
 
+// ---------------------------------------------------------------- sidebar issues (plan 261206 사이드바이슈표시)
+
+/**
+ * `{[tabId]: {open, hold}}`: ⏳ / ⏸ rows of each tab's issues/README.md list — only tabs whose
+ * README could be read (none, a link, over 1 MiB or not UTF-8 → not listed).
+ */
+export function issueCounts() {
+  return invoke('issue_counts');
+}
+
+/**
+ * Tab `tabId`'s issue list in README order, ✅ included: `[{id, title, status, state}]`, `id` = the
+ * folder name, `state` = 'open' | 'hold' | 'done' | 'other'. Rejects with a Korean message.
+ */
+export function issueList(tabId) {
+  return invoke('issue_list', { tabId });
+}
+
+/**
+ * What the preview can show of issue `id` in tab `tabId`: `{readme, files: [{path, sub}]}` —
+ * `readme` = issues/README.md, `files` = md · txt · images, 03.산출물 (newest first) → 02.회의 →
+ * 01.입수자료, at most 50 (absolute paths).
+ */
+export function issueViewFiles(tabId, id) {
+  return invoke('issue_view_files', { tabId, id });
+}
+
 // ---------------------------------------------------------------- document tabs (Task 14)
 
 /** `{text, mtime, rel, path, root}`; the backend validates `path` on every call. */
@@ -341,9 +376,28 @@ export function docRead(path) {
   return invoke('doc_read', { path });
 }
 
-/** `.md` files under workspaceRoot (relative, `/`), at most 5,000. */
-export function docListMd(query = null) {
-  return invoke('doc_list_md', { query });
+/**
+ * The 「문서 열기」 list for tab `tab` (the focused one): `{items: [{rel, kind, from}], partial,
+ * stopped}` — open → recent → the tab's folder → workspaceRoot; md / txt, at most 5,000.
+ */
+export function docList(tab = null) {
+  return invoke('doc_list', { tab });
+}
+
+/**
+ * 「문서 열기」 path input: `{open: {path, rel, kind} | null, text, names: [{name, dir}]}` — the
+ * typed text as a document to open, and its last segment completed (Tab).
+ */
+export function docComplete(tab, text) {
+  return invoke('doc_complete', { tab, text });
+}
+
+/**
+ * Which `cands` (paths written in pane `paneId`'s terminal) the preview can show: same order,
+ * `{path, rel, kind: 'md'|'txt'|'image'}` or null (refused, missing or outside the root alike).
+ */
+export function pathProbe(paneId, cands) {
+  return invoke('path_probe', { paneId, cands });
 }
 
 /** Poll the document shown in `paneId` (1 s); a change emits `doc-changed {paneId}`. */
@@ -369,6 +423,11 @@ export function docOpenUrl(url) {
 /** A document image (`src` as written in document `doc`) as a data: URL; validated in Rust. */
 export function docImage(doc, src) {
   return invoke('doc_image', { doc, src });
+}
+
+/** The picture of a preview pane (`path` absolute or root-relative): `{url, rel, path}`, `url` a data: URL; validated in Rust. */
+export function viewImage(path) {
+  return invoke('view_image', { path });
 }
 
 // ---------------------------------------------------------------- memo (next to the dispatcher)
@@ -436,8 +495,16 @@ export function remoteGet() {
 export function remoteSet(on) {
   return invoke('remote_set', { on: !!on });
 }
+/** `remote.json` `startOn` (turn remote on when the app starts) → `RemoteStatus`. Remote: denied by the server. */
+export function remoteStartOnSet(on) {
+  return invoke('remote_start_on_set', { on: !!on });
+}
 export function remoteToken() {
   return invoke('remote_token');
+}
+/** Recent input/command record (plan/261204 §4.5): newest first, time·source·pane only. Read-only, remote allowed. */
+export function remoteInputLog() {
+  return invoke('remote_input_log');
 }
 export function remoteTokenReset() {
   return invoke('remote_token_reset');

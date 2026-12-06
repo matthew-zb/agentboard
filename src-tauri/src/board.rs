@@ -590,6 +590,13 @@ pub struct NightlyStatus {
 pub struct BoardStatus {
     pub panes: BTreeMap<PaneId, BoardEntry>,
     pub nightly: NightlyStatus,
+    /// The sidebar's 「하는 일」 from the terminal title, per terminal pane that has one
+    /// ([`titles`]).
+    pub titles: BTreeMap<PaneId, String>,
+    /// The Claude theme each Claude pane's current generation started with ([`claude_themes`]):
+    /// the screen raises the contrast of one that no longer matches its terminal.
+    #[serde(rename = "claudeThemes")]
+    pub claude_themes: BTreeMap<PaneId, crate::termtheme::TermTheme>,
 }
 
 /// Panes of their current generation, plus the nightly machine's view (board lock, PtyManager
@@ -605,7 +612,40 @@ pub fn status(state: &AppState) -> BoardStatus {
     BoardStatus {
         panes: panes(state),
         nightly: NightlyStatus { last_run: last_run.map(|d| d.format("%Y-%m-%d").to_string()), phase: name, pending, held },
+        titles: titles(state),
+        claude_themes: claude_themes(state),
     }
+}
+
+/// Panes whose current generation the app started with a Claude theme (`termtheme`, plan 261202
+/// 상태바버튼 §5). `ws`, then the PtyManager `panes` map, then the theme lock — one at a time.
+pub fn claude_themes(state: &AppState) -> BTreeMap<PaneId, crate::termtheme::TermTheme> {
+    let ids: Vec<PaneId> = state.ws.lock().unwrap().panes.values().filter(|p| !p.kind.is_applet()).map(|p| p.id.clone()).collect();
+    ids.into_iter()
+        .filter_map(|id| {
+            let gen = state.pty.current_gen(&id)?;
+            let t = state.term_theme.launched(&id, gen)?;
+            Some((id, t))
+        })
+        .collect()
+}
+
+/// Terminal panes' titles of their current generation, without the ones that only repeat the
+/// pane's name or session name ([`crate::title::shown`]). `ws`, then the PtyManager `panes`
+/// map, then the titles lock — one at a time.
+pub fn titles(state: &AppState) -> BTreeMap<PaneId, String> {
+    let names: Vec<(PaneId, String, Option<String>)> = {
+        let ws = state.ws.lock().unwrap();
+        ws.panes.values().filter(|p| !p.kind.is_applet()).map(|p| (p.id.clone(), p.name.clone(), p.session_name.clone())).collect()
+    };
+    names
+        .into_iter()
+        .filter_map(|(id, name, session)| {
+            let gen = state.pty.current_gen(&id)?;
+            let t = crate::title::shown(state.titles.get(&id, gen), &name, session.as_deref())?;
+            Some((id, t))
+        })
+        .collect()
 }
 
 // ───────── plain claude panes: their own session files (D3b) ─────────
@@ -1516,6 +1556,54 @@ mod tests {
         assert!(!poll());
         assert!(!f.entry().idle);
         assert!(panes(&f.state).contains_key(&f.pane), "a role pane's entry is the hooks', never dropped by the poll");
+    }
+
+    #[test]
+    fn terminal_titles_reach_board_status_with_an_event_only_on_change() {
+        let f = fixture();
+        let gen = f.spawn();
+        let out = |g: u64, t: &str| crate::launcher::on_output(&f.state, &f.pane, g, format!("\x1b]0;{t}\x07").as_bytes());
+        let session = f.caller().session_name;
+        assert!(out(gen, "Claude Code"));
+        assert_eq!((f.board_events(), status(&f.state).titles.get(&f.pane)), (0, None), "a default title: no line, no event");
+        assert!(out(gen, "◑ 결제 오류 회신 정리"));
+        assert_eq!(f.board_events(), 1);
+        assert_eq!(status(&f.state).titles.get(&f.pane).map(String::as_str), Some("결제 오류 회신 정리"));
+        out(gen, "◐ 결제 오류 회신 정리");
+        out(gen, "✳ 결제 오류 회신 정리");
+        out(gen, "");
+        assert_eq!(f.board_events(), 1, "spinner frames and the exit title: no event");
+        assert_eq!(status(&f.state).titles.get(&f.pane).map(String::as_str), Some("결제 오류 회신 정리"), "kept");
+        // a title that only repeats the session name (settings not taken, /rename) is no line
+        out(gen, &format!("✳ {session}"));
+        assert_eq!(status(&f.state).titles.get(&f.pane), None);
+        // the wire: `titles` beside `panes` and `nightly`
+        let v = serde_json::to_value(status(&f.state)).unwrap();
+        assert!(v["titles"].is_object(), "{v}");
+        // a stale generation is ignored; a restart drops the old title
+        assert!(!out(gen + 1000, "✳ 다른 세대"));
+        out(gen, "✳ 지난 세션 주제");
+        let events = f.board_events();
+        let gen2 = f.spawn();
+        assert_eq!(status(&f.state).titles.get(&f.pane), None, "the new generation has none yet");
+        assert!(crate::launcher::on_output(&f.state, &f.pane, gen2, b"plain output"));
+        assert_eq!(f.board_events(), events + 1, "dropping the old title is a change");
+    }
+
+    #[test]
+    fn claude_themes_follow_the_current_generation() {
+        use crate::termtheme::TermTheme;
+        let f = fixture();
+        let gen = f.spawn();
+        assert!(status(&f.state).claude_themes.is_empty(), "not started by the launcher: unknown");
+        f.state.term_theme.note_spawn(&f.pane, gen, Some(TermTheme::Light));
+        assert_eq!(status(&f.state).claude_themes.get(&f.pane), Some(&TermTheme::Light));
+        let v = serde_json::to_value(status(&f.state)).unwrap();
+        assert_eq!(v["claudeThemes"][&f.pane], "light", "{v}");
+        let gen2 = f.spawn();
+        assert_eq!(status(&f.state).claude_themes.get(&f.pane), None, "another generation: not that theme");
+        f.state.term_theme.note_spawn(&f.pane, gen2, Some(TermTheme::Dark));
+        assert_eq!(status(&f.state).claude_themes.get(&f.pane), Some(&TermTheme::Dark));
     }
 
     #[cfg(windows)]

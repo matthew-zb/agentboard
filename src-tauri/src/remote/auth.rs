@@ -1,6 +1,7 @@
 //! Who may talk to the remote server (spec §5). Pure functions + two small leaf-lock stores.
 //! Every request is classified (Host, proxy and identity headers) before anything else; the
 //! app token (as a session cookie) is the common gate of both paths.
+use super::hub::{Source, Who};
 use super::settings::RemoteSettings;
 use axum::http::{header, HeaderMap};
 use std::collections::{HashMap, VecDeque};
@@ -22,8 +23,22 @@ pub const AUTH_BLOCK: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Via {
     Local,
+    /// The tunnel port's listener (plan 261204 §4.4): what an SSH forward to it sends. A place,
+    /// not a proof — another program on this PC can connect there too (the token is still needed).
+    Tunnel,
     /// `login` lowercased.
     Tailnet { login: String },
+}
+
+impl Via {
+    /// How this PC shows the path (`ClientInfo.via`, 「원격 입력 중 · …」, the input record).
+    pub fn who(&self) -> Who {
+        match self {
+            Via::Local => Who::local(),
+            Via::Tunnel => Who::tunnel(),
+            Via::Tailnet { login } => Who { via: Source::Tailnet, login: Some(login.clone()) },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,11 +92,23 @@ pub fn classify(h: &HeaderMap, s: &RemoteSettings, port: u16) -> Result<Via, Den
     Ok(Via::Local)
 }
 
+/// The tunnel port's listener (plan 261204 §4.4): only `127.0.0.1:<tunnel_port>` /
+/// `localhost:<tunnel_port>` without proxy headers is `Via::Tunnel`; anything else (a Tailscale
+/// host, the main port's Host) is refused. The main listener never answers `Tunnel` (`classify`).
+pub fn classify_tunnel(h: &HeaderMap, tunnel_port: u16) -> Result<Via, Deny> {
+    let host = host_of(h).ok_or(Deny::BadHost)?;
+    let ours = host == format!("127.0.0.1:{tunnel_port}") || host == format!("localhost:{tunnel_port}");
+    if !ours || PROXY_HEADERS.iter().any(|n| h.contains_key(*n)) {
+        return Err(Deny::BadHost);
+    }
+    Ok(Via::Tunnel)
+}
+
 /// `Origin` present once and equal to this server's own origin for `via` (spec §5.3).
 pub fn origin_ok(h: &HeaderMap, via: &Via, s: &RemoteSettings) -> bool {
     let Some(origin) = one(h, header::ORIGIN).map(str::to_ascii_lowercase) else { return false };
     match via {
-        Via::Local => host_of(h).is_some_and(|host| origin == format!("http://{host}")),
+        Via::Local | Via::Tunnel => host_of(h).is_some_and(|host| origin == format!("http://{host}")),
         Via::Tailnet { .. } => s.ts_host_norm().is_some_and(|ts| origin == format!("https://{ts}")),
     }
 }
@@ -207,7 +234,7 @@ mod tests {
 
     const PORT: u16 = 47615;
     fn settings() -> RemoteSettings {
-        RemoteSettings { port: PORT, ts_host: "pc.tn.ts.net".into(), allowed_logins: vec!["Me@Example.com".into()], slack: None }
+        RemoteSettings { port: PORT, ts_host: "pc.tn.ts.net".into(), allowed_logins: vec!["Me@Example.com".into()], ..Default::default() }
     }
     fn h(pairs: &[(&str, &str)]) -> HeaderMap {
         let mut m = HeaderMap::new();
@@ -291,6 +318,38 @@ mod tests {
         assert!(!ts("https://pc.tn.ts.net.evil.com"));
         let two = h(&[("host", "127.0.0.1:47615"), ("origin", "http://127.0.0.1:47615"), ("origin", "http://evil.com")]);
         assert!(!origin_ok(&two, &Via::Local, &s));
+    }
+
+    /// plan 261204 §4.4: the tunnel listener's matrix, its Origin and cookie, and its sessions.
+    #[test]
+    fn tunnel_listener_classification_origin_cookie_and_sessions() {
+        const TP: u16 = 50000;
+        assert_eq!(classify_tunnel(&h(&[("host", "127.0.0.1:50000")]), TP), Ok(Via::Tunnel));
+        assert_eq!(classify_tunnel(&h(&[("host", "LOCALHOST:50000")]), TP), Ok(Via::Tunnel));
+        for bad in ["127.0.0.1:47615", "127.0.0.1", "pc.tn.ts.net", "evil.com:50000"] {
+            assert_eq!(classify_tunnel(&h(&[("host", bad)]), TP), Err(Deny::BadHost), "{bad}");
+        }
+        assert_eq!(classify_tunnel(&h(&[]), TP), Err(Deny::BadHost), "no Host");
+        let ts = h(&[("host", "pc.tn.ts.net"), ("tailscale-user-login", "me@example.com")]);
+        assert_eq!(classify_tunnel(&ts, TP), Err(Deny::BadHost), "Tailscale never on the tunnel port");
+        for p in ["x-forwarded-for", "forwarded", "tailscale-user-login"] {
+            assert_eq!(classify_tunnel(&h(&[("host", "127.0.0.1:50000"), (p, "x")]), TP), Err(Deny::BadHost), "{p}");
+        }
+        assert_eq!(classify_tunnel(&h(&[("host", "127.0.0.1:50000"), ("host", "127.0.0.1:50000")]), TP), Err(Deny::BadHost));
+        // the main listener never answers Tunnel: the tunnel port's Host is a port mismatch there
+        assert_eq!(classify(&h(&[("host", "127.0.0.1:50000")]), &settings(), PORT), Err(Deny::BadHost));
+        let s = settings();
+        let o = |origin: &str| origin_ok(&h(&[("host", "127.0.0.1:50000"), ("origin", origin)]), &Via::Tunnel, &s);
+        assert!(o("http://127.0.0.1:50000"));
+        assert!(!o("http://localhost:50000") && !o("https://127.0.0.1:50000") && !o("https://pc.tn.ts.net"));
+        assert!(!set_cookie("id1", &Via::Tunnel).contains("Secure"), "http, like Local");
+        let ss = Sessions::new();
+        let t = ss.create(&Via::Tunnel);
+        let l = ss.create(&Via::Local);
+        assert!(ss.check(&t, &Via::Tunnel) && !ss.check(&t, &Via::Local), "a tunnel session is not a local one");
+        assert!(!ss.check(&l, &Via::Tunnel));
+        assert_eq!(Via::Tunnel.who(), Who::tunnel());
+        assert_eq!(tail("me@example.com").who(), Who::tailnet("me@example.com"));
     }
 
     #[test]

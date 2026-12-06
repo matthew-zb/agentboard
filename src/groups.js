@@ -4,6 +4,8 @@ import { renderLayout, leafIds, containsLeaf } from './layout.js';
 import { renderTabBar } from './tabs.js';
 import { paneMark } from './pane.js';
 import { boardEntry } from './status-logic.js';
+import { tabIssues, issueMark, issueMarkTitle } from './issues-logic.js';
+import { setIcon, splitGlyph } from './icons.js';
 
 /** Focus chain: focused group → its active tab → that tab's lastFocusedPaneId. */
 export function focusedPaneId(ws) {
@@ -63,10 +65,35 @@ export function statusParts(snap) {
 }
 
 /**
- * Sidebar model: groups (layout order) > tabs > panes (layout order), with focus marks. A pane's
- * `symbol` is the one its header shows (paneMark with its `board` entry; '' for a running shell).
+ * A pane's 「하는 일」 line in the sidebar (plan 261204 사이드바 하는일 §3), '' for none:
+ * (a) the session's terminal title (`board.titles`, Claude Code's topic summary) → (c) for a
+ * Manager, its own 진행 todo (owner = its tab's name) → (d) what a team pane was hired for
+ * (`note`). Only agent panes — a role pane, or a claude pane the board knows (`board.panes`);
+ * shells and document panes get none. A waiting pane keeps its last line (what it finished).
  */
-export function sidebarTree(ws, board = null) {
+export function paneDoing(ws, paneId, board = null, todos = null) {
+  const p = ws.panes[paneId];
+  if (!p || (p.kind && p.kind.type === 'applet')) return '';
+  if (!p.role && !boardEntry(board, paneId)) return '';
+  const titles = board && board.titles && typeof board.titles === 'object' ? board.titles : null;
+  const title = titles && typeof titles[paneId] === 'string' ? titles[paneId].trim() : '';
+  if (title) return title;
+  if (p.role === 'manager' && Array.isArray(todos)) {
+    const tab = ws.tabs[p.tab];
+    const t = tab && todos.find((x) => x && x.state === 'active' && x.owner === tab.name);
+    if (t && t.title) return String(t.title);
+  }
+  return typeof p.note === 'string' ? p.note : '';
+}
+
+/**
+ * Sidebar model: groups (layout order) > tabs > panes (layout order), with focus marks. A pane's
+ * `symbol` is the one its header shows (paneMark with its `board` entry; '' for a running shell);
+ * `doing` its 「하는 일」 line ({@link paneDoing}; `todos` = todo_list's `todos`). A tab's `issues` is
+ * its `{open, hold}` in `issues` (issue_counts(): `{[tabId]: {open, hold}}`), null when not listed
+ * (no readable issues/README.md — plan 261206 사이드바이슈표시 §I1).
+ */
+export function sidebarTree(ws, board = null, todos = null, issues = null) {
   const fg = ws.focus && ws.focus.groupId;
   return leafIds(ws.groupLayout)
     .filter((gid) => ws.groups[gid])
@@ -84,9 +111,15 @@ export function sidebarTree(ws, board = null) {
               id: tid,
               name: t.name,
               active: tid === g.activeTabId,
+              issues: tabIssues(issues, tid),
               panes: leafIds(t.layout)
                 .filter((pid) => ws.panes[pid])
-                .map((pid) => ({ id: pid, name: ws.panes[pid].name, symbol: paneMark(ws.panes[pid], boardEntry(board, pid)).symbol })),
+                .map((pid) => ({
+                  id: pid,
+                  name: ws.panes[pid].name,
+                  symbol: paneMark(ws.panes[pid], boardEntry(board, pid)).symbol,
+                  doing: paneDoing(ws, pid, board, todos),
+                })),
             };
           }),
       };
@@ -131,7 +164,9 @@ function renderGroup(ws, gid, ctx) {
 /**
  * Refresh tab bars and focused/dim classes of every `.group` under `rootEl`.
  * ctx: `board` (board_status() or null, for the tab icons), `proposed` (`{[tabName]: n}`, the
- * ✓N close proposals), `onSelectTab(groupId, tabId)`, `onRefocus()`.
+ * ✓N close proposals), `decisions` (`{[tabId]: {count, asks}}`, 「결정 N」), `onSelectTab(groupId,
+ * tabId)`, `onRefocus()`, `onDecision(tabId, ask)` / `onDecisionPop(how, badge, tabId, d)` (a
+ * 「결정 N」 click / its list — tabs.js renderTabBar).
  */
 export function renderGroupChrome(rootEl, ws, ctx) {
   const fg = ws.focus && ws.focus.groupId;
@@ -142,19 +177,31 @@ export function renderGroupChrome(rootEl, ws, ctx) {
     el.classList.toggle('focused', focused);
     el.classList.toggle('dim', !focused);
     const tabs = g.tabIds.map((t) => ws.tabs[t]).filter(Boolean);
-    const bar = renderTabBar(g, tabs, focused, { panes: ws.panes, board: ctx.board ?? null, proposed: ctx.proposed ?? {}, onSelect: (tid) => ctx.onSelectTab(g.id, tid), onRefocus: ctx.onRefocus });
+    const bar = renderTabBar(g, tabs, focused, {
+      panes: ws.panes,
+      board: ctx.board ?? null,
+      proposed: ctx.proposed ?? {},
+      decisions: ctx.decisions ?? {},
+      onSelect: (tid) => ctx.onSelectTab(g.id, tid),
+      onRefocus: ctx.onRefocus,
+      onDecision: ctx.onDecision,
+      onDecisionPop: ctx.onDecisionPop,
+    });
     el.querySelector('.tabbar-slot').replaceChildren(bar);
   }
 }
 
 /**
  * Fill `#sidebar` with the group > tab > pane tree. ctx: `board` (board_status() or null, for the
- * pane marks), `onSelect(groupId, tabId, paneId|null)`.
+ * pane marks and titles), `todos` (todo_list's todos or null), `issues` (issue_counts() or null),
+ * `onSelect(groupId, tabId, paneId|null)`, `onIssues(tabId)`. An agent pane's 「하는 일」 is a dim
+ * line under its name (cut with 「…」 by CSS, the whole text in its title). A tab with open issues
+ * shows `⏳N` after its name; pressing it opens that tab's issue list instead of selecting the tab.
  */
 export function renderSidebar(el, ws, ctx) {
   const ul = document.createElement('ul');
   ul.className = 'tree';
-  for (const g of sidebarTree(ws, ctx.board ?? null)) {
+  for (const g of sidebarTree(ws, ctx.board ?? null, ctx.todos ?? null, ctx.issues ?? null)) {
     const gl = item(ul, 'tree-group', g.name, g.focused);
     const tul = document.createElement('ul');
     gl.appendChild(tul);
@@ -164,14 +211,40 @@ export function renderSidebar(el, ws, ctx) {
         e.preventDefault();
         ctx.onSelect(g.id, t.id, null);
       });
+      const mark = issueMark(t.issues);
+      if (mark) {
+        const n = document.createElement('span');
+        n.className = 'tree-issues';
+        const parts = splitGlyph(mark);
+        if (parts) setIcon(n, parts[0], parts[1]);
+        else n.textContent = mark;
+        n.title = issueMarkTitle(t.issues);
+        n.addEventListener('mousedown', (e) => {
+          e.preventDefault();
+          e.stopPropagation(); // the list, not the tab selection
+          if (ctx.onIssues) ctx.onIssues(t.id);
+        });
+        tl.firstChild.appendChild(n);
+      }
       const pul = document.createElement('ul');
       tl.appendChild(pul);
       for (const p of t.panes) {
-        const pl = item(pul, 'tree-pane', p.symbol ? `${p.symbol} ${p.name}` : p.name, false);
-        pl.firstChild.addEventListener('mousedown', (e) => {
+        const pl = item(pul, 'tree-pane', p.name, false);
+        // the mark as an icon coloured by its state (icons.js TONES), the name after it
+        if (p.symbol) setIcon(pl.firstChild, p.symbol, ` ${p.name}`, { tone: true });
+        const select = (e) => {
           e.preventDefault();
           ctx.onSelect(g.id, t.id, p.id);
-        });
+        };
+        pl.firstChild.addEventListener('mousedown', select);
+        if (p.doing) {
+          const d = document.createElement('span');
+          d.className = 'tree-doing';
+          d.textContent = p.doing;
+          d.title = p.doing;
+          d.addEventListener('mousedown', select);
+          pl.appendChild(d);
+        }
       }
     }
   }

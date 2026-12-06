@@ -32,6 +32,37 @@ const INPUT_EMIT_EVERY: Duration = Duration::from_secs(1);
 pub type ClientId = u64;
 pub type StatusFn = Arc<dyn Fn() + Send + Sync>;
 
+/// Where a client or an input came from (JSON `"app"` | `"local"` | `"tunnel"` | `"tailnet"`):
+/// this PC's app window, a browser on this PC (127.0.0.1), the tunnel port (「SSH 터널」, plan
+/// 261204 §4.4) or Tailscale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    App,
+    Local,
+    Tunnel,
+    Tailnet,
+}
+
+/// A client's or an input's origin as this PC shows it: the path and, over Tailscale, the login.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Who {
+    pub via: Source,
+    pub login: Option<String>,
+}
+
+impl Who {
+    pub fn local() -> Self {
+        Who { via: Source::Local, login: None }
+    }
+    pub fn tunnel() -> Self {
+        Who { via: Source::Tunnel, login: None }
+    }
+    pub fn tailnet(login: &str) -> Self {
+        Who { via: Source::Tailnet, login: Some(login.to_string()) }
+    }
+}
+
 #[derive(Debug)]
 pub enum Outgoing {
     Text(String),
@@ -45,6 +76,7 @@ pub struct ClientInfo {
     pub id: ClientId,
     pub login: Option<String>,
     pub since: String,
+    pub via: Source,
 }
 
 #[derive(Serialize)]
@@ -86,6 +118,8 @@ struct Inner {
     clients: HashMap<ClientId, Client>,
     subs: HashMap<String, BTreeSet<ClientId>>,
     input_at: Option<String>,
+    /// Where the last remote input came from (「원격 입력 중 · SSH 터널」).
+    input_from: Option<Who>,
     input_emitted: Option<Instant>,
 }
 
@@ -95,6 +129,8 @@ pub struct RemoteHub {
     next: AtomicU64,
     instance: String,
     listener: Mutex<Option<StatusFn>>,
+    /// Who typed where (plan 261204 §4.5) — the app window's input too, so it lives here.
+    input_log: super::inputlog::InputLog,
 }
 
 impl Default for RemoteHub {
@@ -121,6 +157,7 @@ impl RemoteHub {
             next: AtomicU64::new(1),
             instance: b.iter().map(|x| format!("{x:02x}")).collect(),
             listener: Mutex::new(None),
+            input_log: super::inputlog::InputLog::new(),
         }
     }
 
@@ -129,11 +166,17 @@ impl RemoteHub {
         &self.instance
     }
 
+    pub fn input_log(&self) -> &super::inputlog::InputLog {
+        &self.input_log
+    }
+
     pub fn set_status_listener(&self, f: StatusFn) {
         *self.listener.lock().unwrap() = Some(f);
     }
 
-    fn notify_status(&self) {
+    /// Call the status listener (outside every lock): clients came or went, input arrived, or —
+    /// from the tunnel's watcher — the tunnel program ended by itself.
+    pub fn notify_status(&self) {
         let f = self.listener.lock().unwrap().clone();
         if let Some(f) = f {
             f();
@@ -158,7 +201,8 @@ impl RemoteHub {
     }
 
     /// A new client; its queue starts with `hello`.
-    pub fn register(&self, login: Option<String>) -> Result<Registration, String> {
+    pub fn register(&self, who: Who) -> Result<Registration, String> {
+        let Who { via, login } = who;
         let reg = {
             let mut g = self.inner.lock().unwrap();
             if g.clients.len() >= MAX_CLIENTS {
@@ -169,7 +213,7 @@ impl RemoteHub {
             let kill = Arc::new(Notify::new());
             let hello = serde_json::json!({"t": "hello", "instance": self.instance, "login": login}).to_string();
             let _ = tx.try_send(Outgoing::Text(hello)); // empty queue
-            g.clients.insert(id, Client { info: ClientInfo { id, login, since: now_rfc3339() }, tx, kill: kill.clone() });
+            g.clients.insert(id, Client { info: ClientInfo { id, login, since: now_rfc3339(), via }, tx, kill: kill.clone() });
             self.recount(&g);
             Registration { id, rx, kill }
         };
@@ -200,6 +244,10 @@ impl RemoteHub {
 
     pub fn input_at(&self) -> Option<String> {
         self.inner.lock().unwrap().input_at.clone()
+    }
+
+    pub fn input_from(&self) -> Option<Who> {
+        self.inner.lock().unwrap().input_from.clone()
     }
 
     pub fn send(&self, id: ClientId, msg: Outgoing) -> bool {
@@ -290,10 +338,11 @@ impl RemoteHub {
     }
 
     /// A remote 「변경」 action arrived (spec §9.2): remembered; the listener at most once a second.
-    pub fn note_input(&self) {
+    pub fn note_input(&self, who: &Who) {
         let due = {
             let mut g = self.inner.lock().unwrap();
             g.input_at = Some(now_rfc3339());
+            g.input_from = Some(who.clone());
             let now = Instant::now();
             let due = g.input_emitted.is_none_or(|t| now.duration_since(t) >= INPUT_EMIT_EVERY);
             if due {
@@ -330,14 +379,17 @@ mod tests {
     #[test]
     fn hello_first_then_events_to_every_client() {
         let hub = RemoteHub::new();
-        let mut a = hub.register(None).unwrap();
-        let mut b = hub.register(Some("me@example.com".into())).unwrap();
+        let mut a = hub.register(Who::local()).unwrap();
+        let mut b = hub.register(Who::tailnet("me@example.com")).unwrap();
         hub.event("inbox-changed", &serde_json::json!({"version": 3}));
         let ta = texts(&mut a.rx);
         assert!(ta[0].contains("\"t\":\"hello\"") && ta[0].contains(hub.instance()), "{ta:?}");
         assert_eq!(ta[1], r#"{"t":"event","name":"inbox-changed","payload":{"version":3}}"#);
         let tb = texts(&mut b.rx);
         assert!(tb[0].contains("\"login\":\"me@example.com\""));
+        let vias: Vec<(Source, Option<String>)> = hub.clients().into_iter().map(|c| (c.via, c.login)).collect();
+        assert!(vias.contains(&(Source::Local, None)) && vias.contains(&(Source::Tailnet, Some("me@example.com".into()))), "{vias:?}");
+        assert_eq!(serde_json::to_value(Source::Tunnel).unwrap(), "tunnel");
         assert_eq!(tb[1], ta[1]);
     }
 
@@ -352,8 +404,8 @@ mod tests {
     #[test]
     fn output_goes_only_to_subscribers() {
         let hub = RemoteHub::new();
-        let mut a = hub.register(None).unwrap();
-        let mut b = hub.register(None).unwrap();
+        let mut a = hub.register(Who::local()).unwrap();
+        let mut b = hub.register(Who::local()).unwrap();
         texts(&mut a.rx); // hello
         texts(&mut b.rx);
         hub.subscribe_for_test(a.id, "p1");
@@ -370,8 +422,8 @@ mod tests {
     #[test]
     fn full_queue_kicks_only_that_client() {
         let hub = RemoteHub::new();
-        let slow = hub.register(None).unwrap();
-        let mut fast = hub.register(None).unwrap();
+        let slow = hub.register(Who::local()).unwrap();
+        let mut fast = hub.register(Who::local()).unwrap();
         for i in 0..QUEUE_CAP + 10 {
             hub.event("e", &i);
             texts(&mut fast.rx);
@@ -384,16 +436,16 @@ mod tests {
     #[test]
     fn client_limit() {
         let hub = RemoteHub::new();
-        let keep: Vec<_> = (0..MAX_CLIENTS).map(|_| hub.register(None).unwrap()).collect();
-        assert!(hub.register(None).is_err());
+        let keep: Vec<_> = (0..MAX_CLIENTS).map(|_| hub.register(Who::local()).unwrap()).collect();
+        assert!(hub.register(Who::local()).is_err());
         hub.unregister(keep[0].id);
-        assert!(hub.register(None).is_ok());
+        assert!(hub.register(Who::local()).is_ok());
     }
 
     #[test]
     fn close_all_sends_close_and_forgets_everyone() {
         let hub = RemoteHub::new();
-        let mut a = hub.register(None).unwrap();
+        let mut a = hub.register(Who::local()).unwrap();
         hub.subscribe_for_test(a.id, "p1");
         hub.close_all(1001, "원격 접속이 꺼졌습니다");
         assert_eq!(hub.client_count(), 0);
@@ -411,10 +463,11 @@ mod tests {
         hub.set_status_listener(Arc::new(move || {
             n2.fetch_add(1, Ordering::SeqCst);
         }));
-        let a = hub.register(None).unwrap();
-        hub.note_input();
-        hub.note_input(); // within 1 s: no second call
+        let a = hub.register(Who::local()).unwrap();
+        hub.note_input(&Who::local());
+        hub.note_input(&Who::tunnel()); // within 1 s: no second call
         assert!(hub.input_at().is_some());
+        assert_eq!(hub.input_from(), Some(Who::tunnel()), "the last input's origin");
         hub.unregister(a.id);
         assert_eq!(n.load(Ordering::SeqCst), 3);
     }

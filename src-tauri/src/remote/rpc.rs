@@ -48,6 +48,8 @@ pub const TABLE: &[(&str, Rule)] = &[
     ("app_exit", r(D, false)),
     ("inbox_list", r(O, false)),
     ("board_status", r(O, false)),
+    // this PC's theme for new Claude panes: a phone's theme is its own (plan 261202 §5)
+    ("term_theme_set", r(D, false)),
     ("inbox_mark_read", r(O, true)),
     ("inbox_mark_unread", r(O, true)),
     ("inbox_confirm_done", r(O, true)),
@@ -58,12 +60,19 @@ pub const TABLE: &[(&str, Rule)] = &[
     ("todo_change", r(O, true)),
     ("inbox_request_issue", r(O, true)),
     ("inbox_issue_files", r(C, false)),
+    // sidebar issues (plan 261206): read-only, like inbox_issue_files
+    ("issue_counts", r(C, false)),
+    ("issue_list", r(C, false)),
+    ("issue_view_files", r(C, false)),
     ("doc_read", r(C, false)),
-    ("doc_list_md", r(C, false)),
+    ("doc_list", r(C, false)),
+    ("doc_complete", r(C, false)),
+    ("path_probe", r(C, false)),
     ("doc_watch", r(C, false)),
     ("doc_unwatch", r(O, false)),
     ("doc_open_url", r(D, false)),
     ("doc_image", r(C, false)),
+    ("view_image", r(C, false)),
     ("memo_read", r(C, false)),
     ("memo_save", r(C, true)),
     ("memo_settings", r(O, false)),
@@ -77,6 +86,9 @@ pub const TABLE: &[(&str, Rule)] = &[
     ("remote_set", r(D, false)),
     ("remote_token", r(D, false)),
     ("remote_token_reset", r(D, false)),
+    ("remote_start_on_set", r(D, false)),
+    // read-only, answered by the connection from the hub (ws.rs) — plan 261204 §4.5
+    ("remote_input_log", r(O, false)),
 ];
 
 pub fn lookup(cmd: &str) -> Option<Rule> {
@@ -137,17 +149,26 @@ pub fn dispatch(state: &AppState, cmd: &str, args: &Value) -> Result<Value, Valu
         "todo_change" => res(crate::todo_change_in(state, &arg::<String>(args, "id")?, &arg::<String>(args, "action")?)),
         "inbox_request_issue" => res(bridge::relay_issue_request(state, &arg::<String>(args, "id")?)),
         "inbox_issue_files" => res(crate::inbox_issue_files_in(state, &arg::<String>(args, "id")?)),
+        "issue_counts" => ok(crate::issue_counts_in(state)),
+        "issue_list" => res(crate::issue_list_in(state, &arg::<String>(args, "tabId")?)),
+        "issue_view_files" => res(crate::issue_view_files_in(state, &arg::<String>(args, "tabId")?, &arg::<String>(args, "id")?)),
         "doc_read" => res(docs::read_doc(&crate::workspace_root(state), &arg::<String>(args, "path")?)),
-        "doc_list_md" => {
-            let q: Option<String> = arg(args, "query")?;
-            ok(docs::list_md(&crate::workspace_root(state), q.as_deref(), docs::LIST_MAX))
+        "doc_list" => {
+            let tab: Option<String> = arg(args, "tab")?;
+            ok(crate::doc_list_in(state, tab.as_deref()))
         }
+        "doc_complete" => {
+            let tab: Option<String> = arg(args, "tab")?;
+            ok(crate::doc_complete_in(state, tab.as_deref(), &arg::<String>(args, "text")?))
+        }
+        "path_probe" => ok(crate::path_probe_in(state, &arg::<String>(args, "paneId")?, &arg::<Vec<String>>(args, "cands")?)),
         "doc_watch" => res(crate::doc_watch_blocking(state, arg(args, "paneId")?, arg(args, "path")?)),
         "doc_unwatch" => {
             state.docs.unwatch(&arg::<String>(args, "paneId")?);
             Ok(Value::Null)
         }
         "doc_image" => res(docs::read_image(&crate::workspace_root(state), &arg::<String>(args, "doc")?, &arg::<String>(args, "src")?)),
+        "view_image" => res(docs::read_view_image(&crate::workspace_root(state), &arg::<String>(args, "path")?)),
         "memo_read" => res(crate::memo_read_in(state)),
         "memo_save" => res(crate::memo_save_in(state, &arg::<String>(args, "text")?)),
         "memo_settings" => ok(state.loaded.read().unwrap().config.memo.clone()),
@@ -194,15 +215,28 @@ mod tests {
         let denied: Vec<&str> = TABLE.iter().filter(|(_, r)| r.kind == Kind::Deny).map(|(n, _)| *n).collect();
         assert_eq!(
             denied,
-            ["pty_resize", "app_exit", "inbox_add_files", "doc_open_url", "autostart_set", "remote_get", "remote_set", "remote_token", "remote_token_reset"]
+            ["pty_resize", "app_exit", "term_theme_set", "inbox_add_files", "doc_open_url", "autostart_set", "remote_get", "remote_set", "remote_token", "remote_token_reset", "remote_start_on_set"]
         );
         assert_eq!(deny_message("app_exit"), "원격에서는 할 수 없는 동작입니다: app_exit");
         assert_eq!(unknown_message("inbox_get"), "알 수 없는 명령입니다: inbox_get");
         assert!(lookup("inbox_get").is_none(), "registered but unused by api.js: not remote");
         assert!(lookup("ws_command").unwrap().mutating);
         assert!(!lookup("ws_snapshot").unwrap().mutating);
-        assert_eq!(lookup("doc_list_md").unwrap().kind, Kind::Concurrent);
+        assert_eq!(lookup("doc_list").unwrap().kind, Kind::Concurrent);
+        assert_eq!(lookup("doc_complete").unwrap().kind, Kind::Concurrent);
+        assert!(lookup("doc_list_md").is_none(), "the old name is gone");
         assert_eq!(lookup("pty_attach").unwrap().kind, Kind::Terminal);
+    }
+
+    /// Sidebar issues (plan 261206 사이드바 이슈): the three list commands are read-only and run
+    /// on their own blocking thread, like inbox_issue_files; they are real Tauri commands.
+    #[test]
+    fn issue_list_commands_are_concurrent_and_read_only() {
+        let lib = read("src/lib.rs");
+        for n in ["issue_counts", "issue_list", "issue_view_files"] {
+            assert_eq!(lookup(n), Some(r(C, false)), "{n}");
+            assert!(lib.contains(&format!("async fn {n}(app: AppHandle")), "{n} runs off the UI thread");
+        }
     }
 
     /// 할일 칸 s·b·c (2026-12-02 todo-actions §3): Ordered like the inbox c·d, and it shows

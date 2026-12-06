@@ -4,6 +4,9 @@
 //! (`waiting`), and only the user's word (the dispatcher's MCP tools, `todo_ops`) starts,
 //! holds, resumes or ends it; the inbox's 완료 확인 may end an item's todos
 //! (`bridge::confirm_done`). The applet reads `todo_list` again on `todo-changed`.
+//! When the 진행 todo ends or leaves the list (done, removed, its item closed or deleted), the
+//! 보류 one held last goes 진행 again under the same lock (자동 재개, 2026-12-06 — [`resume_after`]).
+//! A todo without an owner is 「개인」 ([`Todo::is_personal`]): no inbox item, nobody told.
 //! Locks: `inner` is a leaf except `inner -> emit_lock` (as the inbox): a change writes the file
 //! and bumps `version` under `inner`, takes `emit_lock`, releases `inner`, then notifies.
 //! A file that does not parse is moved to `todo.json.bak` at load (startup error, empty list); if
@@ -68,6 +71,12 @@ impl Todo {
     /// list (a waiting todo was never sent). 「완료」 goes from any state (`todo_ops::done`).
     pub fn is_underway(&self) -> bool {
         matches!(self.state, TodoState::Active | TodoState::Held)
+    }
+
+    /// 「개인」 (2026-12-06): added without an owner (`owner` and `item` empty) — the user's own
+    /// work, so no inbox item, no Manager check and no notice (`todo_ops`).
+    pub fn is_personal(&self) -> bool {
+        self.owner.trim().is_empty()
     }
 }
 
@@ -326,6 +335,22 @@ impl TodoStore {
         Ok(r)
     }
 
+    /// [`Self::mutate`] for a change that may end or take out the 진행 todo (done, remove, its
+    /// inbox item closed or deleted): afterwards, under the same lock, [`resume_after`] — the one
+    /// place of the 자동 재개 rule (T1, 2026-12-06). The second value is the todo it resumed.
+    fn mutate_ending<R>(
+        &self,
+        now: DateTime<Local>,
+        f: impl FnOnce(&mut TodoFile) -> Result<(R, bool), String>,
+    ) -> Result<(R, Option<Todo>), String> {
+        self.mutate(|file| {
+            let was = file.todos.iter().find(|t| t.state == TodoState::Active).map(|t| t.id.clone());
+            let (r, changed) = f(file)?;
+            let resumed = if changed { resume_after(file, was.as_deref(), now) } else { None };
+            Ok(((r, resumed), changed))
+        })
+    }
+
     fn publish(&self, mut g: MutexGuard<'_, Inner>) {
         g.version += 1;
         let v = g.version;
@@ -382,9 +407,10 @@ impl TodoStore {
         })
     }
 
-    /// 대기·진행·보류 → 완료 (`todo_done`): an open hold is settled, `ended` = now.
-    pub fn done(&self, id: &str, now: DateTime<Local>) -> Result<Todo, String> {
-        self.mutate(|f| {
+    /// 대기·진행·보류 → 완료 (`todo_done`): an open hold is settled, `ended` = now. The second
+    /// value: the 보류 todo that went 진행 because this one was the 진행 one ([`resume_after`]).
+    pub fn done(&self, id: &str, now: DateTime<Local>) -> Result<(Todo, Option<Todo>), String> {
+        self.mutate_ending(now, |f| {
             let t = f.todos.iter_mut().find(|t| t.id == id).ok_or_else(|| not_found(id))?;
             if t.state == TodoState::Done {
                 return Err(finished(id));
@@ -451,16 +477,18 @@ impl TodoStore {
         })
     }
 
-    pub fn remove(&self, id: &str) -> Result<Todo, String> {
-        self.mutate(|f| {
+    /// Out of the list (`todo_remove`); the second value as [`Self::done`].
+    pub fn remove(&self, id: &str, now: DateTime<Local>) -> Result<(Todo, Option<Todo>), String> {
+        self.mutate_ending(now, |f| {
             let idx = f.todos.iter().position(|t| t.id == id).ok_or_else(|| not_found(id))?;
             Ok((f.todos.remove(idx), true))
         })
     }
 
-    /// The inbox item `item` was deleted: all its todos (done ones too) out, in their order.
-    pub fn remove_item(&self, item: &str) -> Result<Vec<Todo>, String> {
-        self.mutate(|f| {
+    /// The inbox item `item` was deleted: all its todos (done ones too) out, in their order; the
+    /// second value as [`Self::done`].
+    pub fn remove_item(&self, item: &str, now: DateTime<Local>) -> Result<(Vec<Todo>, Option<Todo>), String> {
+        self.mutate_ending(now, |f| {
             let (gone, keep): (Vec<Todo>, Vec<Todo>) = std::mem::take(&mut f.todos).into_iter().partition(|t| t.item == item);
             f.todos = keep;
             let changed = !gone.is_empty();
@@ -479,9 +507,10 @@ impl TodoStore {
 
     /// The user confirmed `item` done in the inbox (`bridge::confirm_done`, policy
     /// `todo_ops::CONFIRM_ENDS_TODOS` — its only caller): every open todo of the item, waiting
-    /// ones too, ends now. A Manager's close proposal changes no todo.
-    pub fn finish_item(&self, item: &str, now: DateTime<Local>) -> Result<Vec<Todo>, String> {
-        self.mutate(|f| {
+    /// ones too, ends now. A Manager's close proposal changes no todo. The second value as
+    /// [`Self::done`] (another item's 보류 todo, when this item's 진행 one ended).
+    pub fn finish_item(&self, item: &str, now: DateTime<Local>) -> Result<(Vec<Todo>, Option<Todo>), String> {
+        self.mutate_ending(now, |f| {
             let mut ended = Vec::new();
             for t in f.todos.iter_mut().filter(|t| t.item == item && t.is_open()) {
                 end(t, now);
@@ -517,6 +546,30 @@ fn end(t: &mut Todo, now: DateTime<Local>) {
     settle(t, now);
     t.state = TodoState::Done;
     t.ended = Some(stamp(now));
+}
+
+/// 자동 재개 (T1, 2026-12-06 — the user's 「끼어든 일을 끝내면 하던 일로 돌아간다」): `was`, the
+/// todo that was 진행 before a change, is now done or gone and nothing else is 진행 → the 보류
+/// todo held last (latest `heldSince`; equal ones: the first in list order) goes 진행 again, its
+/// hold settled. Nothing when `was` is still open (it was held, not ended) or none is held. Under
+/// the store lock; nobody is told (보류·재개 are the user's own record).
+fn resume_after(f: &mut TodoFile, was: Option<&str>, now: DateTime<Local>) -> Option<Todo> {
+    let was = was?;
+    if f.todos.iter().any(|t| t.state == TodoState::Active || (t.id == was && t.is_open())) {
+        return None;
+    }
+    let held_at = |t: &Todo| t.held_since.as_deref().and_then(parse).map(|d| d.timestamp_millis());
+    let mut pick: Option<(usize, Option<i64>)> = None;
+    for (i, t) in f.todos.iter().enumerate().filter(|(_, t)| t.state == TodoState::Held) {
+        let at = held_at(t);
+        if pick.is_none_or(|(_, best)| at > best) {
+            pick = Some((i, at));
+        }
+    }
+    let t = &mut f.todos[pick?.0];
+    settle(t, now);
+    t.state = TodoState::Active;
+    Some(t.clone())
 }
 
 /// (`t`, its position among the open todos, their number) — `t` must be open and in `f`.
@@ -613,28 +666,25 @@ pub fn item_deleted_message(it: &crate::inbox::InboxItem, cancelled: &[Todo]) ->
     m
 }
 
+/// What the owner Manager hears besides the start and 「먼저」. Hold and resume are not told
+/// (2026-12-06): they are the user's own focus record and the Manager keeps working.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Notice {
-    Hold,
-    Resume,
     Cancel,
     Done,
 }
 
-/// → the owner Manager: `todo_hold` / `todo_resume` / `todo_remove`·`todo_clear` of an underway
-/// (진행·보류) todo, one line; `todo_done` from any state (완료 = 종료, Q2), with a second line
-/// that tells it to tidy up.
+/// → the owner Manager: `todo_remove`·`todo_clear` of an underway (진행·보류) todo, one line;
+/// `todo_done` from any state (완료 = 종료, Q2), with a second line that tells it to tidy up.
 pub fn notice_message(n: Notice, t: &Todo) -> String {
     let w = match n {
-        Notice::Hold => "보류",
-        Notice::Resume => "재개",
         Notice::Cancel => "취소",
         Notice::Done => "완료",
     };
     let head = format!("[AgentBoard] 할일 {w} — 항목 {}: {}", t.item, one_line(&t.title));
     match n {
         Notice::Done => format!("{head}\n사용자가 이 할일을 완료로 처리했다. 마무리 정리하고, 항목 전체가 끝났으면 inbox_propose_close."),
-        _ => head,
+        Notice::Cancel => head,
     }
 }
 
@@ -722,8 +772,8 @@ mod tests {
         assert_eq!(elapsed_ms(&back, at(11, 0)), 5_400_000);
         // held at the end: the open hold is settled into heldMs
         s.hold("t1", at(11, 0)).unwrap();
-        let done = s.finish_item("i1", at(11, 30)).unwrap();
-        assert_eq!(done.len(), 1);
+        let (done, resumed) = s.finish_item("i1", at(11, 30)).unwrap();
+        assert_eq!((done.len(), resumed), (1, None), "held, not 진행: nothing to resume");
         let t = s.get("t1").unwrap();
         assert_eq!((t.state, t.held_ms, t.held_since.clone(), t.ended.clone()), (TodoState::Done, 3_600_000, None, Some(stamp(at(11, 30)))));
         assert_eq!(elapsed_ms(&t, at(15, 0)), 5_400_000, "fixed once done");
@@ -744,13 +794,13 @@ mod tests {
         s.start("t2", at(9, 10), false).unwrap();
         s.hold("t2", at(9, 20)).unwrap();
         s.start("t1", at(9, 30), false).unwrap();
-        let ended: Vec<String> = s.finish_item("X", at(10, 0)).unwrap().into_iter().map(|t| t.id).collect();
+        let ended: Vec<String> = s.finish_item("X", at(10, 0)).unwrap().0.into_iter().map(|t| t.id).collect();
         assert_eq!(ended, ["t1", "t2", "t4"]);
         let t4 = s.get("t4").unwrap();
         assert_eq!((t4.state, t4.started.clone(), t4.ended.clone()), (TodoState::Done, None, Some(stamp(at(10, 0)))));
         assert_eq!(elapsed_ms(&t4, at(11, 0)), 0);
         assert_eq!(s.get("t3").unwrap().state, TodoState::Waiting);
-        assert!(s.finish_item("X", at(11, 0)).unwrap().is_empty(), "again: nothing left to end");
+        assert!(s.finish_item("X", at(11, 0)).unwrap().0.is_empty(), "again: nothing left to end");
     }
 
     /// Contract §1: 대기 → 진행 (todo_start) ⇄ 보류 → 완료 (todo_done), refusals change nothing.
@@ -774,15 +824,15 @@ mod tests {
         assert_eq!(s.start("t2", at(9, 31), false).unwrap_err(), "보류 중인 할일입니다 — todo_resume으로 재개하세요: t2");
         assert!(s.start("nope", at(9, 31), false).unwrap_err().contains("찾을 수 없습니다"));
         // done from held: the hold settles, elapsed fixed
-        let t = s.done("t2", at(10, 0)).unwrap();
+        let t = s.done("t2", at(10, 0)).unwrap().0;
         assert_eq!((t.state, t.held_ms, t.held_since.clone(), t.ended.clone()), (TodoState::Done, 1_800_000, None, Some(stamp(at(10, 0)))));
         assert_eq!(elapsed_ms(&t, at(12, 0)), 1_800_000);
         // done straight from waiting: no start, elapsed 0
-        let t = s.done("t1", at(10, 0)).unwrap();
+        let t = s.done("t1", at(10, 0)).unwrap().0;
         assert_eq!((t.state, t.started.clone()), (TodoState::Done, None));
         // done from active
         s.start("t3", at(10, 0), false).unwrap();
-        assert_eq!(s.done("t3", at(11, 0)).unwrap().ended, Some(stamp(at(11, 0))));
+        assert_eq!(s.done("t3", at(11, 0)).unwrap().0.ended, Some(stamp(at(11, 0))));
         // a done todo refuses everything
         for e in [s.start("t1", at(12, 0), false).unwrap_err(), s.done("t1", at(12, 0)).unwrap_err(), s.hold("t1", at(12, 0)).unwrap_err()] {
             assert_eq!(e, "끝난 할일입니다: t1");
@@ -817,10 +867,9 @@ mod tests {
         // its own state is refused first (이미 진행 중 / 보류 중 …)
         assert_eq!(s.start("t2", at(9, 21), false).unwrap_err(), "이미 진행 중인 할일입니다: t2");
         assert_eq!(s.start("t1", at(9, 21), false).unwrap_err(), "보류 중인 할일입니다 — todo_resume으로 재개하세요: t1");
-        // once it is done, the held one resumes
-        s.done("t2", at(9, 30)).unwrap();
-        let r = s.resume("t1", at(9, 40), false).unwrap();
-        assert_eq!((r.todo.state, r.todo.held_ms, r.held.len()), (TodoState::Active, 1_800_000, 0));
+        // once it is done, the held one comes back by itself (자동 재개, held 9:10 → 9:30)
+        let r = s.done("t2", at(9, 30)).unwrap().1.expect("t1 resumed");
+        assert_eq!((r.id.as_str(), r.state, r.held_ms, r.held_since.clone()), ("t1", TodoState::Active, 1_200_000, None));
         assert_eq!(s.active().map(|t| t.id), Some("t1".into()));
     }
 
@@ -844,6 +893,90 @@ mod tests {
         assert_eq!((r.todo.state, r.todo.held_ms), (TodoState::Active, 1_800_000));
         assert_eq!(r.held.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["t2"]);
         assert_eq!(s.get("t2").unwrap().state, TodoState::Held);
+    }
+
+    /// 자동 재개 (T1, 2026-12-06): when the 진행 todo is done, the 보류 one held last (latest
+    /// heldSince) goes 진행 — its hold settled — and the others stay held; one at a time.
+    #[test]
+    fn done_of_the_active_todo_resumes_the_one_held_last() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, last) = store(d.path());
+        for t in ["a", "b", "c"] {
+            s.add(new(t, "billing", "X"), false, at(8, 0)).unwrap();
+        }
+        s.start("t1", at(9, 0), false).unwrap();
+        s.hold("t1", at(9, 10)).unwrap();
+        s.start("t2", at(9, 20), false).unwrap();
+        s.hold("t2", at(9, 30)).unwrap();
+        s.start("t3", at(9, 40), false).unwrap();
+        let v = last.load(Ordering::SeqCst);
+        let (t3, resumed) = s.done("t3", at(10, 0)).unwrap();
+        assert_eq!(t3.state, TodoState::Done);
+        let r = resumed.expect("t2 was held last");
+        assert_eq!((r.id.as_str(), r.state, r.held_ms, r.held_since.clone()), ("t2", TodoState::Active, 1_800_000, None));
+        assert_eq!(last.load(Ordering::SeqCst), v + 1, "one change, one todo-changed");
+        assert_eq!(s.get("t1").unwrap().state, TodoState::Held, "the older hold stays");
+        // on disk as well
+        let (again, _) = store(d.path());
+        assert_eq!(again.get("t2").unwrap().state, TodoState::Active);
+        // the next one: t2 done → t1 (held 9:10 → 10:30)
+        let r = s.done("t2", at(10, 30)).unwrap().1.expect("t1");
+        assert_eq!((r.id.as_str(), r.held_ms), ("t1", 4_800_000));
+        // nothing held any more: nothing resumes
+        assert_eq!(s.done("t1", at(11, 0)).unwrap().1, None);
+        assert_eq!(s.active(), None);
+    }
+
+    /// Only the 진행 todo ending starts it: a waiting or held one done, a hold, a waiting one
+    /// removed change nothing else; removing the 진행 one and an inbox item closed or deleted
+    /// with it do resume; equal hold times go to the first in list order.
+    #[test]
+    fn only_the_active_todo_ending_resumes_and_every_way_counts() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        for (t, item) in [("a", "X"), ("b", "Y"), ("c", "Z"), ("w", "W"), ("w2", "W")] {
+            s.add(new(t, "billing", item), false, at(8, 0)).unwrap();
+        }
+        // t1, t2 held at the same minute; t3 active
+        s.start("t1", at(9, 0), false).unwrap();
+        s.hold("t1", at(9, 10)).unwrap();
+        s.start("t2", at(9, 11), false).unwrap();
+        s.hold("t2", at(9, 10)).unwrap();
+        // a hold of the 진행 one is not an end: nothing resumes, t2 stays held
+        assert_eq!(s.get("t2").unwrap().state, TodoState::Held);
+        s.start("t3", at(9, 20), false).unwrap();
+        assert_eq!(s.done("t4", at(9, 30)).unwrap().1, None, "a waiting one done");
+        assert_eq!(s.remove("t5", at(9, 30)).unwrap().1, None, "a waiting one removed");
+        assert_eq!(s.active().map(|t| t.id), Some("t3".into()));
+        // removing the 진행 one: the tie goes to t1 (first in list order)
+        assert_eq!(s.remove("t3", at(9, 40)).unwrap().1.map(|t| t.id), Some("t1".into()));
+        // a held one done: nothing resumes (t1 still 진행)
+        assert_eq!(s.done("t2", at(9, 45)).unwrap().1, None);
+        // the inbox item of the 진행 one closed: another item's held todo comes back
+        s.add(new("e", "billing", "E"), false, at(9, 50)).unwrap(); // t6
+        s.hold("t1", at(9, 50)).unwrap();
+        s.start("t6", at(9, 51), false).unwrap();
+        let (ended, resumed) = s.finish_item("E", at(10, 0)).unwrap();
+        assert_eq!((ended.len(), resumed.map(|t| t.id)), (1, Some("t1".to_string())));
+        // … and deleted
+        s.add(new("f", "billing", "F"), false, at(10, 5)).unwrap(); // t7
+        s.hold("t1", at(10, 5)).unwrap();
+        s.start("t7", at(10, 6), false).unwrap();
+        let (gone, resumed) = s.remove_item("F", at(10, 10)).unwrap();
+        assert_eq!((gone.len(), resumed.map(|t| t.id)), (1, Some("t1".to_string())));
+        // a failed change resumes nothing
+        assert!(s.done("nope", at(10, 20)).is_err());
+        assert_eq!(s.active().map(|t| t.id), Some("t1".into()));
+    }
+
+    #[test]
+    fn a_todo_without_an_owner_is_personal() {
+        let mut t = sample();
+        assert!(!t.is_personal());
+        for owner in ["", "  "] {
+            t.owner = owner.into();
+            assert!(t.is_personal(), "{owner:?}");
+        }
     }
 
     /// The installed v1 shape (contract §4 sample): no `format`, no `added`, every todo had
@@ -939,10 +1072,10 @@ mod tests {
         s.add(new("c", "billing", "X"), false, at(9, 0)).unwrap();
         s.finish_item("X", at(10, 0)).unwrap();
         s.add(new("d", "billing", "X"), false, at(10, 5)).unwrap();
-        let gone: Vec<String> = s.remove_item("X").unwrap().into_iter().map(|t| t.id).collect();
+        let gone: Vec<String> = s.remove_item("X", at(11, 0)).unwrap().0.into_iter().map(|t| t.id).collect();
         assert_eq!(gone, ["t1", "t3", "t4"]);
         assert_eq!(s.list().todos.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["t2"]);
-        assert!(s.remove_item("X").unwrap().is_empty(), "again: nothing");
+        assert!(s.remove_item("X", at(11, 0)).unwrap().0.is_empty(), "again: nothing");
     }
 
     #[test]
@@ -953,8 +1086,8 @@ mod tests {
         s.add(new("b", "ops", "Y"), false, at(9, 0)).unwrap();
         s.rename_owner("billing", "billing2").unwrap();
         assert_eq!(s.get("t1").unwrap().owner, "billing2");
-        assert_eq!(s.remove("t1").unwrap().id, "t1");
-        assert!(s.remove("t1").is_err());
+        assert_eq!(s.remove("t1", at(9, 5)).unwrap().0.id, "t1");
+        assert!(s.remove("t1", at(9, 5)).is_err());
         assert_eq!(s.clear().unwrap().len(), 1);
         assert!(s.list().todos.is_empty());
         assert_eq!(s.add(new("c", "ops", "Y"), false, at(9, 0)).unwrap().0.id, "t3", "ids are never reused");
@@ -1011,8 +1144,6 @@ mod tests {
             "완료 = 종료 (Q2): two lines, the owner tidies up"
         );
         assert_eq!(first_message(&t), "[AgentBoard] 할일 먼저 — 항목 20261130-091205-a1b2: 정산 재실행 — 다른 일보다 먼저 하라.");
-        assert_eq!(notice_message(Notice::Hold, &t), "[AgentBoard] 할일 보류 — 항목 20261130-091205-a1b2: 정산 재실행");
-        assert_eq!(notice_message(Notice::Resume, &t), "[AgentBoard] 할일 재개 — 항목 20261130-091205-a1b2: 정산 재실행");
         assert_eq!(notice_message(Notice::Cancel, &t), "[AgentBoard] 할일 취소 — 항목 20261130-091205-a1b2: 정산 재실행");
     }
 

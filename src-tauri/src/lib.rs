@@ -12,6 +12,7 @@ pub mod hookcli;
 pub mod inbox;
 pub mod issues;
 pub mod launcher;
+pub mod manual;
 pub mod layout;
 pub mod mcp_tools;
 pub mod memo;
@@ -20,7 +21,10 @@ pub mod persist;
 pub mod proctree;
 pub mod profiles;
 pub mod roles;
+pub mod shelldir;
 pub mod teams;
+pub mod termtheme;
+pub mod title;
 pub mod todo;
 pub mod todo_ops;
 pub mod workspace;
@@ -136,6 +140,13 @@ pub struct AppState {
     pub docs: docs::DocWatch,
     /// Environment check probe results (Task 12, `envcheck`). Leaf locks.
     pub env: envcheck::EnvCache,
+    /// Last terminal title per pane, read from the PTY output (sidebar 「하는 일」, `title`). Leaf lock.
+    pub titles: title::Titles,
+    /// The folders shell panes report at their prompts (`shelldir`, plan 261204 §6). Leaf lock.
+    pub shell_dirs: shelldir::ShellDirs,
+    /// This PC's terminal theme for new Claude panes, and the one each pane started with
+    /// (`termtheme`, plan 261202 상태바버튼 §5). Leaf lock.
+    pub term_theme: termtheme::TermThemeState,
 }
 
 impl AppState {
@@ -189,6 +200,9 @@ impl AppState {
             trust: Mutex::new(HashMap::new()),
             docs: docs::DocWatch::new(),
             env: envcheck::EnvCache::new(),
+            titles: title::Titles::default(),
+            shell_dirs: shelldir::ShellDirs::default(),
+            term_theme: termtheme::TermThemeState::default(),
         }
     }
 }
@@ -407,9 +421,22 @@ pub(crate) fn write_raw(state: &AppState, pane: &str, bytes: &[u8]) -> Result<()
 
 /// IPC contract: user input only (`term.onData` minus terminal replies, paste, sync fan-out).
 #[tauri::command]
-fn pty_write(state: State<'_, AppState>, pane: String, data: String) -> Result<(), String> {
+fn pty_write(state: State<'_, AppState>, sink: State<'_, Arc<AppSink>>, pane: String, data: String) -> Result<(), String> {
     // real keystrokes only (R4): the bridge's PTY fallback and Task 11's quiet check use it
-    write_user(&state, &pane, data.as_bytes())
+    write_user(&state, &pane, data.as_bytes())?;
+    // the input record (plan 261204 §4.5): this PC's app window — when and where, never what
+    let src = remote::hub::Source::App;
+    sink.hub.input_log().record(src, None, Some(&pane), remote::inputlog::Kind::Input, None, || pane_label(&state, &pane));
+    Ok(())
+}
+
+/// A pane as the input record shows it: `tab/pane` (the pane name alone when they match) — not
+/// ` · `, which separates the fields of a 「최근 입력」 line.
+pub(crate) fn pane_label(state: &AppState, pane: &str) -> Option<String> {
+    let ws = state.ws.lock().unwrap();
+    let p = ws.panes.get(pane)?;
+    let tab = ws.tabs.get(&p.tab).map(|t| t.name.as_str()).unwrap_or("");
+    Some(if tab.is_empty() || tab == p.name { p.name.clone() } else { format!("{tab}/{}", p.name) })
 }
 
 /// IPC contract: terminal replies (UTF-8 bytes) and `term.onBinary` (one byte per char), as a
@@ -651,15 +678,25 @@ fn todo_list(state: State<'_, AppState>) -> todo::TodoList {
 
 /// The user starts (대기 → 진행, 보류 → 재개) / holds / finishes a todo from the 할일 applet
 /// (`action` = `start`|`hold`|`done`, 2026-12-02) — the dispatcher's todo_* rules and notices.
-/// Returns a Korean warning when the owner Manager could not be told (the change stands).
+/// Returns [`TodoChange`] (the remote client gets the same).
 #[tauri::command]
-fn todo_change(state: State<'_, AppState>, id: String, action: String) -> Result<Option<String>, String> {
+fn todo_change(state: State<'_, AppState>, id: String, action: String) -> Result<TodoChange, String> {
     todo_change_in(&state, &id, &action)
 }
 
-pub(crate) fn todo_change_in(state: &AppState, id: &str, action: &str) -> Result<Option<String>, String> {
+/// What `todo_change` hands back (2026-12-06): `warning` = a Korean reason the owner Manager could
+/// not be told (the change stands), `resumed` = the id of the 보류 todo that went 진행 again by
+/// itself because the 진행 one was finished (자동 재개). Both null when there is nothing to say.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct TodoChange {
+    pub warning: Option<String>,
+    pub resumed: Option<String>,
+}
+
+pub(crate) fn todo_change_in(state: &AppState, id: &str, action: &str) -> Result<TodoChange, String> {
     let v = todo_ops::user_change(state, id, action)?;
-    Ok(v["warning"].as_str().map(String::from))
+    let text = |k: &str| v[k].as_str().map(String::from);
+    Ok(TodoChange { warning: text("warning"), resumed: text("resumed") })
 }
 
 /// 인박스 「할일로 (i)」: record 「할일 추가 요청」 and ask the dispatcher to `todo_add`
@@ -727,6 +764,19 @@ fn board_status(state: State<'_, AppState>) -> board::BoardStatus {
     board::status(&state)
 }
 
+/// This PC's window shows terminal theme `theme` (`dark` | `light`): Claude panes started from
+/// now on get it (`termtheme`, plan 261202 상태바버튼 §5). Saved in `%APPDATA%/agentboard/ui.json`.
+/// This PC only — refused from remote clients (`remote::rpc`).
+#[tauri::command]
+fn term_theme_set(state: State<'_, AppState>, theme: String) -> Result<(), String> {
+    term_theme_set_in(&state, &theme)
+}
+
+pub(crate) fn term_theme_set_in(state: &AppState, theme: &str) -> Result<(), String> {
+    let t = termtheme::TermTheme::parse(theme).ok_or_else(|| format!("알 수 없는 테마입니다: {theme}"))?;
+    state.term_theme.set(t).map(|_| ())
+}
+
 /// `memo_read` reply: the file relative to workspaceRoot (for `doc_watch`) and its whole text.
 #[derive(Serialize)]
 struct MemoText {
@@ -781,16 +831,71 @@ async fn doc_read(app: AppHandle, path: String) -> Result<docs::DocText, String>
     .map_err(|e| format!("문서를 읽는 작업이 중단되었습니다 — {e}"))?
 }
 
-/// `.md` files under workspaceRoot (relative, `/`), excluding `.agentboard`, `node_modules`,
-/// `.git`, `target`; at most 5,000.
+/// The 「문서 열기」 list (`docs::list_docs`): documents open in panes → recently opened →
+/// the folder of tab `tab` (the focused one) → workspaceRoot breadth-first; md / txt, at most
+/// 5,000, `partial` when a walk or the cap cut it.
 #[tauri::command]
-async fn doc_list_md(app: AppHandle, query: Option<String>) -> Result<Vec<String>, String> {
+async fn doc_list(app: AppHandle, tab: Option<String>) -> Result<docs::DocList, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.try_state::<AppState>().ok_or("앱 상태가 아직 준비되지 않았습니다")?;
-        Ok(docs::list_md(&workspace_root(&state), query.as_deref(), docs::LIST_MAX))
+        Ok(doc_list_in(&state, tab.as_deref()))
     })
     .await
     .map_err(|e| format!("문서 목록 작업이 중단되었습니다 — {e}"))?
+}
+
+pub(crate) fn doc_list_in(state: &AppState, tab: Option<&str>) -> docs::DocList {
+    // ws taken and released before any file system call
+    let (open, recent, tab_dir) = {
+        let ws = state.ws.lock().unwrap();
+        let open: Vec<String> = ws
+            .panes
+            .values()
+            .filter(|p| p.kind.is_doc())
+            .filter_map(|p| p.doc_path.as_ref().map(|d| d.to_string_lossy().into_owned()))
+            .collect();
+        (open, ws.recent_docs.clone(), tab.and_then(|t| ws.tabs.get(t)).map(|t| t.workspace.clone()))
+    };
+    docs::list_docs(&workspace_root(state), tab_dir.as_deref(), &open, &recent, docs::LIST_MAX)
+}
+
+/// 「문서 열기」 path input (`docs::complete_doc`): the typed text as a document to open (md /
+/// txt, the tab's folder then workspaceRoot) and its last segment completed from one folder.
+#[tauri::command]
+async fn doc_complete(app: AppHandle, tab: Option<String>, text: String) -> Result<docs::DocComplete, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.try_state::<AppState>().ok_or("앱 상태가 아직 준비되지 않았습니다")?;
+        Ok(doc_complete_in(&state, tab.as_deref(), &text))
+    })
+    .await
+    .map_err(|e| format!("경로 완성 작업이 중단되었습니다 — {e}"))?
+}
+
+pub(crate) fn doc_complete_in(state: &AppState, tab: Option<&str>, text: &str) -> docs::DocComplete {
+    let tab_dir = {
+        let ws = state.ws.lock().unwrap();
+        tab.and_then(|t| ws.tabs.get(t)).map(|t| t.workspace.clone())
+    };
+    docs::complete_doc(&workspace_root(state), tab_dir.as_deref(), text)
+}
+
+/// Which `cands` (paths written in pane `pane_id`'s terminal) are files the preview can show
+/// (`docs::probe_paths`: the pane's working folder, then workspaceRoot; None alike for
+/// anything refused, missing or outside). Same order as `cands`.
+#[tauri::command]
+async fn path_probe(app: AppHandle, pane_id: String, cands: Vec<String>) -> Result<Vec<Option<docs::PathHit>>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.try_state::<AppState>().ok_or("앱 상태가 아직 준비되지 않았습니다")?;
+        Ok(path_probe_in(&state, &pane_id, &cands))
+    })
+    .await
+    .map_err(|e| format!("경로 확인 작업이 중단되었습니다 — {e}"))?
+}
+
+pub(crate) fn path_probe_in(state: &AppState, pane_id: &str, cands: &[String]) -> Vec<Option<docs::PathHit>> {
+    // ws taken and released before any file system call
+    let cwd = state.ws.lock().unwrap().pane_by_id(pane_id).map(|p| p.cwd.clone());
+    docs::probe_paths(&workspace_root(state), cwd.as_deref(), cands)
 }
 
 /// Watch the document a document pane shows, or the memo applet's MEMO.md (replaces the pane's
@@ -838,6 +943,19 @@ async fn doc_image(app: AppHandle, doc: String, src: String) -> Result<String, S
     })
     .await
     .map_err(|e| format!("이미지를 읽는 작업이 중단되었습니다 — {e}"))?
+}
+
+/// The picture a preview pane shows (`OpenPathSplit` with an image path) as a `data:` URL
+/// with its rel (`docs::read_view_image`: the preview path checks, the document image cap).
+/// No new HTTP path: the remote view gets the same bytes through the RPC.
+#[tauri::command]
+async fn view_image(app: AppHandle, path: String) -> Result<docs::ViewImage, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.try_state::<AppState>().ok_or("앱 상태가 아직 준비되지 않았습니다")?;
+        docs::read_view_image(&workspace_root(&state), &path)
+    })
+    .await
+    .map_err(|e| format!("그림을 읽는 작업이 중단되었습니다 — {e}"))?
 }
 
 #[tauri::command]
@@ -896,6 +1014,66 @@ pub(crate) fn inbox_issue_files_in(state: &AppState, id: &str) -> Result<docs::I
     let Some(issue) = item.issue else { return Ok(docs::IssueFiles::default()) };
     let workspace = mcp_tools::owner_workspace(state, &item.owner_name)?;
     docs::issue_files(&issues::resolve(&workspace, &issue)?)
+}
+
+/// The work folder of tab `tab_id` (ws taken and released before any file system call).
+fn tab_workspace(state: &AppState, tab_id: &str) -> Result<std::path::PathBuf, String> {
+    let ws = state.ws.lock().unwrap();
+    ws.tabs.get(tab_id).map(|t| t.workspace.clone()).ok_or_else(|| format!("탭을 찾을 수 없습니다: {tab_id}"))
+}
+
+/// Sidebar issue counts (plan 261206 사이드바 이슈 §I1·I2·I7): `{tabId: {open, hold}}` for every
+/// tab whose `issues/README.md` can be read (`issues::read_list`, cached); other tabs are left out.
+/// Runs on a blocking thread (canonicalize + README reads).
+#[tauri::command]
+async fn issue_counts(app: AppHandle) -> Result<std::collections::BTreeMap<String, issues::IssueCount>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.try_state::<AppState>().ok_or("앱 상태가 아직 준비되지 않았습니다")?;
+        Ok(issue_counts_in(&state))
+    })
+    .await
+    .map_err(|e| format!("이슈 수 세기 작업이 중단되었습니다 — {e}"))?
+}
+
+pub(crate) fn issue_counts_in(state: &AppState) -> std::collections::BTreeMap<String, issues::IssueCount> {
+    let tabs: Vec<(String, std::path::PathBuf)> = {
+        let ws = state.ws.lock().unwrap();
+        ws.tabs.iter().map(|(id, t)| (id.clone(), t.workspace.clone())).collect()
+    };
+    tabs.into_iter().filter_map(|(id, dir)| issues::read_list(&dir).ok().map(|rows| (id, issues::IssueCount::of(&rows)))).collect()
+}
+
+/// The issue list of tab `tab_id` in README order, ✅ rows included (the front filters).
+/// Runs on a blocking thread.
+#[tauri::command]
+async fn issue_list(app: AppHandle, tab_id: String) -> Result<Vec<issues::IssueRow>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.try_state::<AppState>().ok_or("앱 상태가 아직 준비되지 않았습니다")?;
+        issue_list_in(&state, &tab_id)
+    })
+    .await
+    .map_err(|e| format!("이슈 목록 작업이 중단되었습니다 — {e}"))?
+}
+
+pub(crate) fn issue_list_in(state: &AppState, tab_id: &str) -> Result<Vec<issues::IssueRow>, String> {
+    issues::read_list(&tab_workspace(state, tab_id)?)
+}
+
+/// What can be previewed of listed issue `id` of tab `tab_id` (`issues::view_files`: the README
+/// and md · txt · image files, folder opened with `issues::resolve_listed`). Runs on a blocking
+/// thread.
+#[tauri::command]
+async fn issue_view_files(app: AppHandle, tab_id: String, id: String) -> Result<issues::ViewFiles, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.try_state::<AppState>().ok_or("앱 상태가 아직 준비되지 않았습니다")?;
+        issue_view_files_in(&state, &tab_id, &id)
+    })
+    .await
+    .map_err(|e| format!("이슈 파일 목록 작업이 중단되었습니다 — {e}"))?
+}
+
+pub(crate) fn issue_view_files_in(state: &AppState, tab_id: &str, id: &str) -> Result<issues::ViewFiles, String> {
+    issues::view_files(&tab_workspace(state, tab_id)?, id)
 }
 
 /// The document watcher thread: one `poll` per second; changed panes get `doc-changed`.
@@ -973,13 +1151,20 @@ fn remote_get(srv: State<'_, remote::server::RemoteServer>) -> remote::server::R
 /// A failure to start is in the returned status's `error` (`on: false`).
 #[tauri::command]
 async fn remote_set(app: AppHandle, on: bool) -> Result<remote::server::RemoteStatus, String> {
+    remote_turn(&app, on).await
+}
+
+/// The one on/off path (plan 261204 §4.3): 「원격 접속 켜기/끄기」 (`remote_set`) and
+/// `remote.json` `startOn` at app start. The status goes to this PC's window; turning on also
+/// starts the Slack notice.
+async fn remote_turn(app: &AppHandle, on: bool) -> Result<remote::server::RemoteStatus, String> {
     let srv = app.try_state::<remote::server::RemoteServer>().ok_or("앱 상태가 아직 준비되지 않았습니다")?;
     let was_on = srv.status().on;
     let st = if on {
         let assets = app.try_state::<RemoteAssets>().ok_or("앱 상태가 아직 준비되지 않았습니다")?.0.clone();
-        srv.start(app.clone(), assets).await
+        srv.turn_on(app.clone(), assets).await
     } else {
-        srv.stop()
+        srv.turn_off()
     };
     let _ = app.emit(REMOTE_STATUS, &st);
     if on && !was_on && st.on {
@@ -991,6 +1176,23 @@ async fn remote_set(app: AppHandle, on: bool) -> Result<remote::server::RemoteSt
         });
     }
     Ok(st)
+}
+
+/// 「앱 시작 때 원격 켜기」: set `remote.json` `startOn` (only that key). This PC's window only —
+/// refused from a remote client (`remote/rpc.rs`), like every `remote_*` command.
+#[tauri::command]
+fn remote_start_on_set(app: AppHandle, srv: State<'_, remote::server::RemoteServer>, on: bool) -> Result<remote::server::RemoteStatus, String> {
+    remote::settings::set_start_on(&appdata_dir(), on)?;
+    let st = srv.status();
+    let _ = app.emit(REMOTE_STATUS, &st);
+    Ok(st)
+}
+
+/// The input record (plan 261204 §4.5), newest first: when, which pane, from where — never what.
+/// Also answered to a remote client (read-only; `remote/ws.rs`).
+#[tauri::command]
+fn remote_input_log(srv: State<'_, remote::server::RemoteServer>) -> Vec<remote::inputlog::Entry> {
+    srv.hub().input_log().recent()
 }
 
 /// The app token, shown in this PC's 「원격 접속 정보」 only.
@@ -1101,15 +1303,22 @@ pub fn run() {
             todo_list,
             todo_change,
             inbox_issue_files,
+            issue_counts,
+            issue_list,
+            issue_view_files,
             doc_read,
-            doc_list_md,
+            doc_list,
+            doc_complete,
+            path_probe,
             doc_watch,
             doc_unwatch,
             doc_open_url,
             doc_image,
+            view_image,
             memo_read,
             memo_save,
             board_status,
+            term_theme_set,
             env_status,
             autostart_get,
             autostart_set,
@@ -1118,6 +1327,8 @@ pub fn run() {
             remote_set,
             remote_token,
             remote_token_reset,
+            remote_start_on_set,
+            remote_input_log,
         ])
         .setup(move |app| {
             // load_all = load_settings + ensure_dotdir (incl. powershell profile) + load
@@ -1161,6 +1372,7 @@ pub fn run() {
 
             // remote access: off at start (spec §9.1); the hub only fans out while clients exist
             let hub = Arc::new(remote::hub::RemoteHub::new());
+            hub.input_log().set_file(appdata.join(remote::inputlog::FILE));
             app.manage(remote::server::RemoteServer::new(hub.clone(), appdata.clone()));
             app.manage(RemoteAssets(Arc::new(remote::server::TauriAssets { app: app.handle().clone(), keys: asset_keys.clone() })));
             {
@@ -1191,6 +1403,8 @@ pub fn run() {
             };
             app.manage(AppState::new(ws, loaded, pty, sink, tx, saver, startup_errors, agentcfg::default_run_dir()));
             app.state::<AppState>().focus.load(appdata.join(focus::FILE_NAME)); // the saved focus mode (F5)
+            // this PC's terminal theme, before the launcher thread starts the first Claude panes
+            app.state::<AppState>().term_theme.load(appdata.join(termtheme::FILE_NAME));
             {
                 // R29: items written before name-keyed ownership carry a tab id; map it once
                 let state = app.state::<AppState>();
@@ -1210,6 +1424,20 @@ pub fn run() {
             bridge::start_worker(app.handle().clone());
             // document tabs: mtime polling (Task 14)
             start_doc_watcher(app.handle().clone());
+            // the user manual (plan 261206 설치판 사용설명서 M2·M5): the bundled copy to
+            // <workspaceRoot>/.agentboard/manual, once, off the UI thread; a failure is one log line
+            let manual_root = workspace_root(&app.state::<AppState>());
+            let manual_res = app.path().resource_dir().map(|d| d.join(manual::DIR));
+            let _ = std::thread::Builder::new().name("manual-sync".into()).spawn(move || {
+                let r = match manual_res {
+                    Ok(res) => manual::sync(&res, &manual_root),
+                    Err(_) => Ok(manual::Synced::NoResources),
+                };
+                match r {
+                    Ok(s) => eprintln!("[agentboard] 사용 설명서: {s:?}"),
+                    Err(e) => eprintln!("[agentboard] 사용 설명서 복사 실패: {e}"),
+                }
+            });
             // nightly refresh scheduler (Task 11); last run date in %APPDATA%/agentboard/nightly.json
             nightly::start(app.handle().clone(), appdata.join(nightly::FILE_NAME));
             board::start_session_poll(app.handle().clone()); // plain claude panes (dashboard D3b)
@@ -1224,6 +1452,17 @@ pub fn run() {
                     eprintln!("[agentboard] envcheck: items={} failing={bad:?}", items.len());
                 }
             });
+
+            // remote access at app start (remote.json `startOn`, default off): the same path as
+            // 「원격 접속 켜기」. A failure is the remote status's error, like a manual start.
+            if remote::settings::read_start_on(&appdata) {
+                let h = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(e) = remote_turn(&h, true).await {
+                        eprintln!("[agentboard] 원격 자동 켜기 실패: {e}");
+                    }
+                });
+            }
 
             if let Some(w) = app.get_webview_window("main") {
                 webview::disable_browser_accelerators(&w);
@@ -1244,6 +1483,10 @@ pub fn run() {
             if matches!(event, tauri::RunEvent::Exit) {
                 if let Some(state) = app.try_state::<AppState>() {
                     state.nightly.stop(); // the scheduler thread ends at its next wake
+                }
+                // the tunnel program ends with the app (its job would end it as the process goes)
+                if let Some(srv) = app.try_state::<remote::server::RemoteServer>() {
+                    srv.tunnel_stop();
                 }
             }
         });
@@ -1278,15 +1521,31 @@ mod tests {
     #[test]
     fn it_builds() {}
 
-    /// The Tauri command list has the four local-only remote commands (front F6 calls them).
+    /// The Tauri command list has the local-only remote commands (front F6 calls them).
     #[test]
     fn remote_commands_are_registered() {
         let lib = include_str!("lib.rs");
         let start = lib.find("generate_handler![").unwrap();
         let list = &lib[start..start + lib[start..].find(']').unwrap()];
-        for n in ["remote_get,", "remote_set,", "remote_token,", "remote_token_reset,"] {
+        for n in ["remote_get,", "remote_set,", "remote_token,", "remote_token_reset,", "remote_start_on_set,", "remote_input_log,"] {
             assert!(list.contains(n), "{n}");
         }
+    }
+
+    /// Plan 261206 설치판 사용설명서 M2·M5: the manual is copied once at start, after the app state
+    /// (workspaceRoot from the config) exists, on its own thread, and a failure only logs.
+    #[test]
+    fn manual_sync_runs_once_off_the_ui_thread_after_the_state() {
+        // line ends as LF: a Windows checkout with core.autocrlf=true (the CI runner) has CRLF
+        let lib = include_str!("lib.rs").replace("\r\n", "\n");
+        let code = &lib[..lib.find("#[cfg(test)]\nmod tests {").unwrap()];
+        assert_eq!(code.matches("manual::sync(").count(), 1);
+        let at = code.find("manual::sync(").unwrap();
+        assert!(code.find("app.manage(AppState::new(").unwrap() < at, "after the app state exists");
+        let spawn = code[..at].rfind("std::thread::Builder::new().name(\"manual-sync\".into()).spawn(").unwrap();
+        assert!(at - spawn < 400, "inside the manual-sync thread");
+        assert!(code.contains("eprintln!(\"[agentboard] 사용 설명서 복사 실패: {e}\")"));
+        assert!(code.contains("resource_dir().map(|d| d.join(manual::DIR))"));
     }
 
     /// The Slack login-QR notice (remote spec, `remote/slack.rs`): started by `remote_set` only
@@ -1298,13 +1557,62 @@ mod tests {
         let lib = include_str!("lib.rs").replace("\r\n", "\n");
         let code = &lib[..lib.find("#[cfg(test)]\nmod tests {").unwrap()];
         assert!(code.contains("pub const REMOTE_NOTICE: &str = \"remote-notice\";"));
-        let f = &code[code.find("async fn remote_set(").unwrap()..];
+        let f = &code[code.find("async fn remote_turn(").unwrap()..];
         let f = &f[..f.find("\n}\n").unwrap()];
         assert!(f.contains("let was_on = srv.status().on;"), "{f}");
         assert!(f.contains("if on && !was_on && st.on {"), "{f}");
         assert!(f.contains("remote::slack::spawn_send(srv.login_notice_plan()"), "{f}");
         assert!(f.contains(".emit(REMOTE_NOTICE, &n)"), "{f}");
         assert!(!code.contains("event(REMOTE_NOTICE") && !code.contains("event(\"remote-notice\""), "never to the hub");
+    }
+
+    /// plan 261204 §4.3: 「원격 접속 켜기/끄기」 and `startOn` at app start are one path
+    /// (`remote_turn`); `startOn` is read without creating remote.json, after the app state
+    /// exists, and only this PC's window changes it (`remote_start_on_set`, refused remotely).
+    #[test]
+    fn start_on_uses_the_remote_set_path_and_is_set_locally_only() {
+        // line ends as LF: a Windows checkout with core.autocrlf=true (the CI runner) has CRLF
+        let lib = include_str!("lib.rs").replace("\r\n", "\n");
+        let code = &lib[..lib.find("#[cfg(test)]\nmod tests {").unwrap()];
+        let body = |sig: &str| {
+            let f = &code[code.find(sig).unwrap_or_else(|| panic!("{sig}"))..];
+            f[..f.find("\n}\n").unwrap()].to_string()
+        };
+        let set = body("async fn remote_set(");
+        assert!(set.contains("remote_turn(&app, on).await"), "{set}");
+        let setup = &code[code.find(".setup(move |app| {").unwrap()..];
+        let setup = &setup[..setup.find("\n        })\n").unwrap()];
+        let read = setup.find("remote::settings::read_start_on(&appdata)").expect("setup reads startOn");
+        assert!(setup[read..].contains("remote_turn(&h, true).await"), "{setup}");
+        assert!(setup.find("app.manage(AppState::new(").unwrap() < read, "startOn after the app state exists");
+        // plan 261204 §4.3: on = server then tunnel (`turn_on`), off = tunnel then server
+        // (`turn_off`), and the tunnel ends on the real exit
+        let turn = body("async fn remote_turn(");
+        assert!(turn.contains("srv.turn_on(app.clone(), assets).await") && turn.contains("srv.turn_off()"), "{turn}");
+        let srv = include_str!("remote/server.rs").replace("\r\n", "\n");
+        let off = &srv[srv.find("pub fn turn_off(&self)").unwrap()..];
+        let off = &off[..off.find("\n    }\n").unwrap()];
+        assert!(off.find("self.tunnel.stop();").unwrap() < off.find("self.stop()").unwrap(), "{off}");
+        let exit = &code[code.find("if matches!(event, tauri::RunEvent::Exit) {").unwrap()..];
+        assert!(exit[..exit.find("\n        });").unwrap()].contains("srv.tunnel_stop();"), "{exit}");
+        let start_on = body("fn remote_start_on_set(");
+        assert!(start_on.contains("remote::settings::set_start_on("), "{start_on}");
+        assert!(start_on.contains(".emit(REMOTE_STATUS"), "{start_on}");
+        assert_eq!(remote::rpc::lookup("remote_start_on_set").map(|r| r.kind), Some(remote::rpc::Kind::Deny));
+    }
+
+    /// plan 261204 §4.5: the app window's keystrokes go to the input record as source `app`,
+    /// pane and time only — `data` is written to the PTY and never handed to the record.
+    #[test]
+    fn app_window_input_is_recorded_without_the_bytes() {
+        let lib = include_str!("lib.rs").replace("\r\n", "\n");
+        let f = &lib[lib.find("fn pty_write(state: State<'_, AppState>").unwrap()..];
+        let f = &f[..f.find("\n}\n").unwrap()];
+        let rec = &f[f.find(".input_log().record(").expect("pty_write records")..];
+        let rec = &rec[..rec.find(";\n").unwrap()];
+        assert!(f.contains("remote::hub::Source::App"), "{f}");
+        assert!(!rec.contains("data"), "the typed bytes never reach the record: {rec}");
+        assert!(f.find("write_user(&state, &pane, data.as_bytes())?").unwrap() < f.find(".input_log().record(").unwrap(), "recorded after a successful write");
     }
 
     /// R29 legacy migration: the stored name wins; a tab id is trusted only in a restored
@@ -1326,6 +1634,7 @@ mod tests {
                 sync_input: false,
                 role,
                 team_seq: Default::default(),
+                asks: Vec::new(),
             };
             tabs.insert(id.into(), t);
         };

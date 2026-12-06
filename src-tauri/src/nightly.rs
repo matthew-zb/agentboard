@@ -1024,7 +1024,7 @@ mod tests {
         let mut ws = Workspace::from_config(&loaded);
         let billing = ws.tabs.values().find(|t| t.name == "billing").unwrap().id.clone();
         for role in [Role::Lead, Role::Member] {
-            let cmd = WsCommand::AddTeamPane { tab: billing.clone(), team: "a".into(), role, prompt: Some("go".into()) };
+            let cmd = WsCommand::AddTeamPane { tab: billing.clone(), team: "a".into(), role, prompt: Some("go".into()), note: None };
             ws.apply(cmd, &loaded).unwrap();
         }
         let ids: Vec<PaneId> = ws.panes.keys().cloned().collect();
@@ -1363,7 +1363,7 @@ mod tests {
         let mut ws = Workspace::from_config(&loaded);
         let billing = ws.tabs.values().find(|t| t.name == "billing").unwrap().id.clone();
         for role in [Role::Lead, Role::Member] {
-            let cmd = WsCommand::AddTeamPane { tab: billing.clone(), team: "a".into(), role, prompt: Some("go".into()) };
+            let cmd = WsCommand::AddTeamPane { tab: billing.clone(), team: "a".into(), role, prompt: Some("go".into()), note: None };
             ws.apply(cmd, &loaded).unwrap();
         }
         let ids: Vec<PaneId> = ws.panes.keys().cloned().collect();

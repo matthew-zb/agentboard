@@ -17,8 +17,11 @@ export const EXE =
   process.env.REMOTE_DEV_EXE ||
   join(process.env.CARGO_TARGET_DIR || join(REPO, 'src-tauri', 'target'), 'debug', 'examples', 'remote_dev.exe');
 
-/** 예시 작업 루트(화면에 보이는 경로). 실행 전에 없거나 비어 있어야 하고, 예제가 끝날 때 지운다. */
-export const ROOT = 'C:\\agentboard-demo';
+/**
+ * 예시 작업 루트(화면에 보이는 경로). 실행 전에 없거나 비어 있어야 하고, 예제가 끝날 때 지운다.
+ * GUIDE_SHOTS_ROOT 로 바꿀 수 있다 — 그 경로가 경로를 보여 주는 그림에 그대로 나온다.
+ */
+export const ROOT = process.env.GUIDE_SHOTS_ROOT || 'C:\\agentboard-demo';
 
 /** 화면 파일: 이 체크아웃의 src/ (예제에 컴파일된 경로가 아니라). */
 const SRC = join(REPO, 'src');

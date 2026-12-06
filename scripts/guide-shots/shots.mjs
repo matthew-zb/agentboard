@@ -316,7 +316,7 @@ const scenes = {
   },
 
   // 03 tab bar icons + pane headers: the `tabs` scene adds Manager tabs in every state
-  // (ops ⚠ · web ◌ · api ✕ 1 · sales ●; dispatcher ○, billing ? with ✓1, dev a shell tab)
+  // (ops ⚠ · web ◌ · api ✕ 1 · sales ●; dispatcher ○, billing ? with ✓1 and 결정 2, dev a shell tab)
   async tabs(p, demo) {
     await goPane(p, '탭으로 이동: billing');
     await sleep(600);
@@ -324,11 +324,11 @@ const scenes = {
       Object.fromEntries(
         [...document.querySelectorAll('.tabbar .tab')].map((t) => [
           t.querySelector('.tab-name')?.textContent,
-          (t.querySelector('.tab-act')?.textContent || '') + (t.querySelector('.tab-done')?.textContent || ''),
+          ['.tab-act', '.tab-done', '.tab-decision'].map((s) => t.querySelector(s)?.textContent || '').join(''),
         ]),
       ),
     );
-    const want = { dispatcher: '○', dev: '', billing: '?✓1', ops: '⚠', web: '◌', api: '✕', sales: '●' };
+    const want = { dispatcher: '○', dev: '', billing: '?✓1결정 2', ops: '⚠', web: '◌', api: '✕', sales: '●' };
     const off = Object.entries(want).filter(([k, v]) => got[k] !== v);
     if (off.length) throw new Error(`탭 아이콘이 예시와 다릅니다: ${JSON.stringify(got)}`);
     const icons = await p.run(() => {
@@ -357,6 +357,21 @@ const scenes = {
     );
     await shot(p, demo, '03-tabbar-header.png', { x: 0, y: 0, width: W, height: 57 });
     await unmark(p);
+  },
+
+  // 03 sidebar: the 「하는 일」 line under each agent pane — dispatcher·lead a topic title, billing
+  // its 진행 todo, m1·m2 what they were hired for (remote_dev demo seed)
+  async sidebar(p, demo) {
+    await sleep(500);
+    await palette(p, '사이드바 토글');
+    await p.press('Enter');
+    await sleep(600);
+    const bar = await rect(p, { sel: '#sidebar' });
+    const tree = await rect(p, { sel: '#sidebar-tree > ul.tree' }); // the clock card is above it, in the picture too
+    if (!bar || !tree || bar.w < 50) throw new Error('사이드바가 열리지 않았습니다');
+    const doing = await p.run(() => [...document.querySelectorAll('#sidebar .tree-doing')].map((e) => e.textContent));
+    console.log(`  하는 일 ${doing.length}줄: ${doing.join(' | ')}`);
+    await shot(p, demo, '03-sidebar.png', { x: 0, y: Math.floor(bar.y), width: Math.ceil(bar.w) + 1, height: Math.ceil(tree.y - bar.y + tree.h) + 6 });
   },
 
   async phone(p, demo) {
@@ -509,8 +524,8 @@ const scenes = {
   },
 };
 
-const ALL = ['main', 'tabs', 'phone', 'first', 'env', 'error', 'hold', 'focus', 'remote'];
-const SCENE_OF = { phone: 'main', remote: 'main', mermaid: 'main' };
+const ALL = ['main', 'tabs', 'sidebar', 'phone', 'first', 'env', 'error', 'hold', 'focus', 'remote'];
+const SCENE_OF = { sidebar: 'main', phone: 'main', remote: 'main', mermaid: 'main' };
 const order = process.argv.slice(2).length ? process.argv.slice(2) : ALL;
 for (const s of order) {
   if (!scenes[s]) throw new Error(`모르는 장면: ${s} (${Object.keys(scenes).join(', ')})`);

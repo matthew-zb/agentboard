@@ -78,6 +78,10 @@
 //!   Inbox relay (Task 10, `bridge::relay_*` from Tauri commands): `ws` (released), then the
 //!   inbox, then `inner`/`wake` via `send` — one at a time, never nested.
 //! * 할일 (todo.rs): `AppState::todos` is a leaf apart from `inner -> emit_lock` (as the inbox); `todo_ops` takes `ws`, the inbox, the todos and the bridge one at a time.
+//! * Shell folders (shelldir.rs, plan 261204 §6): `AppState::shell_dirs` is a leaf. The flush
+//!   path feeds it (sink `output`, after `titles`; parsing only, no file system); `spawn_pane`
+//!   arms it before `spawn` (no app lock held); the prompt timer's `apply_shell_dirs` takes it
+//!   (released), then `ws` (released), then the saver channel.
 //! * Attention (attention.rs, Task 9): `AppState::trust` (folder-trust timers) is a leaf.
 //! * Board session poll (board.rs, D3b, its own thread every 3 s): `ws` (released), then the
 //!   PtyManager `panes` map per pane (released), then process snapshots / session-file and
@@ -181,11 +185,26 @@ pub struct RoleLaunch<'a> {
     /// on to no pane (`agentcfg::MULTIPLEXER_VARS`); session-bound Claude Code variables not to
     /// a role session (`agentcfg::SESSION_BOUND_VARS`, R19). Injected for testability.
     pub parent_env: &'a [String],
+    /// This PC's terminal theme now: the Claude theme a Claude pane starts with (`termtheme`).
+    pub theme: crate::termtheme::TermTheme,
 }
 
 /// Core of spawning: profile lookup, cwd check, command resolution, args/env merge.
 /// The working folder is checked before the command so the user sees the real cause.
 pub fn plan_spawn(pane: &Pane, loaded: &Loaded, launch: &RoleLaunch) -> Result<SpawnSpec, String> {
+    plan_spawn_themed(pane, loaded, launch).map(|(spec, _)| spec)
+}
+
+/// [`plan_spawn`] plus the Claude theme the pane starts with (`launch.theme`), when the app gives
+/// it one (plan 261202 상태바버튼 §5, T2): a role pane in its settings file; a plain pane whose
+/// command is Claude Code itself ([`crate::termtheme::is_claude_cmd`]) and that passes no
+/// `--settings` of its own, through `--settings <run>/<pane>.settings.json` holding only the theme
+/// (a file, not inline JSON: a `.cmd` shim's quoting). Other panes: `None`.
+pub fn plan_spawn_themed(
+    pane: &Pane,
+    loaded: &Loaded,
+    launch: &RoleLaunch,
+) -> Result<(SpawnSpec, Option<crate::termtheme::TermTheme>), String> {
     if pane.kind.is_applet() {
         return Err("애플릿 창은 프로세스를 실행하지 않습니다".into());
     }
@@ -203,6 +222,7 @@ pub fn plan_spawn(pane: &Pane, loaded: &Loaded, launch: &RoleLaunch) -> Result<S
     let mut role_env = Vec::new();
     // every pane: not a tmux pane, even when the app was started from a psmux shell
     let mut env_remove = crate::agentcfg::inherited_multiplexer_vars(launch.parent_env.iter().cloned());
+    let mut theme = None;
     if let Some(role) = pane.role {
         let (mut extra_args, extra_env) = crate::agentcfg::role_spawn_extras(
             pane,
@@ -211,7 +231,9 @@ pub fn plan_spawn(pane: &Pane, loaded: &Loaded, launch: &RoleLaunch) -> Result<S
             launch.ctrl_url,
             launch.token,
             launch.run_dir,
+            launch.theme,
         )?;
+        theme = Some(launch.theme);
         // R18: a .cmd/.bat shim runs through cmd.exe, which stops at the first newline — the
         // prompt (the last extra) becomes one line there.
         if crate::agentcfg::is_batch(&cmd) {
@@ -225,19 +247,57 @@ pub fn plan_spawn(pane: &Pane, loaded: &Loaded, launch: &RoleLaunch) -> Result<S
         let mut drop = crate::agentcfg::inherited_claude_vars(launch.parent_env.iter().cloned());
         drop.append(&mut env_remove);
         env_remove = drop;
+    } else if crate::termtheme::is_claude_cmd(&cmd)
+        && !crate::termtheme::has_settings_arg(&args)
+        && !crate::termtheme::has_settings_arg(&pane.args)
+    {
+        if let Some(file) = plain_theme_file(&pane.id, launch.run_dir, launch.theme) {
+            args.push("--settings".to_string());
+            args.push(file);
+            theme = Some(launch.theme);
+        }
     }
     args.extend(pane.args.iter().cloned());
     env.extend(pane.env.iter().map(|(k, v)| (k.clone(), v.clone())));
     env.extend(role_env); // the app's identity variables win over profile/pane env
-    Ok(SpawnSpec {
+    // a plain shell pane (§6): the prompt tail that reports its folder, and its last folder
+    let cwd = match crate::shelldir::target(pane, &cmd) {
+        Some(kind) => {
+            let parent_prompt = std::env::var("PROMPT").ok();
+            crate::shelldir::add_tail(kind, &mut args, &mut env, &profile.env, &pane.env, parent_prompt);
+            crate::shelldir::start_dir(pane)
+        }
+        None => pane.cwd.clone(),
+    };
+    let spec = SpawnSpec {
         cmd,
         args,
         env: env.into_iter().collect(),
         env_remove,
-        cwd: pane.cwd.clone(),
+        cwd,
         cols: START_COLS,
         rows: START_ROWS,
-    })
+    };
+    Ok((spec, theme))
+}
+
+/// A plain Claude pane's theme-only settings file (`<run>/<pane>.settings.json`, the role panes'
+/// name: removed with the pane). `None` when it cannot be written — the pane then starts without
+/// a theme (Claude's own default) rather than not at all.
+fn plain_theme_file(pane: &str, run_dir: &std::path::Path, theme: crate::termtheme::TermTheme) -> Option<String> {
+    if pane.is_empty() || !pane.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return None;
+    }
+    let file = crate::agentcfg::settings_file(run_dir, pane);
+    let text = crate::termtheme::plain_settings_json(theme).to_string();
+    let written = std::fs::create_dir_all(run_dir).and_then(|_| std::fs::write(&file, text));
+    match written {
+        Ok(()) => Some(file.to_string_lossy().replace('\\', "/")),
+        Err(e) => {
+            eprintln!("[agentboard] Claude 테마 파일을 쓸 수 없습니다: {} — {e}", file.display());
+            None
+        }
+    }
 }
 
 /// First-prompt injection state machine for one pane (time is passed in, so it is testable).
@@ -484,8 +544,31 @@ pub fn execute(state: &AppState, cmd: WsCommand) -> Result<Snapshot, String> {
                 None => execute_model(state, cmd),
             }
         }
+        WsCommand::ClearAsk { ref tab, ref id } => {
+            // 결정 N: a ⚠ the focus mode still holds for the question goes with it
+            let ask = state.ws.lock().unwrap().tabs.get(tab).and_then(|t| t.asks.iter().find(|a| a.id == *id).cloned());
+            let snap = execute_model(state, cmd)?;
+            if let Some(a) = ask {
+                crate::attention::undefer_ask(state, &a);
+            }
+            Ok(snap)
+        }
         _ => execute_model(state, cmd),
     }
+}
+
+/// `need_user` (결정 N, plan 261204 §11): question `reason` of `pane` waits on `tab`
+/// (`WsCommand::AddAsk`, stamped now). Returns its id, read under the same lock as the change.
+pub fn add_ask(state: &AppState, tab: &str, pane: &str, reason: String, from: Option<String>) -> Result<String, String> {
+    let at = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
+    let id = {
+        let mut ws = state.ws.lock().unwrap();
+        let loaded = state.loaded.read().unwrap();
+        ws.apply(WsCommand::AddAsk { tab: tab.into(), pane: pane.into(), reason, at, from }, &loaded)?;
+        format!("q{}", ws.counters.ask)
+    };
+    publish(state);
+    Ok(id)
 }
 
 /// Decision c (remove-tab spec §2): a Manager tab is not closed while it has unfinished inbox
@@ -721,6 +804,7 @@ pub fn start(app: &AppHandle, rx: mpsc::Receiver<Effects>, initial: Effects) {
             let state = h.state::<AppState>();
             poll_prompts(&state, Instant::now());
             crate::attention::poll_trust(&state, Instant::now()); // R5 folder-trust timers
+            apply_shell_dirs(&state); // the shells' last folders (§6)
         })
         .expect("prompt timer thread");
 }
@@ -742,6 +826,9 @@ pub fn run_effects(state: &AppState, fx: Effects) {
             state.nightly.forget(id); // its spawn time (R24)
             state.docs.unwatch(id); // a closed document pane stops being polled
             state.board.forget(id); // its dashboard status
+            state.titles.forget(id); // its sidebar 「하는 일」 (terminal title)
+            state.shell_dirs.forget(id); // its shell's folder reports
+            state.term_theme.forget(id); // the Claude theme it started with
         } else {
             state.pty.kill(id);
         }
@@ -780,10 +867,11 @@ fn spawn_pane(state: &AppState, id: &str, inject: bool) {
     let ctrl_url = state.ctrl_url.lock().unwrap().clone().unwrap_or_else(|| PLACEHOLDER_CTRL_URL.to_string());
     // every pane: tmux/psmux markers are dropped for all, Claude session variables for role panes
     let parent_env: Vec<String> = std::env::vars_os().filter_map(|(k, _)| k.into_string().ok()).collect();
-    let launch = RoleLaunch { ctrl_url: &ctrl_url, token: &token, run_dir: &state.run_dir, parent_env: &parent_env };
+    let theme = state.term_theme.get(); // leaf, before `loaded`
+    let launch = RoleLaunch { ctrl_url: &ctrl_url, token: &token, run_dir: &state.run_dir, parent_env: &parent_env, theme };
     let (plan, job) = {
         let loaded = state.loaded.read().unwrap();
-        let plan = plan_spawn(&pane, &loaded, &launch);
+        let plan = plan_spawn_themed(&pane, &loaded, &launch);
         let job = match (&plan, inject, pane.prompt.as_deref()) {
             (Ok(_), true, Some(p)) if !p.trim().is_empty() => profile_for(&pane, &loaded).map(|prof| {
                 // R28: a role pane's start prompt waits for its SessionStart (never typed into
@@ -798,7 +886,7 @@ fn spawn_pane(state: &AppState, id: &str, inject: bool) {
         };
         (plan, job)
     };
-    let spec = match plan {
+    let (spec, claude_theme) = match plan {
         Ok(s) => s,
         Err(message) => {
             state.tokens.revoke(id);
@@ -810,6 +898,13 @@ fn spawn_pane(state: &AppState, id: &str, inject: bool) {
             return;
         }
     };
+    // §6: a shell pane's output is read for its folder reports, from its very first output on
+    // (leaf lock, before spawning)
+    if crate::shelldir::target(&pane, &spec.cmd).is_some() {
+        state.shell_dirs.arm(id);
+    } else {
+        state.shell_dirs.forget(id);
+    }
     // Registered (unbound) before spawning so the very first output reaches the detector;
     // bound to the generation once `spawn` returns it.
     if let Some(job) = job {
@@ -825,6 +920,9 @@ fn spawn_pane(state: &AppState, id: &str, inject: bool) {
             }
             // R24: the nightly refresh skips sessions started after today's refresh time (leaf)
             state.nightly.note_spawn(id, gen, chrono::Local::now().naive_local());
+            // the Claude theme this generation started with (screen contrast, `claudeThemes`)
+            state.term_theme.note_spawn(id, gen, claude_theme);
+            state.ui.board_changed();
             // R5: a role session must report SessionStart for this generation in time (leaf lock)
             if pane.role.is_some() {
                 crate::attention::arm_trust(state, id, gen, Instant::now());
@@ -860,7 +958,42 @@ pub fn on_output(state: &AppState, id: &str, gen: u64, bytes: &[u8]) -> bool {
         }
     }
     crate::bridge::on_output(state, id); // busy (leaf lock, after prompts is released)
+    // the terminal title (sidebar 「하는 일」): an event only when its text changed (leaf lock,
+    // released before the event — flush_lock -> hub as for the output itself)
+    if state.titles.feed(id, gen, bytes) {
+        state.ui.board_changed();
+    }
+    // a shell's folder report (§6): only noted here (leaf lock) — `apply_shell_dirs` takes it
+    state.shell_dirs.feed(id, gen, bytes);
     true
+}
+
+/// Prompt-timer tick (§6): the folders the shells reported since the last tick into their panes'
+/// `last_dir`; when one changed, the saver writes workspace.json (no `workspace-changed`: the
+/// screen does not show it). `shell_dirs` (leaf, released), then `ws` (released), then the saver
+/// channel. Returns whether a pane changed.
+pub fn apply_shell_dirs(state: &AppState) -> bool {
+    let pending = state.shell_dirs.take_pending();
+    if pending.is_empty() {
+        return false;
+    }
+    let changed = {
+        let mut ws = state.ws.lock().unwrap();
+        let mut changed = false;
+        for (id, dir) in pending {
+            if let Some(p) = ws.panes.get_mut(&id) {
+                if p.last_dir.as_ref() != Some(&dir) {
+                    p.last_dir = Some(dir);
+                    changed = true;
+                }
+            }
+        }
+        changed
+    };
+    if changed {
+        state.saver.notify();
+    }
+    changed
 }
 
 /// Sink `exited`. Returns false when the event is stale — `gen` is not the id's current
@@ -1010,11 +1143,15 @@ mod tests {
             team: None,
             session_name: None,
             doc_path: None,
+            note: None,
+            preview: false,
+            preview_seq: 0,
+            last_dir: None,
         }
     }
 
     fn no_role() -> RoleLaunch<'static> {
-        RoleLaunch { ctrl_url: "", token: "", run_dir: std::path::Path::new(""), parent_env: &[] }
+        RoleLaunch { ctrl_url: "", token: "", run_dir: std::path::Path::new(""), parent_env: &[], theme: crate::termtheme::TermTheme::Dark }
     }
 
     #[test]
@@ -1025,7 +1162,7 @@ mod tests {
         p.args = vec!["--pane".into()];
         p.role = Some(Role::Manager);
         p.session_name = Some("billing".into());
-        let launch = RoleLaunch { ctrl_url: "http://127.0.0.1:4321", token: "tk", run_dir: run.path(), parent_env: &[] };
+        let launch = RoleLaunch { ctrl_url: "http://127.0.0.1:4321", token: "tk", run_dir: run.path(), parent_env: &[], theme: crate::termtheme::TermTheme::Dark };
         let spec = plan_spawn(&p, &fx.loaded, &launch).unwrap();
         let exe = std::env::current_exe().unwrap();
         let (extras, xenv) = crate::agentcfg::role_spawn_extras_with_exe(
@@ -1036,6 +1173,7 @@ mod tests {
             "tk",
             run.path(),
             &exe,
+            crate::termtheme::TermTheme::Dark,
         )
         .unwrap();
         let mut want = vec!["--p1".to_string(), "--p2".to_string()];
@@ -1059,7 +1197,7 @@ mod tests {
         let shim_s = shim.to_string_lossy().into_owned();
         fx.loaded.profiles.insert("shim".into(), profile("shim", &shim_s, vec![], BTreeMap::new()));
         let run = tempfile::tempdir().unwrap();
-        let launch = RoleLaunch { ctrl_url: "http://127.0.0.1:1", token: "t", run_dir: run.path(), parent_env: &[] };
+        let launch = RoleLaunch { ctrl_url: "http://127.0.0.1:1", token: "t", run_dir: run.path(), parent_env: &[], theme: crate::termtheme::TermTheme::Dark };
         for (agent, batch) in [("shim", true), ("tool", false)] {
             let mut p = pane(agent, fx.root.path().to_path_buf());
             p.args = vec!["--pane".into()];
@@ -1091,7 +1229,7 @@ mod tests {
             .iter()
             .map(|s| s.to_string())
             .collect();
-        let launch = RoleLaunch { ctrl_url: "http://127.0.0.1:1", token: "t", run_dir: run.path(), parent_env: &parent };
+        let launch = RoleLaunch { ctrl_url: "http://127.0.0.1:1", token: "t", run_dir: run.path(), parent_env: &parent, theme: crate::termtheme::TermTheme::Dark };
         let mut p = pane("tool", fx.root.path().to_path_buf());
         let plain = plan_spawn(&p, &fx.loaded, &launch).unwrap();
         assert!(plain.env_remove.is_empty(), "plain panes drop only tmux/psmux markers (none here), not Claude's");
@@ -1117,7 +1255,7 @@ mod tests {
             .iter()
             .map(|s| s.to_string())
             .collect();
-        let launch = RoleLaunch { ctrl_url: "http://127.0.0.1:1", token: "t", run_dir: run.path(), parent_env: &parent };
+        let launch = RoleLaunch { ctrl_url: "http://127.0.0.1:1", token: "t", run_dir: run.path(), parent_env: &parent, theme: crate::termtheme::TermTheme::Dark };
         let mut p = pane("tool", fx.root.path().to_path_buf());
         let plain = plan_spawn(&p, &fx.loaded, &launch).unwrap();
         p.role = Some(Role::Manager);
@@ -1149,7 +1287,7 @@ mod tests {
         p.args = vec!["--pane".into()];
         p.role = Some(Role::Lead);
         p.session_name = Some("t-a-lead".into());
-        let launch = RoleLaunch { ctrl_url: "http://127.0.0.1:1", token: "t", run_dir: run.path(), parent_env: &[] };
+        let launch = RoleLaunch { ctrl_url: "http://127.0.0.1:1", token: "t", run_dir: run.path(), parent_env: &[], theme: crate::termtheme::TermTheme::Dark };
         let spec = plan_spawn(&p, &loaded, &launch).unwrap();
         let n = spec.args.len();
         assert_eq!(&spec.args[n - 3..], &["--model".to_string(), "haiku".to_string(), "--pane".to_string()]);
@@ -1160,7 +1298,7 @@ mod tests {
         let fx = fixture();
         let run = tempfile::tempdir().unwrap();
         let p = pane("tool", fx.root.path().to_path_buf());
-        let launch = RoleLaunch { ctrl_url: "http://127.0.0.1:4321", token: "tk", run_dir: run.path(), parent_env: &[] };
+        let launch = RoleLaunch { ctrl_url: "http://127.0.0.1:4321", token: "tk", run_dir: run.path(), parent_env: &[], theme: crate::termtheme::TermTheme::Dark };
         let spec = plan_spawn(&p, &fx.loaded, &launch).unwrap();
         assert_eq!(spec.args, vec!["--p1", "--p2"]);
         assert!(spec.env.iter().all(|(k, _)| !k.starts_with("AGENTBOARD_")));
@@ -1185,6 +1323,161 @@ mod tests {
         let file = spec.cmd.file_name().unwrap().to_string_lossy().to_lowercase();
         assert_eq!(file, "cmd.exe");
         assert!(spec.cmd.is_absolute());
+    }
+
+    #[test]
+    fn shell_panes_get_the_prompt_tail_others_stay_as_they_were() {
+        // §6: powershell / cmd plain panes get the tail; the user's own command, role panes and
+        // other programs are left alone
+        let mut fx = fixture();
+        fx.loaded.profiles.insert("ps".into(), profile("ps", "powershell.exe", vec!["-NoLogo".into()], BTreeMap::new()));
+        let tail = crate::shelldir::encoded_command(crate::shelldir::PWSH_PROMPT);
+        let plan = |agent: &str, args: &[&str], env: &[(&str, &str)]| {
+            let mut p = pane(agent, fx.root.path().to_path_buf());
+            p.args = args.iter().map(|s| s.to_string()).collect();
+            p.env = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            let spec = plan_spawn(&p, &fx.loaded, &no_role()).unwrap();
+            let env: BTreeMap<String, String> = spec.env.into_iter().collect();
+            (spec.args, env)
+        };
+        let (args, env) = plan("ps", &["-NoProfile"], &[]);
+        assert_eq!(args, vec!["-NoLogo", "-NoProfile", "-NoExit", "-EncodedCommand", tail.as_str()], "after profile and pane args");
+        assert!(!env.keys().any(|k| k.eq_ignore_ascii_case("PROMPT")), "{env:?}");
+        for own in [&["-Command", "Get-Date"][..], &["-NoExit"], &["-File", "x.ps1"], &["-c", "1"], &["-f", "x.ps1"], &["-EncodedCommand", "AA"]] {
+            let (args, _) = plan("ps", own, &[]);
+            let mut want = vec!["-NoLogo".to_string()];
+            want.extend(own.iter().map(|s| s.to_string()));
+            assert_eq!(args, want, "the user's {own:?} wins");
+        }
+        // cmd: PROMPT gets the OSC 9;9 head; a pane PROMPT is the original
+        let (args, env) = plan("tool", &[], &[("PROMPT", "[$P]$G")]);
+        assert_eq!(args, vec!["--p1", "--p2"]);
+        assert_eq!(env.get("PROMPT").map(String::as_str), Some("$e]9;9;$P$e\\[$P]$G"));
+        assert_eq!(env.get("A").map(String::as_str), Some("profile"), "other variables as before");
+        let (_, env) = plan("tool", &[], &[]);
+        let original = std::env::var("PROMPT").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "$P$G".into());
+        assert_eq!(env.get("PROMPT"), Some(&crate::shelldir::cmd_prompt(&original)), "the app's own PROMPT, else $P$G");
+        // a role pane running the same shell: unchanged (no PROMPT, no tail)
+        let run = tempfile::tempdir().unwrap();
+        for (agent, role) in [("tool", Role::Manager), ("ps", Role::Manager)] {
+            let mut p = pane(agent, fx.root.path().to_path_buf());
+            p.role = Some(role);
+            p.session_name = Some("billing".into());
+            let launch = RoleLaunch { ctrl_url: "http://127.0.0.1:1", token: "t", run_dir: run.path(), parent_env: &[], theme: crate::termtheme::TermTheme::Dark };
+            let spec = plan_spawn(&p, &fx.loaded, &launch).unwrap();
+            assert!(!spec.args.iter().any(|a| a == "-EncodedCommand" || a == &tail), "{agent}: {:?}", spec.args);
+            assert!(!spec.env.iter().any(|(k, _)| k.eq_ignore_ascii_case("PROMPT")), "{agent}");
+        }
+        // another program (a Claude-like shim): unchanged
+        let bin = tempfile::tempdir().unwrap();
+        let claude = bin.path().join("claude.cmd");
+        std::fs::write(&claude, "@echo off\r\n").unwrap();
+        fx.loaded.profiles.insert("claude".into(), profile("claude", &claude.to_string_lossy(), vec![], BTreeMap::new()));
+        let mut p = pane("claude", fx.root.path().to_path_buf());
+        p.last_dir = Some(bin.path().to_path_buf());
+        let launch = RoleLaunch { ctrl_url: "", token: "", run_dir: run.path(), parent_env: &[], theme: crate::termtheme::TermTheme::Dark };
+        let spec = plan_spawn(&p, &fx.loaded, &launch).unwrap();
+        assert!(!spec.args.iter().any(|a| a == "-NoExit" || a == "-EncodedCommand"), "{:?}", spec.args);
+        assert!(!spec.env.iter().any(|(k, _)| k.eq_ignore_ascii_case("PROMPT")), "{:?}", spec.env);
+        assert_eq!(spec.cwd, fx.root.path(), "an agent pane always starts in its working folder");
+        // bash (by its command's stem): PROMPT_COMMAND in front of the profile's own, no arguments
+        let bash = bin.path().join("bash.cmd");
+        std::fs::write(&bash, "@echo off\r\n").unwrap();
+        let own = BTreeMap::from([("PROMPT_COMMAND".to_string(), "history -a".to_string())]);
+        fx.loaded.profiles.insert("gitbash".into(), profile("gitbash", &bash.to_string_lossy(), vec!["-i".into()], own));
+        let spec = plan_spawn(&pane("gitbash", fx.root.path().to_path_buf()), &fx.loaded, &launch).unwrap();
+        assert_eq!(spec.args, vec!["-i"]);
+        let env: BTreeMap<String, String> = spec.env.into_iter().collect();
+        assert_eq!(env.get("PROMPT_COMMAND"), Some(&format!("{};history -a", crate::shelldir::BASH_PROMPT_COMMAND)));
+    }
+
+    #[test]
+    fn shell_panes_start_in_their_last_folder_when_it_still_exists() {
+        let fx = fixture();
+        let last = fx.root.path().join("깊은 폴더 #1");
+        std::fs::create_dir_all(&last).unwrap();
+        let start = |last_dir: Option<PathBuf>| {
+            let mut p = pane("tool", fx.root.path().to_path_buf());
+            p.last_dir = last_dir;
+            plan_spawn(&p, &fx.loaded, &no_role()).unwrap().cwd
+        };
+        assert_eq!(start(None), fx.root.path());
+        assert_eq!(start(Some(last.clone())), last);
+        assert_eq!(start(Some(fx.root.path().join("없는 폴더"))), fx.root.path(), "gone: the working folder");
+        let file = fx.root.path().join("a-file");
+        std::fs::write(&file, "x").unwrap();
+        assert_eq!(start(Some(file)), fx.root.path(), "not a folder");
+        for bad in [r"\\server\share", r"\\?\C:\", "relative"] {
+            assert_eq!(start(Some(PathBuf::from(bad))), fx.root.path(), "{bad}: never used");
+        }
+        // the working folder is still checked first (the real cause is shown)
+        let mut p = pane("tool", fx.root.path().join("nope"));
+        p.last_dir = Some(last);
+        assert!(plan_spawn(&p, &fx.loaded, &no_role()).unwrap_err().contains("작업 폴더가 없습니다"));
+    }
+
+    #[test]
+    fn shell_folder_reports_reach_the_model_and_the_next_start() {
+        let rt = runtime();
+        let (state, id) = (&rt.state, rt.pane.as_str());
+        state.ws.lock().unwrap().panes.get_mut(id).unwrap().role = None; // a plain cmd pane
+        let fx = initial_effects(&state.ws.lock().unwrap());
+        run_effects(state, fx);
+        let gen = state.pty.current_gen(id).expect("spawned");
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("한글 폴더");
+        std::fs::create_dir_all(&sub).unwrap();
+        let report = format!("\x1b]9;9;{}\x1b\\{}>", sub.display(), sub.display());
+        assert!(on_output(state, id, gen, report.as_bytes()));
+        let pane = |s: &AppState| s.ws.lock().unwrap().pane_by_id(id).unwrap().last_dir.clone();
+        assert_eq!(pane(state), None, "the flush path only notes it");
+        assert!(apply_shell_dirs(state));
+        assert_eq!(pane(state), Some(sub.clone()));
+        assert!(on_output(state, id, gen, report.as_bytes()));
+        assert!(!apply_shell_dirs(state), "the same folder: nothing to save");
+        // a stale generation's report and a refused path change nothing
+        assert!(!on_output(state, id, gen + 100, b"\x1b]9;9;C:\\stale\x07"));
+        assert!(on_output(state, id, gen, b"\x1b]9;9;\\\\server\\share\x07"));
+        assert!(!apply_shell_dirs(state));
+        assert_eq!(pane(state), Some(sub.clone()));
+        // the next start (restart) opens there
+        let p = state.ws.lock().unwrap().pane_by_id(id).cloned().unwrap();
+        assert_eq!(plan_spawn(&p, &state.loaded.read().unwrap(), &no_role()).unwrap().cwd, sub);
+        restart(&rt);
+        assert_eq!(status(state, id), PaneStatus::Running);
+        // a closed pane is forgotten
+        state.shell_dirs.feed(id, state.pty.current_gen(id).unwrap(), b"\x1b]9;9;C:\\later\x07");
+        state.shell_dirs.forget(id);
+        assert!(!apply_shell_dirs(state));
+    }
+
+    #[test]
+    fn a_role_pane_output_is_not_read_for_folders() {
+        let rt = runtime();
+        let (state, id) = (&rt.state, rt.pane.as_str());
+        assert!(state.ws.lock().unwrap().pane_by_id(id).unwrap().role.is_some(), "the dispatcher pane");
+        let fx = initial_effects(&state.ws.lock().unwrap());
+        run_effects(state, fx);
+        let gen = state.pty.current_gen(id).expect("spawned");
+        assert!(on_output(state, id, gen, b"\x1b]9;9;C:\\x\x07"));
+        assert!(!apply_shell_dirs(state));
+        assert_eq!(state.ws.lock().unwrap().pane_by_id(id).unwrap().last_dir, None);
+    }
+
+    #[test]
+    fn last_dir_round_trips_through_workspace_json() {
+        let fx = fixture();
+        let mut ws = Workspace::from_config(&fx.loaded);
+        let id = ws.panes.keys().next().unwrap().clone();
+        let file = fx.root.path().join("ws.json");
+        crate::persist::save_atomic(&file, &ws).unwrap();
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("lastDir"), "none: not written");
+        ws.panes.get_mut(&id).unwrap().last_dir = Some(PathBuf::from(r"C:\한글 폴더\a#b"));
+        crate::persist::save_atomic(&file, &ws).unwrap();
+        let back = crate::persist::load(&file).unwrap().unwrap();
+        assert_eq!(back.panes[&id].last_dir, Some(PathBuf::from(r"C:\한글 폴더\a#b")));
+        let (back, _, _) = crate::persist::restore_plan(back, &fx.loaded);
+        assert_eq!(back.panes.get(&id).and_then(|p| p.last_dir.clone()), Some(PathBuf::from(r"C:\한글 폴더\a#b")), "kept by the restore");
     }
 
     #[test]
@@ -1560,16 +1853,17 @@ mod tests {
         assert_eq!(job_gen(state, id), Some(Some(gen2)), "stale exit keeps the new start prompt");
         // and a prompt job is never typed into another generation (poll_prompts checks gen)
         let p = state.ws.lock().unwrap().pane_by_id(id).cloned().unwrap();
-        let launch = RoleLaunch { ctrl_url: "http://127.0.0.1:1", token: "t", run_dir: &state.run_dir, parent_env: &[] };
+        let launch = RoleLaunch { ctrl_url: "http://127.0.0.1:1", token: "t", run_dir: &state.run_dir, parent_env: &[], theme: crate::termtheme::TermTheme::Dark };
         let spec = plan_spawn(&p, &state.loaded.read().unwrap(), &launch).unwrap();
-        assert!(!spec.args.iter().any(|a| a.contains("resume")), "never --resume: {:?}", spec.args);
+        // the flag itself (the role prompt argument may mention todo_resume)
+        assert!(!spec.args.iter().any(|a| a == "--resume" || a.starts_with("--resume=")), "never --resume: {:?}", spec.args);
     }
 
     #[test]
     fn execute_returns_emitted_snapshot() {
         let rt = runtime();
         let state = &rt.state;
-        let snap = execute(state, WsCommand::SplitPane { pane: rt.pane.clone(), dir: crate::layout::Dir::Vertical }).unwrap();
+        let snap = execute(state, WsCommand::SplitPane { pane: rt.pane.clone(), dir: crate::layout::Dir::Vertical, shell: false }).unwrap();
         let emitted = rt.ui.snaps.lock().unwrap().last().cloned().expect("emitted");
         assert_eq!(snap.version, emitted.version);
         assert_eq!(serde_json::to_value(&snap).unwrap(), serde_json::to_value(&emitted).unwrap());
@@ -1677,6 +1971,87 @@ mod tests {
         assert_eq!(state.tokens.resolve(&t2), None);
         assert!(!state.run_dir.join(format!("{id}.mcp.json")).exists());
         assert!(!state.run_dir.join(format!("{id}.settings.json")).exists());
+    }
+
+    /// plan 261202 상태바버튼 §5 (T2): every spawn starts Claude with this PC's terminal theme of
+    /// that moment and remembers it for its generation; a removed pane is forgotten.
+    #[test]
+    fn spawns_remember_the_claude_theme_of_their_generation() {
+        let rt = runtime();
+        let (state, id) = (&rt.state, rt.pane.clone());
+        crate::term_theme_set_in(state, "light").unwrap();
+        let fx = initial_effects(&state.ws.lock().unwrap()); // the ws guard ends here
+        run_effects(state, fx);
+        let gen1 = state.pty.current_gen(&id).unwrap();
+        let read = || -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(state.run_dir.join(format!("{id}.settings.json"))).unwrap()).unwrap()
+        };
+        assert_eq!(read()["theme"], "light");
+        assert_eq!(state.term_theme.launched(&id, gen1), Some(crate::termtheme::TermTheme::Light));
+        assert!(crate::term_theme_set_in(state, "auto").is_err(), "dark | light only");
+        crate::term_theme_set_in(state, "dark").unwrap();
+        assert_eq!(state.term_theme.launched(&id, gen1), Some(crate::termtheme::TermTheme::Light), "a running Claude keeps its theme");
+        restart(&rt);
+        let gen2 = state.pty.current_gen(&id).unwrap();
+        assert_ne!(gen1, gen2);
+        assert_eq!(read()["theme"], "dark", "started again: this PC's theme now");
+        assert_eq!(state.term_theme.launched(&id, gen2), Some(crate::termtheme::TermTheme::Dark));
+        state.ws.lock().unwrap().panes.remove(&id);
+        run_effects(state, Effects { spawn: vec![], kill: vec![id.clone()] });
+        assert_eq!(state.term_theme.launched(&id, gen2), None);
+    }
+
+    /// Plain panes: a theme only for Claude Code itself (by its command name) without its own
+    /// `--settings`; a file, not inline JSON; a pane whose file cannot be written starts without.
+    #[test]
+    fn plain_claude_panes_get_a_theme_only_settings_file() {
+        let mut fx = fixture();
+        let bin = fx.root.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for f in ["claude.cmd", "fakeclaude.cmd"] {
+            std::fs::write(bin.join(f), "@echo off\r\n").unwrap();
+        }
+        let path = |f: &str| bin.join(f).to_string_lossy().into_owned();
+        fx.loaded.profiles.insert("claude".into(), profile("claude", &path("claude.cmd"), vec![], BTreeMap::new()));
+        fx.loaded.profiles.insert("wrapped".into(), profile("wrapped", &path("fakeclaude.cmd"), vec![], BTreeMap::new()));
+        fx.loaded.profiles.insert(
+            "own".into(),
+            profile("own", &path("claude.cmd"), vec!["--settings".into(), "mine.json".into()], BTreeMap::new()),
+        );
+        let light = crate::termtheme::TermTheme::Light;
+        let plan = |agent: &str, pane_args: &[&str], run: &std::path::Path| {
+            let mut p = pane(agent, fx.root.path().to_path_buf());
+            p.args = pane_args.iter().map(|s| s.to_string()).collect();
+            let launch = RoleLaunch { ctrl_url: "", token: "", run_dir: run, parent_env: &[], theme: light };
+            plan_spawn_themed(&p, &fx.loaded, &launch).unwrap()
+        };
+        let run = tempfile::tempdir().unwrap();
+        let (spec, theme) = plan("claude", &["--resume"], run.path());
+        let file = run.path().join("p1.settings.json");
+        assert_eq!(spec.args, vec!["--settings".to_string(), file.to_string_lossy().replace('\\', "/"), "--resume".to_string()]);
+        assert_eq!(theme, Some(light));
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(v, serde_json::json!({ "theme": "light" }));
+        for (agent, args) in [("wrapped", &[][..]), ("tool", &[][..]), ("own", &[][..]), ("claude", &["--settings", "x.json"][..])] {
+            let run = tempfile::tempdir().unwrap();
+            let (spec, theme) = plan(agent, args, run.path());
+            assert_eq!(theme, None, "{agent} {args:?}");
+            assert_eq!(spec.args.iter().filter(|a| *a == "--settings").count(), args.len() / 2 + usize::from(agent == "own"), "{agent}");
+            assert_eq!(std::fs::read_dir(run.path()).unwrap().count(), 0, "{agent}: no run file");
+        }
+        // the run folder is a file: the pane starts, without a theme
+        let blocker = run.path().join("not-a-folder");
+        std::fs::write(&blocker, "x").unwrap();
+        let (spec, theme) = plan("claude", &[], &blocker);
+        assert_eq!((spec.args.len(), theme), (0, None));
+        // a role pane gets the theme in its own settings file, whatever its command
+        let run = tempfile::tempdir().unwrap();
+        let mut p = pane("tool", fx.root.path().to_path_buf());
+        p.role = Some(Role::Manager);
+        p.session_name = Some("billing".into());
+        let launch = RoleLaunch { ctrl_url: "http://127.0.0.1:1", token: "t", run_dir: run.path(), parent_env: &[], theme: light };
+        let (_, theme) = plan_spawn_themed(&p, &fx.loaded, &launch).unwrap();
+        assert_eq!(theme, Some(light));
     }
 
     #[test]
