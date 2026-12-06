@@ -51,3 +51,21 @@ test('the terminal area paints --term-bg: dark in :root, light only through data
   assert.deepEqual([...vars(termLight)].filter((v) => !TERM(v)), []);
   assert.equal(value(termLight, '--term-bg'), 'var(--bg)', 'the light terminal is the UI background');
 });
+
+// plan 261206_다크스크롤바: without color-scheme WebView2 paints the light default scrollbars (white
+// track, grey thumb) in the dark theme too. The page scheme follows data-theme; the scrollbar colours
+// are tokens, set once on html (scrollbar-color is inherited); highlighted code stays dark in both.
+test('the colour scheme and the scrollbars follow the theme', () => {
+  const page = block('html');
+  assert.match(page, /color-scheme:\s*dark/);
+  assert.match(page, /scrollbar-color:\s*var\(--scroll-thumb\)\s+var\(--scroll-track\)/);
+  assert.match(block('html[data-theme="light"]'), /color-scheme:\s*light/);
+  for (const sel of [':root', ':root[data-theme="light"]']) {
+    for (const t of ['--scroll-thumb', '--scroll-track', '--scroll-thumb-dark']) assert.ok(value(block(sel), t), `${sel} ${t}`);
+  }
+  assert.notEqual(value(block(':root'), '--scroll-thumb'), value(block(':root[data-theme="light"]'), '--scroll-thumb'), 'a light thumb in the light theme');
+  assert.equal(value(block(':root'), '--scroll-thumb-dark'), value(block(':root[data-theme="light"]'), '--scroll-thumb-dark'), 'the dark-box thumb is the same in both');
+  const code = block('.markdown-body pre:has(> code.hljs)');
+  assert.match(code, /color-scheme:\s*dark/);
+  assert.match(code, /scrollbar-color:\s*var\(--scroll-thumb-dark\)/);
+});

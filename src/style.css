@@ -69,6 +69,11 @@
   --clock-date: #8a8f99;
   --dow-sat: var(--accent);
   --dow-sun: var(--bad);
+  /* scrollbars (plan 261206_다크스크롤바): a graphite thumb on the pane's own background (no track);
+     --scroll-thumb-dark is for the boxes that stay dark in both themes (highlighted code) */
+  --scroll-thumb: #474b54;
+  --scroll-track: transparent;
+  --scroll-thumb-dark: #474b54;
   /* terminal area: follows <html data-term-theme>, not data-theme (the dark terminal here) —
      the same graphite as the panes (ui-prefs-logic TERM.dark) */
   --term-bg: #18191c;
@@ -135,12 +140,21 @@
   --clock-date: var(--muted);
   --dow-sat: var(--accent);
   --dow-sun: var(--bad);
+  --scroll-thumb: #c4c5c0;
+  --scroll-track: transparent;
+  --scroll-thumb-dark: #474b54;
 }
 
 /* data-term-theme="light" (TERMINAL_FOLLOWS_THEME, ui-prefs-logic.js): the terminal area goes light too */
 :root[data-term-theme="light"] {
   --term-bg: var(--bg);
 }
+
+/* the page's colour scheme follows the theme (plan 261206_다크스크롤바): without it WebView2 paints
+   the light default scrollbars (white track) and form controls in the dark theme too.
+   scrollbar-color is inherited, so this one rule reaches every scrolling pane. */
+html { color-scheme: dark; scrollbar-color: var(--scroll-thumb) var(--scroll-track); }
+html[data-theme="light"] { color-scheme: light; }
 
 /* sizes and fonts (not colours: the same in both themes) */
 html {
@@ -582,7 +596,7 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .markdown-body a.doc-link-ignore { color: var(--muted); cursor: default; }
 .markdown-body code { font-family: Consolas, "Cascadia Mono", "Malgun Gothic", monospace; font-size: .9em; background: var(--code-bg); padding: .1em .35em; border-radius: var(--r-sm); }
 .markdown-body pre { background: var(--pre-bg); border: 1px solid var(--line); border-radius: var(--r); padding: 10px var(--s3); overflow: auto; line-height: 1.45; }
-.markdown-body pre:has(> code.hljs) { background: var(--hljs-pre-bg); }
+.markdown-body pre:has(> code.hljs) { background: var(--hljs-pre-bg); color-scheme: dark; scrollbar-color: var(--scroll-thumb-dark) var(--scroll-track); }
 .markdown-body pre code { background: none; padding: 0; font-size: 12.5px; }
 .markdown-body pre.mermaid-src { color: var(--muted); }
 /* a .txt document: shown as is, long log lines wrap */
