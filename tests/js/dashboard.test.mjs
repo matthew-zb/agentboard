@@ -4,7 +4,6 @@ import { readFileSync } from 'node:fs';
 import {
   dashboardRows,
   inboxOpenCounts,
-  decisionsByTab,
   contextLabel,
   CONTEXT_CAP,
   shortText,
@@ -548,46 +547,6 @@ test('집중근무 / 전달 멈춤: items the inbox hides or holds are not count
   const gs = dashboardRows(snapshot(), { inbox: FOCUS_ITEMS, focus: { mode: 'focus', since: SINCE } });
   assert.deepEqual(gs.find((g) => g.name === 'billing').inbox, { ...zero, inProgress: 1, open: 1 });
   assert.deepEqual(gs.find((g) => g.name === 'api').inbox, zero);
-});
-
-// ---- 결정 N (plan 261204 탭결정대기표시 §5.5): items waiting for the user's answer per owner tab
-const ASK_ITEMS = [
-  { id: 'q1', ownerName: 'billing', state: 'new', read: false, created: '2026-10-29T09:50:00+09:00', ask: '배포 A안 / B안?', askKind: 'question' },
-  { id: 'q2', ownerName: 'billing', state: 'in_progress', read: true, created: '2026-10-29T09:40:00+09:00', ask: 'PR 머지 승인', askKind: 'approval' },
-  { id: 'q3', ownerName: 'billing', state: 'new', read: false, created: '2026-10-29T10:10:00+09:00', ask: '모드 중  질문\n둘째 줄' }, // during the mode, no askKind
-  { id: 'q4', ownerName: 'billing', state: 'close_proposed', read: true, created: '2026-10-29T09:00:00+09:00', ask: '남은 ask' }, // proposed: not waiting
-  { id: 'q5', ownerName: 'ops', state: 'done', read: true, created: '2026-10-29T09:00:00+09:00', ask: '끝난 질문' }, // done
-  { id: 'q6', ownerName: 'ops', state: 'new', read: false, created: '2026-10-29T09:30:00+09:00', ask: '   ' }, // blank
-  { id: 'q7', ownerName: 'api', state: 'new', read: false, created: '2026-10-29T09:20:00+09:00', ask: '키 교체', askKind: 'approval' },
-  { id: 'q8', ownerName: 'api', state: 'new', read: false, created: '2026-10-29T09:10:00+09:00' }, // no ask
-  { id: 'q9', ownerName: 'billing', state: 'new', read: true, created: '2026-10-29T11:30:00+09:00', ask: '해제 뒤 질문', askKind: 'question' }, // after the release
-  { id: 'q0', state: 'new', read: false, created: '2026-10-29T09:00:00+09:00', ask: '담당 없음' }, // no owner
-];
-const asksOf = (d, name) => d[name] && { count: d[name].count, ids: d[name].asks.map((a) => a.id) };
-
-test('decisionsByTab: per owner tab, ask set on a new / in_progress item, in the inbox list order; 0 → no entry', () => {
-  const d = decisionsByTab(ASK_ITEMS);
-  assert.deepEqual(Object.keys(d).sort(), ['api', 'billing'], 'ops: done and blank do not count; no owner: none');
-  assert.deepEqual(asksOf(d, 'billing'), { count: 4, ids: ['q9', 'q3', 'q1', 'q2'] }, 'newest first like the list; close_proposed left out');
-  assert.deepEqual(d.billing.asks[1], { id: 'q3', ask: '모드 중 질문 둘째 줄', askKind: 'question' }, 'one line; no askKind = question');
-  assert.deepEqual(d.billing.asks[3], { id: 'q2', ask: 'PR 머지 승인', askKind: 'approval' });
-  assert.deepEqual(d.api, { count: 1, asks: [{ id: 'q7', ask: '키 교체', askKind: 'approval' }] });
-  assert.deepEqual(decisionsByTab(null), {});
-  assert.deepEqual(decisionsByTab([null, 3, 'x']), {});
-});
-
-test('decisionsByTab under 집중근무 / 전달 멈춤: what came in during the mode is not counted; after release the released group comes first', () => {
-  const before = ASK_ITEMS.filter((it) => it.id !== 'q9'); // the mode is still on: nothing after it yet
-  for (const mode of ['focus', 'hold']) {
-    const d = decisionsByTab(before, { mode, since: SINCE });
-    assert.deepEqual(asksOf(d, 'billing'), { count: 2, ids: ['q1', 'q2'] }, `${mode}: q3 came in during the mode`);
-    assert.deepEqual(asksOf(d, 'api'), { count: 1, ids: ['q7'] });
-  }
-  // released: q3 (unread, in the window) is the first row of the inbox list, so the badge's first
-  const d = decisionsByTab(ASK_ITEMS, { mode: 'normal', since: null, released: { from: SINCE, to: UNTIL } });
-  assert.deepEqual(asksOf(d, 'billing'), { count: 4, ids: ['q3', 'q9', 'q1', 'q2'] });
-  const v = inboxFocusView(ASK_ITEMS, { mode: 'normal', since: null, released: { from: SINCE, to: UNTIL } });
-  assert.deepEqual([...v.released, ...v.rest].filter((it) => it.ownerName === 'billing' && d.billing.asks.some((a) => a.id === it.id)).map((it) => it.id), d.billing.asks.map((a) => a.id), 'the order of the inbox list');
 });
 
 test('dashboard view: a focus change (setDashboardFocus) redraws the counts', async () => {
