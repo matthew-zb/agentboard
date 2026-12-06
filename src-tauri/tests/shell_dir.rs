@@ -163,6 +163,59 @@ fn cmd_reports_its_folder_with_osc_9_9_and_keeps_its_prompt() {
     std::thread::sleep(Duration::from_millis(300));
 }
 
+/// A Git Bash / MSYS bash (not WSL's `bash.exe` in System32 or the Store alias).
+fn git_bash() -> Option<PathBuf> {
+    which::which_all("bash").ok()?.find(|p| {
+        let s = p.to_string_lossy().to_ascii_lowercase();
+        !s.contains("system32") && !s.contains("windowsapps")
+    })
+}
+
+#[test]
+#[ignore]
+fn git_bash_reports_its_folder_and_keeps_its_prompt_and_status() {
+    let bash = git_bash().expect("no Git Bash on this machine");
+    let base = tempfile::tempdir().unwrap();
+    let sub = base.path().join("한글 폴더 #1 %x");
+    std::fs::create_dir_all(&sub).unwrap();
+    let mut args = vec!["--noprofile".to_string(), "--norc".to_string(), "-i".to_string()];
+    let profile_env = BTreeMap::from([("PROMPT_COMMAND".to_string(), "AB_OWN=ran".to_string())]);
+    let mut env = profile_env.clone();
+    add_tail(ShellKind::Bash, &mut args, &mut env, &profile_env, &BTreeMap::new(), None);
+    // a prompt showing the last status, and the folder to go to (typed as ASCII: `cd "$AB_DIR"`)
+    env.insert("PS1".into(), "R[$?] $AB_OWN $ ".into());
+    env.insert("AB_DIR".into(), sub.to_string_lossy().into_owned());
+    let sink = Arc::new(Sink::default());
+    let pty = PtyManager::new_per_child_job(sink.clone());
+    let spec = SpawnSpec {
+        cmd: bash.clone(),
+        args,
+        env: env.into_iter().collect(),
+        env_remove: vec![],
+        cwd: base.path().to_path_buf(),
+        cols: 200,
+        rows: 30,
+    };
+    pty.spawn("b", spec).expect("spawn");
+    let basep = base.path().to_path_buf();
+    wait_for(&sink, "the first report", |o| dirs(o).iter().any(|d| same(d, &basep)));
+    pty.write("b", b"cd \"$AB_DIR\"\r").unwrap();
+    let out = wait_for(&sink, "the report after cd", |o| dirs(o).iter().any(|d| same(d, &sub)) && after_last_report(o).contains('$'));
+    let n = dirs(&out).len();
+    pty.write("b", b"false\r").unwrap();
+    let out = wait_for(&sink, "the prompt after false", |o| dirs(o).len() > n && after_last_report(o).contains('$'));
+    let got = dirs(&out);
+    let prompt = after_last_report(&out);
+    eprintln!("{}: reports {:?}, prompt {:?}", bash.display(), got, prompt.chars().take(60).collect::<String>());
+    assert!(got.iter().any(|d| same(d, &sub)), "Hangul, space, # and % survive: {got:?}");
+    assert!(prompt.contains("R[1] ran $"), "the own PROMPT_COMMAND ran after the tail and PS1 sees $? = 1: {prompt:?}");
+    assert!(String::from_utf8_lossy(&out).contains("R[0] ran $"), "after the cd: 0");
+    pty.write("b", b"exit\r").unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    pty.remove("b");
+    std::thread::sleep(Duration::from_millis(300));
+}
+
 #[test]
 #[ignore]
 fn powershell_keeps_a_profile_prompt_and_its_last_status() {
