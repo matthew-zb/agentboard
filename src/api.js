@@ -323,8 +323,10 @@ export function todoList() {
 
 /**
  * The user changes a todo from the 할일 applet: `action` = 'start' (대기 → 진행, 보류 → 재개)
- * | 'hold' | 'done' — the dispatcher's todo_* rules and notices. Resolves to a warning string
- * (the owner Manager could not be told; the change stands) or null; rejects with the refusal.
+ * | 'hold' | 'done' — the dispatcher's todo_* rules and notices. Resolves to `{warning, resumed}`:
+ * `warning` = why the owner Manager could not be told (the change stands) or null, `resumed` = the
+ * id of the held todo that went 진행 by itself because the 진행 one was finished (자동 재개) or
+ * null; rejects with the refusal.
  */
 export function todoChange(id, action) {
   return invoke('todo_change', { id, action });

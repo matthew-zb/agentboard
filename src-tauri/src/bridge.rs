@@ -605,18 +605,34 @@ pub fn notify_files_saved(state: &AppState, id: &str, files: &[String]) -> Resul
 /// with [`crate::todo_ops::CONFIRM_ENDS_TODOS`] the item's open todos (waiting ones too) end as
 /// well, silently; then tell the owner Manager via the dispatcher (「종료 제안 전」 when it had not
 /// proposed). The item stays done if the todos or the notice fail; the returned warning says so
-/// (`Ok(None)` = all done, notice queued).
+/// (`Ok(None)` = all done, notice queued). The inbox applet and the remote client get this; the
+/// MCP tool takes [`confirm_done_full`] for the 자동 재개 too.
 pub fn confirm_done(state: &AppState, id: &str) -> Result<Option<String>, String> {
+    confirm_done_full(state, id).map(|c| c.warning)
+}
+
+/// [`confirm_done`]'s outcome: `warning` as there, `resumed` = the 보류 todo that went 진행 again
+/// because this item's 진행 todo ended (자동 재개, 2026-12-06 — `todo::resume_after`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Confirmed {
+    pub warning: Option<String>,
+    pub resumed: Option<String>,
+}
+
+/// [`confirm_done`] with the resumed todo (`inbox_confirm_done` tool).
+pub fn confirm_done_full(state: &AppState, id: &str) -> Result<Confirmed, String> {
     confirm_done_with(state, id, crate::todo_ops::CONFIRM_ENDS_TODOS)
 }
 
-/// [`confirm_done`] with the policy given (tests cover both values).
-pub(crate) fn confirm_done_with(state: &AppState, id: &str, end_todos: bool) -> Result<Option<String>, String> {
+/// [`confirm_done_full`] with the policy given (tests cover both values).
+pub(crate) fn confirm_done_with(state: &AppState, id: &str, end_todos: bool) -> Result<Confirmed, String> {
     let was = state.inbox.confirm_done(id)?;
     let mut warnings = Vec::new();
+    let mut resumed = None;
     if end_todos {
-        if let Err(e) = state.todos.finish_item(id, chrono::Local::now()) {
-            warnings.push(format!("완료로 바꿨지만 이 항목의 할일을 끝내지 못했습니다 — {e}"));
+        match state.todos.finish_item(id, chrono::Local::now()) {
+            Ok((_, r)) => resumed = r.map(|t| t.id),
+            Err(e) => warnings.push(format!("완료로 바꿨지만 이 항목의 할일을 끝내지 못했습니다 — {e}")),
         }
     }
     let notice = (|| {
@@ -628,7 +644,7 @@ pub(crate) fn confirm_done_with(state: &AppState, id: &str, end_todos: bool) -> 
     if let Err(e) = notice {
         warnings.push(format!("완료로 바꿨지만 담당 Manager에게 알리지 못했습니다 — {e}"));
     }
-    Ok((!warnings.is_empty()).then(|| warnings.join("\n")))
+    Ok(Confirmed { warning: (!warnings.is_empty()).then(|| warnings.join("\n")), resumed })
 }
 
 // ───────────────────────── signals ─────────────────────────
