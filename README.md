@@ -611,10 +611,12 @@ AgentBoard 창들의 상태를 한 화면에 모은 탭입니다(하나만 열�
 | 집중 모드 고르기(일반·집중근무·전달 멈춤) | `Ctrl+Alt+f` | `ui.focusMode` |
 | 전체화면 전환 | `F11` | `ui.fullscreen` |
 
-기본 키가 없는(팔레트 전용) 명령: `pane.breakToTab`, `pane.splitRightShell`, `pane.splitDownShell`
+기본 키가 없는(팔레트 전용) 명령: `app.manual`, `pane.breakToTab`, `pane.splitRightShell`, `pane.splitDownShell`
 <!-- KEYTABLE:END -->
 
 팔레트 「셸로 창 좌우 분할」·「셸로 창 상하 분할」(`pane.splitRightShell`·`pane.splitDownShell`, 기본 키 없음)은 포커스 창이 에이전트여도 새 창을 늘 기본 셸(PowerShell — `pwsh`가 있으면 `pwsh`)로 엽니다. 작업 폴더는 포커스 창의 폴더이고 포커스는 새 셸 창으로 갑니다. 팔레트에서 「가로」·「세로」·「셸」로도 찾습니다. `Alt+\`·`Alt+-`(「창 좌우/상하 분할」)는 지금처럼 포커스 창과 같은 프로그램을 띄웁니다.
+
+팔레트 「사용 설명서 열기」(`app.manual`, 기본 키 없음, 「도움말」·「설명서」·「help」로도 찾음)는 설치판에 든 사용 설명서(`docs/guide`, 저장소 README·History 포함)를 문서 창으로 엽니다. 앱이 켜질 때 판이 바뀌었으면 `<workspaceRoot>/.agentboard/manual/`로 통째로 복사합니다(앱이 관리하는 사본 — 고쳐도 다음 판에서 덮어씀). `.agentboard` 안에서 미리 보기(`.txt`·그림)와 문서 속 그림이 열리는 곳은 이 사본뿐이고, 「문서 열기」 목록에는 나오지 않습니다. 사본이 없는 실행판(`tauri dev` 등)에서는 「이 실행판에는 사용 설명서가 들어 있지 않습니다」 알림만 뜹니다.
 
 일반 셸 창(PowerShell·`pwsh`·cmd·Git Bash — 역할이 없는 창, 「셸로 창 분할」로 연 창 포함)은 앱을 다시 켜거나 창을 다시 시작하면 마지막으로 있던 폴더에서 열립니다(`workspace.json` 창 항목의 `lastDir`). 그 폴더가 없어졌으면 지금처럼 창의 작업 폴더에서 엽니다. 앱이 셸을 띄울 때 프롬프트에 보이지 않는 표시(PowerShell = OSC 7, cmd = `PROMPT` 앞 OSC 9;9, bash = `PROMPT_COMMAND` 앞 OSC 7)를 붙여 지금 폴더를 알려 받습니다 — 사용자 프로필 파일은 고치지 않고 원래 프롬프트는 그대로 보입니다. 프로필(`agents/*.json`)이나 창 인자에 `-Command`·`-File`·`-NoExit` 등을 이미 주면 PowerShell에는 아무것도 붙이지 않습니다. bash는 창·프로필의 `PROMPT_COMMAND`가 그 뒤에 그대로 돌지만, `.bashrc`가 `PROMPT_COMMAND`를 통째로 바꾸면 마지막 폴더가 기억되지 않습니다(WSL bash는 해당 없음). 로컬 드라이브 경로만 기억하고(네트워크 UNC 경로는 무시), 받은 경로는 셸을 여는 폴더로만 씁니다. 에이전트 창·역할 창은 바뀌지 않습니다.
 
