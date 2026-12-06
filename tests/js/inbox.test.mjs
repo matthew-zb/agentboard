@@ -26,6 +26,7 @@ import {
   TODO_SOURCE,
 } from '../../src/inbox-logic.js';
 import { buildList, buildHead, buildDetail, flatFiles } from '../../src/inbox.js';
+import { issueDirName } from '../../src/inbox.js';
 import { readFileSync } from 'node:fs';
 
 const item = (id, state, read, extra = {}) => ({
@@ -431,6 +432,19 @@ test('detail lists issue input/output files; .md rows are marked, selection only
   // no issue → no list even when files are passed
   const d3 = buildDetail(fakeDoc(), item('10:00', 'new', false), { files });
   assert.ok(!all(d3).some((e) => e.className === 'inbox-file'));
+});
+
+test('issue file lists are headed by the real folder names (plan 261206 §4.2)', () => {
+  const titles = (files) =>
+    all(buildDetail(fakeDoc(), item('10:00', 'in_progress', true, { issue: '261025_x', issuePath: 'C:/w/issues/261025_x' }), { files }))
+      .filter((e) => e.className === 'inbox-files-title')
+      .map((e) => e.textContent);
+  const one = [{ name: 'a.md', path: 'p', isMd: true }];
+  assert.deepEqual(titles({ input: one, output: [], inputDir: '01.입수자료', outputDir: '03.산출물' }), ['01.입수자료/ (1)', '03.산출물/ (0)']);
+  assert.deepEqual(titles({ input: [], output: one, inputDir: 'input', outputDir: 'output' }), ['input/ (0)', 'output/ (1)'], 'an old issue keeps its names');
+  assert.deepEqual(titles({ input: [], output: [] }), ['01.입수자료/ (0)', '03.산출물/ (0)'], 'names not sent → the new names');
+  assert.equal(issueDirName(null, 'input'), '01.입수자료');
+  assert.equal(issueDirName({ inputDir: 'input', outputDir: 'output' }, 'output'), 'output');
 });
 
 test('unknown owners (R29): marked from inbox_list, labelled, and not instructable', () => {

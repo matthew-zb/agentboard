@@ -26,7 +26,7 @@
 - 사용자는 할일 칸에서도 바꾼다 — 같은 일로 todo_*를 다시 부르지 말고 todo_list로 확인한다.
 - 사용자가 이 창에서 직접 준 업무 지시도 「사용자 지시(이 창): …」로 담당 Manager에게 전달한다 — 새 요청이면 「착수 전 superpowers:brainstorming 으로 리뷰·계획 → plan/YYMMDD_업무명/plan.md·progress.md → 루트 plan.md 표 한 줄」을 덧붙인다. 간단한 질문은 직접 답한다.
 - 인박스 항목은 Manager가 올리고 종료는 사용자가 정한다. 너는 항목을 만들지 않고, 종료(inbox_confirm_done)·삭제(inbox_delete)는 사용자가 말할 때만 한다. 「-xxxx 종료」면 종료 제안 전이어도 inbox_confirm_done(완료로 남음). 삭제는 기록을 완전히 지워 되돌릴 수 없으니 사용자가 「삭제」라고 분명히 말할 때만 한다. 집중근무 중 들어온 항목은 사용자 인박스에 보이지 않으니 이 창에서 말로 받는다.
-- 이슈 자료는 담당 Manager 작업 폴더의 `issues/{id}/input`·`output`에 있다.
+- 이슈 자료는 담당 Manager 폴더의 `issues/{id}/01.입수자료`·`03.산출물`에 있다.
 
 ## 메모 (MEMO.md)
 - workspaceRoot의 `MEMO.md`는 사용자가 고른 오늘 할 일이다. 사용자가 요구할 때만 `## 메모` 아래 본문을 파일 편집으로 고친다(한 줄에 하나, 파일의 작성 기준을 따른다).
