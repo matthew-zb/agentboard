@@ -254,6 +254,7 @@ Serve는 AgentBoard 원격이 꺼져 있어도 켜 둬도 됩니다. 원격이 �
 - 문서·할일의 링크는 **그 기기의** 브라우저에서 열립니다.
 - 상태 표시줄 오른쪽 버튼의 밝은·어두운 화면(`🌙`/`☀`)과 글자 크기(`A−`·`A+`)는 **기기·브라우저마다 따로** 저장됩니다. 폰에서 바꿔도 이 PC 앱은 그대로입니다. `⛶`는 그 브라우저를 전체 화면으로 바꿉니다(아이폰 Safari처럼 안 되는 브라우저는 안내만 뜸). `집중`(집중 모드)은 앱 하나의 상태라 이 PC와 같습니다. → README [「화면 설정」](../../README.md#화면-설정)
 - 인박스 「자료 저장」(`s`)은 경로 입력 대신 파일 선택 → 업로드입니다. 파일당 25MB까지.
+- 폰(터치)에서 탭의 `결정 N`을 누르면 바로 창으로 가지 않고 질문 목록이 열립니다. 줄을 누르면 그 질문을 한 창으로 가고, `✕`로 지웁니다. 같은 `결정 N`을 다시 누르거나 목록 밖을 누르면 닫힙니다([04 §1.2](04-daily-workflow.md#12-바로-답할-질문--탭의-결정-n)).
 - 원격에서 할 수 없는 것: 앱 종료, 로그인 시 자동 실행, 창 닫기, 원격 접속 켜기·끄기·정보·토큰, 앱 시작 때 원격 켜기. 팔레트에도 나오지 않습니다.
 - 입력 잠금은 없습니다. 이 PC와 원격에서 같은 터미널에 동시에 치면 입력이 섞입니다. 원격에서 무언가 바꾸면 이 PC 상태 표시줄에 3초 동안 `원격 입력 중`이 보입니다.
 - 연결이 끊기면 상태 표시줄에 `원격 연결 끊김 — 다시 연결 중`이 보이고 저절로 다시 붙습니다. 터미널 내용은 다시 받아 그립니다.
@@ -270,9 +271,50 @@ Serve는 AgentBoard 원격이 꺼져 있어도 켜 둬도 됩니다. 원격이 �
 - **터널 프로그램**: 원격과 함께 켜고 끌 프로그램(밖에서 이 PC로 들어오는 길을 여는 프로그램 등)을 `remote.json`의 `tunnel`에 적어 두면, 원격을 켤 때 같이 켜지고 원격을 끌 때·앱이 끝날 때 같이 끝납니다.
   - 확인: 「원격 접속 정보」의 `터널: 켜짐(PID …)`.
   - 프로그램이 혼자 끝나면 상태 표시줄에 `터널 끝남(코드 N)`이 붙습니다. 원격은 켜진 채입니다. 원격을 껐다 켜면 다시 띄웁니다. 원인은 `%APPDATA%\agentboard\tunnel.log`에서 봅니다.
-- **SSH 터널 표시**: `remote.json`에 `tunnelPort`를 적으면 그 포트로 들어온 접속이 `SSH 터널`로 보입니다. 어디서 왔는지 보여 주는 표시일 뿐이고, 토큰은 똑같이 필요합니다. SSH 포워딩은 기기 쪽도 같은 포트 번호로 받아야 합니다(README 참조).
+- **SSH 터널 표시**: `remote.json`에 `tunnelPort`를 적으면 그 포트로 들어온 접속이 `SSH 터널`로 보입니다. 어디서 왔는지 보여 주는 표시일 뿐이고, 토큰은 똑같이 필요합니다. SSH 포워딩은 기기 쪽도 같은 포트 번호로 받아야 합니다. SSH 서버 준비는 §3.7.
 - **최근 입력**: 「원격 접속 정보」 아래에 최근 입력과 원격에서 한 변경이 시각·창·출처만 20줄 보입니다. 입력 내용은 남기지 않습니다.
 - 설정 값과 거부 규칙은 README [「원격 접속 (Tailscale)」](../../README.md#원격-접속-tailscale) 절의 「앱 시작 때 원격 켜기」·「터널 프로그램」·「SSH 터널 표시와 입력 기록」에 있습니다.
+
+### 3.7 SSH 서버 준비 (SSH 터널을 쓸 때만)
+
+터널 프로그램이 밖의 기기를 이 PC의 SSH 서버로 잇고, 그 기기가 SSH 포워딩으로 `tunnelPort`에 붙는 구성이면 이 PC에 SSH 서버가 있어야 합니다. 이 서버는 밖에서 들어오는 문이므로 아래처럼 좁혀 둡니다.
+
+```mermaid
+flowchart LR
+    D["밖의 기기<br/>ssh -L tunnelPort"] -->|"터널 프로그램이 연 길"| S["이 PC의 SSH 서버<br/>127.0.0.1 만 · 키 로그인만"]
+    S -->|"포워딩은 한 곳만"| A["AgentBoard<br/>127.0.0.1:tunnelPort"]
+```
+
+1. **최신 Win32-OpenSSH를 씁니다.** Windows 「선택적 기능」으로 넣는 OpenSSH 서버는 보안 수정이 늦게 들어올 수 있습니다. [Win32-OpenSSH 릴리스](https://github.com/PowerShell/Win32-OpenSSH/releases)의 최신 MSI로 서버를 설치하고, 새 판이 나오면 같은 방법으로 올립니다(Windows Update는 이 판을 올려 주지 않습니다).
+   - 설치 프로그램이 22번 포트를 여는 방화벽 규칙을 만들 수 있습니다. 서버는 이 PC 안에서만 받으므로 그 규칙은 끕니다.
+2. **설정**(`%ProgramData%\ssh\sshd_config`)에 다음을 넣습니다. `<터널 계정>`·`<tunnelPort>`는 자기 값입니다.
+
+   ```text
+   ListenAddress 127.0.0.1
+   PasswordAuthentication no
+   KbdInteractiveAuthentication no
+   PubkeyAuthentication yes
+   AllowUsers <터널 계정>
+   AllowTcpForwarding local
+   PermitOpen 127.0.0.1:<tunnelPort>
+   ```
+
+   - `ListenAddress 127.0.0.1`: 이 PC 안에서만 받습니다. 밖에서 들어오는 길은 터널 프로그램 하나뿐입니다.
+   - 비밀번호를 끄고 **키 로그인만** 받습니다. 기기의 공개 키는 그 계정의 키 파일에 넣습니다.
+   - `PermitOpen`: 포워딩은 AgentBoard 터널 포트 **한 곳만** 허락합니다. 그래서 SSH로 온 접속은 늘 `SSH 터널`로 보입니다. `remote.json`의 `tunnelPort`와 같은 번호여야 합니다.
+   - 로그인 계정은 관리자가 아닌 전용 계정 하나를 권합니다.
+3. 설정을 검사하고 서버를 다시 시작합니다(관리자 PowerShell).
+
+   ```powershell
+   & "$env:ProgramFiles\OpenSSH\sshd.exe" -t
+   Restart-Service sshd
+   Get-NetTCPConnection -LocalPort 22 -State Listen | Select-Object LocalAddress
+   ```
+
+   확인: `sshd.exe -t`가 아무것도 출력하지 않고, 마지막 명령의 주소가 `127.0.0.1` 하나뿐입니다.
+4. 기기 쪽: `ssh -N -L <tunnelPort>:127.0.0.1:<tunnelPort> -p <중계 포트> <터널 계정>@<중계 주소>`로 붙은 뒤 브라우저로 `http://127.0.0.1:<tunnelPort>`를 엽니다. 처음 붙을 때 나오는 호스트 키 지문을 이 PC에서 본 값(`ssh-keygen -lf "$env:ProgramData\ssh\ssh_host_ed25519_key.pub"`)과 대조합니다.
+
+- 중계 주소·포트, 토큰, 키는 문서·메시지·화면 사진에 남기지 마세요.
 
 ## 4. 되돌리기
 
