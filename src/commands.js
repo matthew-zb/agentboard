@@ -32,6 +32,8 @@ export const PENDING_IDS = [
   'app.memo',
   // 「문서 열기」 (plan 261204 ③): app.js registers it
   'app.openDoc',
+  // 「사용 설명서 열기」 (plan 261206 설치판 사용설명서 M4): palette only, app.js registers it
+  'app.manual',
   // status bar buttons (plan/261202_상태바버튼): app.js registers them, nothing to plan here
   'ui.fontBigger',
   'ui.fontSmaller',

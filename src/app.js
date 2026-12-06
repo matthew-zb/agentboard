@@ -68,6 +68,7 @@ import { mountInbox, configureInbox, setInboxFocus, revealInboxItem } from './in
 import { mountTodo, configureTodo } from './todo.js';
 import { inboxJumpCommand } from './todo-logic.js';
 import { mountDoc, configureDocView, renderMarkdown, loadImages } from './docview.js';
+import { openManual } from './manual-logic.js';
 import { screenPaths } from './pathlink.js';
 import { mountMemo, configureMemo } from './memo.js';
 import { mountDashboard, configureDashboard, updateDashboard, setDashboardFocus } from './dashboard.js';
@@ -452,6 +453,8 @@ registerCommand('tab.new', () => {
 });
 registerCommand('app.palette', () => openPalette());
 registerCommand('app.openDoc', () => openDocPicker().catch(showError));
+// 「사용 설명서 열기」 (plan 261206 설치판 사용설명서 M4·M5): the app-managed copy, or a notice
+registerCommand('app.manual', () => openManual({ read: api.docRead, open: openDoc, notify: (t) => toast(t, 'info') }));
 // 「작업 상태」 tab (dashboard): opened or focused by the backend (OpenDashboard), a user action
 registerCommand('app.dashboard', () => enqueue(() => execute([{ type: 'openDashboard' }])));
 // Ctrl+Alt+i / o / e: straight to the inbox / todo / memo applet from any tab (keyboard audit A6)
