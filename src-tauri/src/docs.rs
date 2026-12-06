@@ -31,7 +31,7 @@ pub const DOC_CHANGED: &str = "doc-changed";
 /// Longest external URL handed to the system browser.
 const URL_MAX: usize = 2048;
 /// Most files listed per issue sub-folder.
-const ISSUE_FILES_MAX: usize = 500;
+pub(crate) const ISSUE_FILES_MAX: usize = 500;
 /// Most directory entries one listing walk looks at (each `doc_list` walk, `issue_files`).
 pub const WALK_BUDGET: usize = 50_000;
 /// Longest a listing walk may take.
@@ -684,55 +684,7 @@ pub struct IssueFiles {
 /// [`crate::issues::resolve`].
 pub fn issue_files(issue_dir: &Path) -> Result<IssueFiles, String> {
     let issue_real = std::fs::canonicalize(issue_dir).map_err(|_| "이슈 폴더를 찾을 수 없습니다".to_string())?;
-    let list = |sub: &str| -> Vec<IssueFile> {
-        let dir = issue_dir.join(sub);
-        let linked = std::fs::symlink_metadata(&dir).map_or(true, |m| m.file_type().is_symlink());
-        let inside = std::fs::canonicalize(&dir).is_ok_and(|r| r.parent() == Some(issue_real.as_path()));
-        if linked || !inside {
-            return Vec::new();
-        }
-        // depth-first in name order (files of a folder, then its sub-folders); stops at the
-        // cap or the walk budget, so the kept files are always the first ones in that order
-        let started = std::time::Instant::now();
-        let mut seen = 0usize;
-        let mut out = Vec::new();
-        let mut stack = vec![(dir, String::new())];
-        while let Some((d, prefix)) = stack.pop() {
-            let Ok(rd) = std::fs::read_dir(&d) else { continue };
-            let mut ents: Vec<(String, bool)> = Vec::new();
-            for e in rd.flatten() {
-                seen += 1;
-                if seen > WALK_BUDGET || started.elapsed() > WALK_TIME {
-                    break;
-                }
-                let Ok(ft) = e.file_type() else { continue };
-                if ft.is_symlink() || !(ft.is_dir() || ft.is_file()) {
-                    continue;
-                }
-                ents.push((e.file_name().to_string_lossy().into_owned(), ft.is_dir()));
-            }
-            ents.sort();
-            let mut subdirs = Vec::new();
-            for (name, is_dir) in ents {
-                if is_dir {
-                    subdirs.push(name);
-                } else {
-                    if out.len() >= ISSUE_FILES_MAX {
-                        return out;
-                    }
-                    let p = d.join(&name);
-                    out.push(IssueFile { name: format!("{prefix}{name}"), is_md: is_md(&p), path: p });
-                }
-            }
-            if seen > WALK_BUDGET || started.elapsed() > WALK_TIME {
-                break;
-            }
-            for sd in subdirs.into_iter().rev() {
-                stack.push((d.join(&sd), format!("{prefix}{sd}/")));
-            }
-        }
-        out
-    };
+    let list = |sub: &str| issue_sub_files(issue_dir, &issue_real, sub, ISSUE_FILES_MAX, &|_| true);
     let layout = crate::issues::Layout::of(issue_dir);
     Ok(IssueFiles {
         input: list(layout.input()),
@@ -740,6 +692,63 @@ pub fn issue_files(issue_dir: &Path) -> Result<IssueFiles, String> {
         input_dir: layout.input().to_string(),
         output_dir: layout.output().to_string(),
     })
+}
+
+/// Files under `<issue_dir>/<sub>` that `keep` accepts (recursive, links skipped, at most
+/// `max`), depth-first in name order: the files of a folder, then its sub-folders. Stops at the
+/// cap, [`WALK_BUDGET`] entries or [`WALK_TIME`], so the kept files are always the first ones in
+/// that order. A sub-folder that is itself a link, or does not resolve to a direct child of
+/// `issue_real` (the canonical issue folder), lists nothing. Shared by [`issue_files`] and
+/// `issues::view_files`.
+pub(crate) fn issue_sub_files(issue_dir: &Path, issue_real: &Path, sub: &str, max: usize, keep: &dyn Fn(&Path) -> bool) -> Vec<IssueFile> {
+    let dir = issue_dir.join(sub);
+    let linked = std::fs::symlink_metadata(&dir).map_or(true, |m| m.file_type().is_symlink());
+    let inside = std::fs::canonicalize(&dir).is_ok_and(|r| r.parent() == Some(issue_real));
+    if linked || !inside {
+        return Vec::new();
+    }
+    let started = std::time::Instant::now();
+    let mut seen = 0usize;
+    let mut out = Vec::new();
+    let mut stack = vec![(dir, String::new())];
+    while let Some((d, prefix)) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        let mut ents: Vec<(String, bool)> = Vec::new();
+        for e in rd.flatten() {
+            seen += 1;
+            if seen > WALK_BUDGET || started.elapsed() > WALK_TIME {
+                break;
+            }
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_symlink() || !(ft.is_dir() || ft.is_file()) {
+                continue;
+            }
+            ents.push((e.file_name().to_string_lossy().into_owned(), ft.is_dir()));
+        }
+        ents.sort();
+        let mut subdirs = Vec::new();
+        for (name, is_dir) in ents {
+            if is_dir {
+                subdirs.push(name);
+                continue;
+            }
+            let p = d.join(&name);
+            if !keep(&p) {
+                continue;
+            }
+            if out.len() >= max {
+                return out;
+            }
+            out.push(IssueFile { name: format!("{prefix}{name}"), is_md: is_md(&p), path: p });
+        }
+        if seen > WALK_BUDGET || started.elapsed() > WALK_TIME {
+            break;
+        }
+        for sd in subdirs.into_iter().rev() {
+            stack.push((d.join(&sd), format!("{prefix}{sd}/")));
+        }
+    }
+    out
 }
 
 // ───────── watch path for a document that may not exist (yet) ─────────
