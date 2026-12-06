@@ -24,8 +24,6 @@ import {
   closeConfirmText,
   deleteConfirmText,
   inboxKeysHint,
-  pendingAsk,
-  askKindLabel,
 } from './inbox-logic.js';
 import { fileModeKey } from './docview-logic.js';
 import { CONFIRM_ENDS_TODOS, todosEndedByConfirm } from './todo-logic.js';
@@ -88,19 +86,10 @@ export function buildList(doc, items, { selected = null, held = 0, focusHidden =
     row.classList.toggle('close-proposed', it.state === 'close_proposed');
     row.classList.toggle('done', it.state === 'done');
     row.classList.toggle('sel', it.id === selected);
-    // 결정 대기 (plan 261204 탭결정대기표시 §5.5): a mark after the state and the ask on a line
-    // of its own (the row wraps); the tab bar's 「결정 N」 counts the same items (pendingAsk)
-    const ask = pendingAsk(it);
-    row.classList.toggle('asking', !!ask);
     const badge = el(doc, 'span', `inbox-badge st-${it.state}`, stateLabel(it.state));
     const title = el(doc, 'span', 'inbox-title', it.title);
     const meta = el(doc, 'span', 'inbox-meta', `${ownerLabel(it)} · ${shortTime(it.created)}`);
-    if (ask) {
-      row.append(badge, el(doc, 'span', `inbox-ask-mark ask-${ask.kind}`, `결정·${askKindLabel(ask.kind)}`), title, meta);
-      const line = el(doc, 'span', 'inbox-ask', ask.ask);
-      line.title = ask.ask; // the whole ask when the row cuts it
-      row.appendChild(line);
-    } else row.append(badge, title, meta);
+    row.append(badge, title, meta);
     rows.appendChild(row);
   }
   root.appendChild(rows);
@@ -157,12 +146,6 @@ export function buildDetail(doc, item, { focused = false, files = null, fileSel 
   const head = el(doc, 'div', 'inbox-dhead');
   head.append(el(doc, 'span', `inbox-badge st-${item.state}`, stateLabel(item.state)), el(doc, 'span', 'inbox-dtitle', item.title));
   root.appendChild(head);
-  const ask = pendingAsk(item);
-  if (ask) {
-    const f = field(doc, '결정 대기', `${askKindLabel(ask.kind)}: ${ask.ask}`);
-    f.classList.add('inbox-ask-field');
-    root.appendChild(f);
-  }
   root.append(
     field(doc, '담당', ownerLabel(item)),
     field(doc, '출처', [item.source === 'app' ? '앱' : item.source, shortTime(item.created)].filter(Boolean).join(' · ')),

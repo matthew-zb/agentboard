@@ -337,13 +337,6 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .inbox-badge.st-new { background: var(--badge-new); }
 .inbox-badge.st-close_proposed { background: var(--badge-proposed); color: var(--badge-proposed-text); }
 .inbox-badge.st-done { background: var(--badge-done); }
-/* 결정 대기 (plan 261204 탭결정대기표시): mark after the state, the ask on its own line */
-.inbox-row.asking { border-left-color: var(--badge-ask); }
-.inbox-ask-mark { padding: 0 5px; border-radius: 3px; font-size: 10px; font-weight: 600; background: var(--badge-ask); color: var(--badge-ask-text); white-space: nowrap; }
-.inbox-ask { flex: 1 1 100%; min-width: 0; padding-left: 4px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.inbox-ask::before { content: "↳ "; color: var(--muted); }
-.inbox-ask-field .inbox-label { flex-basis: auto; white-space: nowrap; } /* 「결정 대기」 on one line */
-.inbox-ask-field .inbox-value { font-weight: 600; }
 .inbox-empty { padding: 12px; color: var(--muted); }
 /* 집중근무 / 전달 멈춤 (focus-logic.js): one held line; the released group header */
 .inbox-held { padding: 4px 6px; margin-bottom: 4px; color: var(--muted); border: 1px dashed var(--line); border-radius: 3px; }
