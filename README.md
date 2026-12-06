@@ -613,6 +613,8 @@ AgentBoard 창들의 상태를 한 화면에 모은 탭입니다(하나만 열�
 기본 키가 없는(팔레트 전용) 명령: `pane.breakToTab`
 <!-- KEYTABLE:END -->
 
+팔레트 「셸로 창 좌우 분할」·「셸로 창 상하 분할」(`pane.splitRightShell`·`pane.splitDownShell`, 기본 키 없음)은 포커스 창이 에이전트여도 새 창을 늘 기본 셸(PowerShell — `pwsh`가 있으면 `pwsh`)로 엽니다. 작업 폴더는 포커스 창의 폴더이고 포커스는 새 셸 창으로 갑니다. 팔레트에서 「가로」·「세로」·「셸」로도 찾습니다. `Alt+\`·`Alt+-`(「창 좌우/상하 분할」)는 지금처럼 포커스 창과 같은 프로그램을 띄웁니다.
+
 앱 종료(창 닫기)는 실행 중인 에이전트가 있으면 `Y`(종료) 또는 `N`/`Esc`(취소)로 확인합니다. 실수로 닫히지 않도록 `Enter`는 이 확인 창에서 아무 동작도 하지 않습니다.
 
 의도적으로 비워 둔 키: Claude Code가 쓰는 `Alt+B/F/D/Y/V/M/P/T/O`, `Alt+↑/↓`, `Ctrl+` 단일 글자 전부, `Ctrl+Enter`, `Shift+Tab`, `Ctrl+V`, 그리고 Windows 전역 키(`Alt+Tab/F4/Space/Esc`, `Ctrl+Shift+Esc`, Win 조합).
