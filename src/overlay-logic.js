@@ -3,6 +3,7 @@
 // No DOM access: unit-tested in Node. The UI is injected into the flows as functions.
 import { focusPaletteItems } from './focus-logic.js';
 import { remotePaletteItems } from './remote-logic.js';
+import { ISSUE_WORDS } from './issues-logic.js';
 import { fuzzyRank } from './fuzzy.js';
 import { leafIds } from './layout.js';
 import { tabGroups } from './groups.js';
@@ -298,6 +299,7 @@ const LABELS = {
   'app.todo': '할일로 가기',
   'app.memo': '메모로',
   'app.openDoc': '문서 열기',
+  'issues.list': '이슈 목록 보기',
   'ui.fontBigger': '터미널 글자 크게',
   'ui.fontSmaller': '터미널 글자 작게',
   'ui.fontReset': '터미널 글자 기본 크기',
@@ -317,7 +319,7 @@ export function commandLabel(id) {
 }
 
 /** Ids not listed as plain commands (the palette itself; ids with a dedicated entry). */
-const NOT_LISTED = new Set(['app.palette', 'pane.breakToTab', 'app.openDoc', 'pane.splitRightShell', 'pane.splitDownShell']);
+const NOT_LISTED = new Set(['app.palette', 'pane.breakToTab', 'app.openDoc', 'pane.splitRightShell', 'pane.splitDownShell', 'issues.list']);
 
 /**
  * Palette-only commands with no default key (plan 261204 §5, H1/H3): listed while a pane is
@@ -361,6 +363,12 @@ export function paletteItems(ws, { bindings = {}, has = () => true, autostart = 
   out.push({ label: '설정 다시 읽기', hint: '재시작 없이', action: { type: 'reloadConfig' } });
   out.push({ label: '문서 열기', hint: bindings['app.openDoc'] ? `md·txt · ${bindings['app.openDoc']}` : 'md·txt', action: { type: 'openDoc' } });
   out.push({ label: '사이드바 토글', action: { type: 'sidebar' } });
+  // 「이슈 목록 보기」 (plan 261206 사이드바이슈표시 §I6): no default key, found by its hidden words too
+  if (has('issues.list')) {
+    const item = { label: commandLabel('issues.list'), keys: ISSUE_WORDS, action: { type: 'command', id: 'issues.list' } };
+    if (bindings['issues.list']) item.hint = bindings['issues.list'];
+    out.push(item);
+  }
   if (autostart === true) out.push({ label: '로그인 시 자동 실행 끄기', hint: '현재: 켜짐', action: { type: 'autostart', on: false } });
   if (autostart === false) out.push({ label: '로그인 시 자동 실행 켜기', hint: '현재: 꺼짐', action: { type: 'autostart', on: true } });
   out.push(...remotePaletteItems(remote)); // 원격 접속 (this PC only: unknown/remote browser → none)

@@ -91,6 +91,7 @@ import {
   claudeThemeNotice,
 } from './ui-prefs-logic.js';
 import { applyTheme } from './theme.js';
+import { ISSUE_REFRESH_MS, issueFlow, issuesPaletteFlow, openIssueCommands } from './issues-logic.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -320,7 +321,7 @@ function runPaletteAction(a) {
     case 'errors':
       return openErrors();
     case 'sidebar':
-      toggleSidebar();
+      setSidebar();
       return undefined;
     case 'openDoc':
       return openDocPicker();
@@ -777,7 +778,7 @@ function renderChrome(ws) {
     onDecisionPop: (how, badge, tabId, d) => (how === 'tap' ? tapDecisionPop : hoverDecisionPop)(badge, tabId, d),
   });
   refreshDecisionPop(decisions);
-  renderSidebar($('sidebar'), ws, { board, todos, onSelect: (g, t, p) => setFocus(g, t, p) });
+  renderSidebar($('sidebar'), ws, { board, todos, issues: issueCounts, onSelect: (g, t, p) => setFocus(g, t, p), onIssues: openIssueList });
 }
 
 /**
@@ -817,6 +818,78 @@ function refreshTodos() {
       if (todosAgain) refreshTodos();
     });
 }
+
+// Sidebar issues (plan 261206 사이드바이슈표시 §I7): issue_counts() cached here — read while the
+// sidebar is shown: when it opens, every 30 s while it stays open and after an inbox change (an
+// issue_create linked to an item; the 30 s read catches the rest). Hidden: never asked. One read
+// at a time, once more after; only the chrome redraws.
+let issueCounts = null;
+let issuesPending = false;
+let issuesAgain = false;
+let issuesTimer = null;
+const sidebarShown = () => !!$('sidebar') && !$('sidebar').classList.contains('hidden');
+function storeIssueCounts(c) {
+  issueCounts = c && typeof c === 'object' ? c : null;
+  if (current) renderChrome(current.workspace);
+  return issueCounts;
+}
+function refreshIssues() {
+  if (!sidebarShown()) return;
+  if (issuesPending) {
+    issuesAgain = true;
+    return;
+  }
+  issuesPending = true;
+  issuesAgain = false;
+  api
+    .issueCounts()
+    .then(storeIssueCounts)
+    .catch(() => {}) // keep the last counts (an older backend without issue_counts: no marks)
+    .finally(() => {
+      issuesPending = false;
+      if (issuesAgain) refreshIssues();
+    });
+}
+
+/** Show / hide / toggle the sidebar ({@link toggleSidebar}); the issue counts follow it. */
+function setSidebar(force) {
+  const shown = toggleSidebar(force);
+  clearInterval(issuesTimer);
+  issuesTimer = null;
+  if (shown) {
+    refreshIssues();
+    issuesTimer = setInterval(refreshIssues, ISSUE_REFRESH_MS);
+  }
+  return shown;
+}
+
+// The list flow (plan §I5): issue → file → that tab's Manager pane gets the file in its preview
+// pane on the right, the focus stays on the Manager pane (like a path in a terminal).
+const issueDeps = {
+  list: (tabId) => api.issueList(tabId),
+  viewFiles: (tabId, id) => api.issueViewFiles(tabId, id),
+  counts: () => api.issueCounts().then(storeIssueCounts),
+  choose,
+  toast,
+  open: (tabId, path) =>
+    enqueue(() => {
+      const cmds = current && openIssueCommands(current.workspace, tabId, path);
+      return cmds && cmds.length ? execute(cmds) : undefined;
+    }),
+};
+
+/** A sidebar ⏳N press: tab `tabId`'s issue list. */
+function openIssueList(tabId) {
+  const t = current && current.workspace.tabs[tabId];
+  if (!t || overlayOpen()) return;
+  issueFlow(tabId, t.name, issueDeps).catch(showError);
+}
+
+// 「이슈 목록 보기」 (palette, plan §I6): the focused tab's list, else a workspace picker first
+registerCommand('issues.list', () => {
+  if (!current || overlayOpen()) return;
+  issuesPaletteFlow(current.workspace, issueDeps).catch(showError);
+});
 
 // Activity icons (plan 261202 탭상태아이콘): board_status() cached here — re-read on
 // `board-changed` (one read at a time; a change meanwhile reads once more after, like refreshEnv),
@@ -1140,6 +1213,7 @@ api.on('board-changed', refreshBoard);
 refreshBoard();
 api.on('inbox-changed', refreshProposals);
 refreshProposals();
+api.on('inbox-changed', refreshIssues); // only while the sidebar is shown
 api.on('todo-changed', refreshTodos);
 refreshTodos();
 // 집중근무 / 전달 멈춤: re-read on every change (palette or the dispatcher's MCP focus_set)

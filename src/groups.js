@@ -4,6 +4,7 @@ import { renderLayout, leafIds, containsLeaf } from './layout.js';
 import { renderTabBar } from './tabs.js';
 import { paneMark } from './pane.js';
 import { boardEntry } from './status-logic.js';
+import { tabIssues, issueMark, issueMarkTitle } from './issues-logic.js';
 
 /** Focus chain: focused group → its active tab → that tab's lastFocusedPaneId. */
 export function focusedPaneId(ws) {
@@ -87,9 +88,11 @@ export function paneDoing(ws, paneId, board = null, todos = null) {
 /**
  * Sidebar model: groups (layout order) > tabs > panes (layout order), with focus marks. A pane's
  * `symbol` is the one its header shows (paneMark with its `board` entry; '' for a running shell);
- * `doing` its 「하는 일」 line ({@link paneDoing}; `todos` = todo_list's `todos`).
+ * `doing` its 「하는 일」 line ({@link paneDoing}; `todos` = todo_list's `todos`). A tab's `issues` is
+ * its `{open, hold}` in `issues` (issue_counts(): `{[tabId]: {open, hold}}`), null when not listed
+ * (no readable issues/README.md — plan 261206 사이드바이슈표시 §I1).
  */
-export function sidebarTree(ws, board = null, todos = null) {
+export function sidebarTree(ws, board = null, todos = null, issues = null) {
   const fg = ws.focus && ws.focus.groupId;
   return leafIds(ws.groupLayout)
     .filter((gid) => ws.groups[gid])
@@ -107,6 +110,7 @@ export function sidebarTree(ws, board = null, todos = null) {
               id: tid,
               name: t.name,
               active: tid === g.activeTabId,
+              issues: tabIssues(issues, tid),
               panes: leafIds(t.layout)
                 .filter((pid) => ws.panes[pid])
                 .map((pid) => ({
@@ -188,14 +192,15 @@ export function renderGroupChrome(rootEl, ws, ctx) {
 
 /**
  * Fill `#sidebar` with the group > tab > pane tree. ctx: `board` (board_status() or null, for the
- * pane marks and titles), `todos` (todo_list's todos or null), `onSelect(groupId, tabId,
- * paneId|null)`. An agent pane's 「하는 일」 is a dim line under its name (cut with 「…」 by CSS,
- * the whole text in its title).
+ * pane marks and titles), `todos` (todo_list's todos or null), `issues` (issue_counts() or null),
+ * `onSelect(groupId, tabId, paneId|null)`, `onIssues(tabId)`. An agent pane's 「하는 일」 is a dim
+ * line under its name (cut with 「…」 by CSS, the whole text in its title). A tab with open issues
+ * shows `⏳N` after its name; pressing it opens that tab's issue list instead of selecting the tab.
  */
 export function renderSidebar(el, ws, ctx) {
   const ul = document.createElement('ul');
   ul.className = 'tree';
-  for (const g of sidebarTree(ws, ctx.board ?? null, ctx.todos ?? null)) {
+  for (const g of sidebarTree(ws, ctx.board ?? null, ctx.todos ?? null, ctx.issues ?? null)) {
     const gl = item(ul, 'tree-group', g.name, g.focused);
     const tul = document.createElement('ul');
     gl.appendChild(tul);
@@ -205,6 +210,19 @@ export function renderSidebar(el, ws, ctx) {
         e.preventDefault();
         ctx.onSelect(g.id, t.id, null);
       });
+      const mark = issueMark(t.issues);
+      if (mark) {
+        const n = document.createElement('span');
+        n.className = 'tree-issues';
+        n.textContent = mark;
+        n.title = issueMarkTitle(t.issues);
+        n.addEventListener('mousedown', (e) => {
+          e.preventDefault();
+          e.stopPropagation(); // the list, not the tab selection
+          if (ctx.onIssues) ctx.onIssues(t.id);
+        });
+        tl.firstChild.appendChild(n);
+      }
       const pul = document.createElement('ul');
       tl.appendChild(pul);
       for (const p of t.panes) {

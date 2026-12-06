@@ -340,6 +340,33 @@ export function inboxIssueFiles(id) {
   return invoke('inbox_issue_files', { id });
 }
 
+// ---------------------------------------------------------------- sidebar issues (plan 261206 사이드바이슈표시)
+
+/**
+ * `{[tabId]: {open, hold}}`: ⏳ / ⏸ rows of each tab's issues/README.md list — only tabs whose
+ * README could be read (none, a link, over 1 MiB or not UTF-8 → not listed).
+ */
+export function issueCounts() {
+  return invoke('issue_counts');
+}
+
+/**
+ * Tab `tabId`'s issue list in README order, ✅ included: `[{id, title, status, state}]`, `id` = the
+ * folder name, `state` = 'open' | 'hold' | 'done' | 'other'. Rejects with a Korean message.
+ */
+export function issueList(tabId) {
+  return invoke('issue_list', { tabId });
+}
+
+/**
+ * What the preview can show of issue `id` in tab `tabId`: `{readme, files: [{path, sub}]}` —
+ * `readme` = issues/README.md, `files` = md · txt · images, 03.산출물 (newest first) → 02.회의 →
+ * 01.입수자료, at most 50 (absolute paths).
+ */
+export function issueViewFiles(tabId, id) {
+  return invoke('issue_view_files', { tabId, id });
+}
+
 // ---------------------------------------------------------------- document tabs (Task 14)
 
 /** `{text, mtime, rel, path, root}`; the backend validates `path` on every call. */
