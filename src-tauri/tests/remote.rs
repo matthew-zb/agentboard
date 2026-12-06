@@ -525,7 +525,10 @@ fn a_bad_tunnel_port_is_an_error_line_and_the_main_port_works() {
     let main: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
     assert_eq!(get(main, "/session", &local(main)).0, 401, "the main port serves");
     fx.server.stop();
-    std::fs::write(dir.join("remote.json"), json!({"port": port, "tunnelPort": port}).to_string()).unwrap();
+    // stop() only signals: the listeners close on the runtime a moment later, so a start on the
+    // same port right away can hit os error 10048 — the equal-ports case uses a fresh port
+    let (same, _) = two_free_ports();
+    std::fs::write(dir.join("remote.json"), json!({"port": same, "tunnelPort": same}).to_string()).unwrap();
     let st = fx.rt.block_on(fx.server.start(fx.state.clone(), Arc::new(DirAssets(fx.assets.clone()))));
     assert!(st.on && st.error.as_deref().is_some_and(|e| e.contains("port 와 달라야")), "{:?}", st.error);
     fx.server.stop();
