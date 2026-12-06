@@ -112,6 +112,23 @@ test('setIcon options: tone colours a sidebar mark; name draws another icon (the
   assert.equal(close.textContent, '✕');
 });
 
+test('setIcon without a character: the 집중 button — a decorative target before its visible word', () => {
+  const el = node('button');
+  setIcon(el, '', '집중', { name: 'focus' }, svgDoc);
+  const [svg, word] = el.children;
+  assert.equal(svg.attrs.class, 'ico ico-focus');
+  assert.equal(svg.attrs['aria-hidden'], 'true');
+  assert.equal(svg.attrs.role, undefined);
+  assert.equal(word, '집중');
+  assert.equal(el.children.length, 2, 'no hidden character');
+  assert.equal(el.textContent, '집중');
+  assert.equal(el.dataset.symbol, undefined);
+  const plain = node('button');
+  setIcon(plain, '', '집중', { name: 'focus' }, textDoc);
+  assert.equal(plain.textContent, '집중');
+  assert.match(src('src/app.js'), /if \(b\.id === 'focus'\) setIcon\(el, '', b\.text, \{ name: 'focus' \}\);/);
+});
+
 test('style.css: the icon rules use theme colours; every state colour is in both themes', () => {
   const css = src('src/style.css');
   const block = (sel) => {
@@ -121,6 +138,10 @@ test('style.css: the icon rules use theme colours; every state colour is in both
   };
   assert.match(block('.ico'), /stroke:\s*currentColor/);
   assert.match(block('.ico-alt'), /position:\s*absolute/);
+  // tap targets keep their size with icons (plan V6): a pane button never shrinks to its 12px icon
+  const paneBtn = block('.pane-btn');
+  assert.match(paneBtn, /flex-shrink:\s*0/);
+  assert.match(paneBtn, /width:\s*22px/);
   const dark = block(':root');
   const light = block(':root[data-theme="light"]');
   for (const v of ['--bg', '--chrome', '--line', '--text', '--muted', '--accent', '--st-attn', '--st-ask', '--st-off', '--st-busy', '--st-wait']) {
