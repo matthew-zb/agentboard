@@ -20,20 +20,20 @@ pub const CARRY_MAX: usize = 4096;
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
 
-/// Incremental OSC title parser over one PTY byte stream: an OSC cut between two chunks
+/// Incremental OSC reader over one PTY byte stream: an OSC cut between two chunks
 /// (`ESC ] 0 ; …` in one, `… BEL` in the next — the terminator `ESC \` cut too) is completed
-/// with the next chunk.
+/// with the next chunk. Shared by the titles here and the shells' folders (`shelldir`).
 #[derive(Debug, Default)]
-pub struct OscTitle {
+pub struct OscReader {
     carry: Vec<u8>,
 }
 
-impl OscTitle {
-    /// The OSC 0 / OSC 2 titles completed by `chunk`, in order (raw text, lossy UTF-8). OSC 1
-    /// (icon name) and other OSCs are skipped; terminators BEL and ST (`ESC \`).
-    pub fn feed(&mut self, chunk: &[u8]) -> Vec<String> {
+impl OscReader {
+    /// Calls `f` with the body (the bytes between `ESC ]` and the terminator BEL or ST `ESC \`)
+    /// of every OSC completed by `chunk`, in order.
+    pub fn feed_with(&mut self, chunk: &[u8], mut f: impl FnMut(&[u8])) {
         if self.carry.is_empty() && !chunk.contains(&ESC) {
-            return Vec::new();
+            return;
         }
         let joined;
         let data: &[u8] = if self.carry.is_empty() {
@@ -44,7 +44,6 @@ impl OscTitle {
             joined = d;
             &joined
         };
-        let mut out = Vec::new();
         let mut i = 0;
         while let Some(off) = data[i..].iter().position(|&b| b == ESC) {
             let s = i + off;
@@ -62,9 +61,7 @@ impl OscTitle {
             let body = s + 2;
             match terminator(&data[body..]) {
                 Some((len, skip)) => {
-                    if let Some(t) = title_of(&data[body..body + len]) {
-                        out.push(t);
-                    }
+                    f(&data[body..body + len]);
                     i = body + len + skip;
                 }
                 None => {
@@ -75,6 +72,25 @@ impl OscTitle {
                 }
             }
         }
+    }
+}
+
+/// Incremental OSC title parser over one PTY byte stream ([`OscReader`] keeping OSC 0 / 2).
+#[derive(Debug, Default)]
+pub struct OscTitle {
+    reader: OscReader,
+}
+
+impl OscTitle {
+    /// The OSC 0 / OSC 2 titles completed by `chunk`, in order (raw text, lossy UTF-8). OSC 1
+    /// (icon name) and other OSCs are skipped; terminators BEL and ST (`ESC \`).
+    pub fn feed(&mut self, chunk: &[u8]) -> Vec<String> {
+        let mut out = Vec::new();
+        self.reader.feed_with(chunk, |body| {
+            if let Some(t) = title_of(body) {
+                out.push(t);
+            }
+        });
         out
     }
 }
@@ -236,7 +252,7 @@ mod tests {
         let mut b = b"\x1b]0;".to_vec();
         b.extend(vec![b'x'; CARRY_MAX + 10]);
         assert!(p.feed(&b).is_empty());
-        assert!(p.carry.is_empty(), "nothing kept");
+        assert!(p.reader.carry.is_empty(), "nothing kept");
         assert_eq!(p.feed(&osc(0, "next")), vec!["next".to_string()], "the parser goes on");
     }
 
