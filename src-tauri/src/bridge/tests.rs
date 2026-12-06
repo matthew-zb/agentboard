@@ -485,7 +485,6 @@ impl Fx {
             risk: vec!["익일 정산 누락".into()],
             source: "slack #ops".into(),
             refs: vec![],
-            ask: None,
         };
         self.state.inbox.post(&self.caller(), item).unwrap()
     }

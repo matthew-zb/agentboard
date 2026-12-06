@@ -544,26 +544,6 @@ pub fn manager_pane(state: &AppState, owner: &str) -> Result<PaneId, String> {
     }
 }
 
-/// The Manager pane of the tab named `owner`, whatever its session's status (a ⚠ held by the
-/// focus mode is keyed by pane). Takes `ws` (released).
-pub fn owner_manager_pane(state: &AppState, owner: &str) -> Option<PaneId> {
-    let ws = state.ws.lock().unwrap();
-    let tab = manager_tab_in(&ws, owner).ok()?;
-    ws.panes
-        .values()
-        .find(|p| p.tab == tab.id && p.role == Some(crate::roles::Role::Manager) && !p.kind.is_applet())
-        .map(|p| p.id.clone())
-}
-
-/// The user's action answered the ask `question` of an item owned by `owner` (결정 대기): drop
-/// its ⚠ if the focus mode still holds it. Call with no lock held.
-pub fn ask_answered(state: &AppState, owner: &str, question: Option<String>) {
-    let Some(q) = question else { return };
-    if let Some(pane) = owner_manager_pane(state, owner) {
-        crate::attention::decision_answered(state, &pane, &q);
-    }
-}
-
 /// Session name of the owner tab's standing agent (`@<session>`). The owner is the tab whose
 /// name is the item's `owner_name` (R29). Err (Korean) when no such tab with a standing agent
 /// exists — the item's owner is unknown (closed Manager tab, legacy item that could not be
@@ -632,12 +612,7 @@ pub fn confirm_done(state: &AppState, id: &str) -> Result<Option<String>, String
 
 /// [`confirm_done`] with the policy given (tests cover both values).
 pub(crate) fn confirm_done_with(state: &AppState, id: &str, end_todos: bool) -> Result<Option<String>, String> {
-    let (was, answered) = state.inbox.confirm_done_answered(id)?;
-    if answered.is_some() {
-        if let Some(it) = state.inbox.get(id) {
-            ask_answered(state, &it.owner_name, answered);
-        }
-    }
+    let was = state.inbox.confirm_done(id)?;
     let mut warnings = Vec::new();
     if end_todos {
         if let Err(e) = state.todos.finish_item(id, chrono::Local::now()) {

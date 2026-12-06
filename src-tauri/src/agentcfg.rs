@@ -555,10 +555,6 @@ mod tests {
         has(Role::Dispatcher, &["할일 칸에서도", "같은 일로 todo_*를 다시 부르지 말고 todo_list로 확인한다"]);
         has(Role::Manager, &["[AgentBoard] 할일", "inbox_note", "inbox_propose_close", "먼저·보류·재개·취소 알림", "할일 완료는 사용자가 정한다", "「할일 등록」"]);
         has(Role::Manager, &["완료 알림이 오면 마무리 정리하고 항목 전체가 끝났으면 inbox_propose_close"]);
-        // 결정 대기 (2026-12-04): a question or approval the user must answer is an ask (the tab's
-        // 「결정 N」 and ⚠), turned off when answered; plain notices are not posted. Short: with the
-        // import kit's notice the manager prompt is within a few characters of 4500.
-        has(Role::Manager, &["답·승인이 필요하면 `ask`", "ask_kind=approval", "「결정 N」과 ⚠", "inbox_ask(item, '')", "참고만은 안 올린다"]);
         assert!(!default_role_prompt(Role::Dispatcher).contains("인박스 지시"));
         // 새 요청은 brainstorming 으로 계획 (사용자 지시 2026-12-02 「새로운 에이전트가 생성되어도
         // 사용하도록」): Manager plans (and gives teams the path), the lead writes it, a member adds

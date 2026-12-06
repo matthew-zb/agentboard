@@ -11,11 +11,6 @@
 //! * **`need_user(reason)`** (MCP, every role, see `mcp_tools`): flags the calling pane with
 //!   the cleaned reason (`workspace::clean_reason`, ≤ 200 chars, no control characters), kind
 //!   `question`, and the board's asking ([`raise_question`]).
-//! * **Inbox ask** (결정 대기, 2026-12-04): turning an item's ask on or changing it
-//!   (`inbox_post` with `ask`, `inbox_ask`) flags the Manager's pane the same way, reason
-//!   「결정 대기: 질문」 ([`decision_asked`]). Both go through [`ask_or_defer`]: held while a
-//!   focus mode is on. An ask answered while still held is dropped from the held list
-//!   ([`decision_answered`]); a ⚠ already shown stays until the pane is looked at.
 //! * **Folder-trust warning** (ledger R5): every spawn of a role pane arms a timer for its
 //!   generation ([`arm_trust`]); SessionStart of that generation disarms it. When
 //!   [`TRUST_TIMEOUT`] passes without one, the pane gets attention with [`TRUST_REASON`]
@@ -136,41 +131,14 @@ pub fn need_user(state: &AppState, caller: &Caller, args: &Value) -> Result<Valu
         Some(_) => return Err("reason은(는) 문자열이어야 합니다".into()),
     };
     let reason = clean_reason(raw).ok_or("reason이 비어 있습니다 — 한 줄 사유를 쓰세요")?;
-    if !ask_or_defer(state, &caller.pane, reason)? {
+    // focus mode (F4 a): a decision request waits; it shows when the mode ends
+    if state.focus.defer(&caller.pane, &reason) {
         return Ok(Value::String(
             "사용자가 집중근무(또는 전달 멈춤) 중입니다 — ⚠와 사유는 해제될 때 표시됩니다. 질문을 화면에 써 두고 기다리세요.".into(),
         ));
     }
+    raise_question(state, &caller.pane, reason)?;
     Ok(Value::String("사용자에게 알렸습니다(탭에 ⚠와 사유 표시). 질문을 화면에 써 두고 답을 기다리세요.".into()))
-}
-
-/// A decision request on `pane` (`need_user`, an inbox ask): shown at once
-/// ([`raise_question`], `Ok(true)`), or held while a focus mode is on (F4 a — it shows when the
-/// mode ends, `Ok(false)`). `reason` is already cleaned.
-pub fn ask_or_defer(state: &AppState, pane: &str, reason: String) -> Result<bool, String> {
-    if state.focus.defer(pane, &reason) {
-        return Ok(false);
-    }
-    raise_question(state, pane, reason)?;
-    Ok(true)
-}
-
-/// The ⚠ reason of an inbox ask (결정 대기, 2026-12-04): 「결정 대기: 질문」, cleaned and cut
-/// like every reason.
-pub fn decision_reason(question: &str) -> String {
-    clean_reason(&format!("결정 대기: {question}")).unwrap_or_else(|| "결정 대기".into())
-}
-
-/// An inbox ask on `pane` (the owner Manager's) was turned on or changed: its ⚠ now
-/// (`Ok(true)`) or when the focus mode ends (`Ok(false)`).
-pub fn decision_asked(state: &AppState, pane: &str, question: &str) -> Result<bool, String> {
-    ask_or_defer(state, pane, decision_reason(question))
-}
-
-/// An inbox ask on `pane` was answered (turned off): drop its ⚠ if the focus mode still holds
-/// it with exactly this question. A ⚠ already shown stays — looking at the pane clears it.
-pub fn decision_answered(state: &AppState, pane: &str, question: &str) {
-    state.focus.undefer(pane, &decision_reason(question));
 }
 
 /// A role pane was spawned as generation `gen` at `now`.

@@ -230,9 +230,8 @@ split 노드(`horizontal` = 좌|우, `vertical` = 위/아래, `sizes` 퍼센트)
 
 | 도구 | 허용 역할 | 동작 |
 |---|---|---|
-| `inbox_post(title, check[], risk[], source, refs?, ask?, ask_kind?)` | manager | 인박스 항목 생성(담당 = 호출한 탭). `ask`(사용자의 답이 필요한 한 줄 질문, 또는 승인받을 것 — 최대 200자, 제어 문자는 지움)를 주면 결정 대기로 올라가 담당 탭에 「결정 N」, 그 Manager 창에 ⚠(사유 「결정 대기: …」, 집중근무 중이면 해제될 때). `ask_kind` = `question`(기본) · `approval`(승인 요청), `ask`와 함께만 |
+| `inbox_post(title, check[], risk[], source, refs?)` | manager | 인박스 항목 생성(담당 = 호출한 탭) |
 | `inbox_note(item, text)` · `inbox_propose_close(item, final_opinion)` | manager(담당) | 타임라인 메모 · 최종 의견과 함께 종료 제안 |
-| `inbox_ask(item, ask, ask_kind?)` | manager(담당) | 이미 있는 항목을 결정 대기로 표시·바꿈(⚠도 같이), `ask`가 빈 글이면 끔(답을 받았을 때). 종료 제안·사용자의 종료(`c`)·「할일로(i)」면 저절로 꺼지고 삭제하면 셈에서 빠짐. 종료 제안된 항목에는 켤 수 없음. 바뀔 때마다 타임라인 메모(「결정 대기(질문·승인): …」 / 「결정 답함(…): …」) |
 | `inbox_list(state?)` | 모두 | 항목 조회(Manager는 자기 담당, dispatcher는 전체) |
 | `inbox_confirm_done(item)` | dispatcher | 사용자가 그 항목을 종료하라고 말할 때만: 완료되지 않은 항목을 어느 상태든 완료로(인박스 `c`와 같은 일·같은 조건 — 종료 제안 전이어도 됨, 완료된 항목은 거부, 집중근무로 목록에 안 보이는 항목도). 그 항목의 끝나지 않은 할일도 완료. 그 뒤 앱이 dispatcher에게 「인박스 종료 확인」 알림을 보내 담당 Manager에게 전한다 |
 | `issue_create(title, item?)` | manager | `<작업 폴더>/issues/<YYYYMMDD-제목>/{input,output}` 생성·연결 |
