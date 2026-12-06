@@ -662,9 +662,10 @@ function renderStatusButtons() {
   }
   for (const b of model) {
     const el = statusButtonEls.get(b.id);
-    // ☀ 🌙 A− A+ ⛶ as icons (icons.js), 집중 as text; redrawn only when the text changes
+    // ☀ 🌙 A− A+ ⛶ as icons (icons.js), 집중 as a target + its word; redrawn only when the text changes
     if (el.dataset.text !== b.text) {
-      setIcon(el, b.text);
+      if (b.id === 'focus') setIcon(el, '', b.text, { name: 'focus' });
+      else setIcon(el, b.text);
       el.dataset.text = b.text;
     }
     el.title = b.title;

@@ -26,6 +26,8 @@ export const ICONS = {
   fullscreen: [['path', { d: 'M4.5 9V4.5H9M15 4.5h4.5V9M19.5 15v4.5H15M9 19.5H4.5V15' }]],
   fontSmaller: [['path', { d: 'm3.5 18 4.5-12 4.5 12M5.2 13.5h5.6M15 12h6' }]],
   fontBigger: [['path', { d: 'm3.5 18 4.5-12 4.5 12M5.2 13.5h5.6M15 12h6M18 9v6' }]],
+  // the status bar 집중 button: a target before its word (no character of its own)
+  focus: [['circle', { cx: '12', cy: '12', r: '7.5' }], ['circle', { cx: '12', cy: '12', r: '2.5' }]],
 };
 
 /** Character → icon name. */
@@ -71,11 +73,13 @@ export function splitGlyph(text) {
  * Unknown `glyph`, or no SVG in `doc`: `el.textContent = glyph + rest` (as before).
  * opts: `name` — draw this icon instead (the close button's ✕ is a plain x, not 꺼짐); `tone` —
  * colour the icon by the character (TONES), for places that have no state class of their own.
+ * An empty `glyph` with `opts.name` (the 집중 button): a decorative icon before the visible `rest` —
+ * aria-hidden, no hidden character, no data-symbol.
  */
 export function setIcon(el, glyph, rest = '', opts = {}, doc = globalThis.document) {
   const name = opts.name || iconOf(glyph);
   // data-symbol: the character for scripts that read the marks (guide shots), icon or not
-  if (name && el.dataset) el.dataset.symbol = glyph;
+  if (name && glyph && el.dataset) el.dataset.symbol = glyph;
   if (!name || !ICONS[name] || !doc || typeof doc.createElementNS !== 'function') {
     el.textContent = `${glyph}${rest}`;
     return el;
@@ -84,19 +88,26 @@ export function setIcon(el, glyph, rest = '', opts = {}, doc = globalThis.docume
   const tone = opts.tone && TONES[glyph] ? ` ${TONES[glyph]}` : '';
   svg.setAttribute('class', `ico ico-${name}${tone}`);
   svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('role', 'img');
-  svg.setAttribute('aria-label', glyph);
+  if (glyph) {
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', glyph);
+  } else {
+    svg.setAttribute('aria-hidden', 'true');
+  }
   for (const [tag, attrs] of ICONS[name]) {
     const shape = doc.createElementNS(SVG_NS, tag);
     for (const [k, v] of Object.entries(attrs)) shape.setAttribute(k, v);
     svg.appendChild(shape);
   }
-  const alt = doc.createElement('span');
-  alt.className = 'ico-alt';
-  alt.setAttribute('aria-hidden', 'true');
-  alt.textContent = glyph;
   el.textContent = '';
-  el.append(svg, alt);
+  el.append(svg);
+  if (glyph) {
+    const alt = doc.createElement('span');
+    alt.className = 'ico-alt';
+    alt.setAttribute('aria-hidden', 'true');
+    alt.textContent = glyph;
+    el.append(alt);
+  }
   if (rest) el.append(rest);
   return el;
 }
