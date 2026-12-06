@@ -1855,7 +1855,8 @@ mod tests {
         let p = state.ws.lock().unwrap().pane_by_id(id).cloned().unwrap();
         let launch = RoleLaunch { ctrl_url: "http://127.0.0.1:1", token: "t", run_dir: &state.run_dir, parent_env: &[], theme: crate::termtheme::TermTheme::Dark };
         let spec = plan_spawn(&p, &state.loaded.read().unwrap(), &launch).unwrap();
-        assert!(!spec.args.iter().any(|a| a.contains("resume")), "never --resume: {:?}", spec.args);
+        // the flag itself (the role prompt argument may mention todo_resume)
+        assert!(!spec.args.iter().any(|a| a == "--resume" || a.starts_with("--resume=")), "never --resume: {:?}", spec.args);
     }
 
     #[test]
