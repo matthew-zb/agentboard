@@ -39,6 +39,8 @@ export const PENDING_IDS = [
   'ui.theme',
   'ui.focusMode',
   'ui.fullscreen',
+  // 「이슈 목록 보기」 (plan 261206 사이드바이슈표시 §I6): palette only, app.js registers it
+  'issues.list',
 ];
 
 const nine = (prefix) => Array.from({ length: 9 }, (_, i) => `${prefix}${i + 1}`);
