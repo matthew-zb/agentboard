@@ -232,7 +232,7 @@ async function openPalette() {
   const autostart = api.isRemote() ? null : await api.autostartGet().catch(() => null);
   if (!current || overlayOpen()) return;
   const items = paletteItems(current.workspace, { bindings, has: hasCommand, autostart, focus: focusSync.state, remote: remoteStatus });
-  return palette(items.map((it) => ({ label: it.label, hint: it.hint, run: () => runPaletteAction(it.action) })));
+  return palette(items.map((it) => ({ label: it.label, hint: it.hint, keys: it.keys, run: () => runPaletteAction(it.action) })));
 }
 
 /** Palette "로그인 시 자동 실행 켜기/끄기" (HKCU Run value). */

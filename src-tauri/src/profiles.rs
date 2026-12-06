@@ -197,6 +197,10 @@ pub fn load_dir(dir: &Path) -> (BTreeMap<String, AgentProfile>, Vec<ConfigError>
     (map, errors)
 }
 
+/// The shell profile the app always keeps ([`ensure_powershell_profile`]): the agent of a
+/// 「셸로 창 … 분할」 pane (`WsCommand::SplitPane { shell: true }`).
+pub const SHELL_PROFILE: &str = "powershell";
+
 /// Create `powershell.json` only when missing: `pwsh` if installed, else `powershell.exe`.
 pub fn ensure_powershell_profile(dir: &Path) {
     ensure_powershell_profile_with(dir, which::which("pwsh").is_ok());

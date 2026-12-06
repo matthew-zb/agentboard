@@ -63,5 +63,7 @@
   "ui.theme": "Ctrl+Alt+t",
   "ui.focusMode": "Ctrl+Alt+f",
   "ui.fullscreen": "F11",
-  "pane.breakToTab": null
+  "pane.breakToTab": null,
+  "pane.splitRightShell": null,
+  "pane.splitDownShell": null
 }

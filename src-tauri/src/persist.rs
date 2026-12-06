@@ -270,7 +270,7 @@ mod tests {
         let work = ws.group_of_tab(&api.id).unwrap().clone();
         ws.apply(WsCommand::SetFocus { group: work.clone(), tab: Some(api.id.clone()), pane: None }, l).unwrap();
         let p = api.layout.leaves()[1].clone();
-        ws.apply(WsCommand::SplitPane { pane: p.clone(), dir: Dir::Vertical }, l).unwrap();
+        ws.apply(WsCommand::SplitPane { pane: p.clone(), dir: Dir::Vertical, shell: false }, l).unwrap();
         ws.apply(
             WsCommand::CreateTab { name: "web".into(), dir: "web".into(), template: Some("solo".into()), group: None, role: None },
             l,

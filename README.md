@@ -608,7 +608,7 @@ AgentBoard 창들의 상태를 한 화면에 모은 탭입니다(하나만 열�
 | 집중 모드 고르기(일반·집중근무·전달 멈춤) | `Ctrl+Alt+f` | `ui.focusMode` |
 | 전체화면 전환 | `F11` | `ui.fullscreen` |
 
-기본 키가 없는(팔레트 전용) 명령: `pane.breakToTab`
+기본 키가 없는(팔레트 전용) 명령: `pane.breakToTab`, `pane.splitRightShell`, `pane.splitDownShell`
 <!-- KEYTABLE:END -->
 
 앱 종료(창 닫기)는 실행 중인 에이전트가 있으면 `Y`(종료) 또는 `N`/`Esc`(취소)로 확인합니다. 실수로 닫히지 않도록 `Enter`는 이 확인 창에서 아무 동작도 하지 않습니다.

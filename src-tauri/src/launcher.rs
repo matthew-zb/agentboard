@@ -1631,7 +1631,7 @@ mod tests {
     fn execute_returns_emitted_snapshot() {
         let rt = runtime();
         let state = &rt.state;
-        let snap = execute(state, WsCommand::SplitPane { pane: rt.pane.clone(), dir: crate::layout::Dir::Vertical }).unwrap();
+        let snap = execute(state, WsCommand::SplitPane { pane: rt.pane.clone(), dir: crate::layout::Dir::Vertical, shell: false }).unwrap();
         let emitted = rt.ui.snaps.lock().unwrap().last().cloned().expect("emitted");
         assert_eq!(snap.version, emitted.version);
         assert_eq!(serde_json::to_value(&snap).unwrap(), serde_json::to_value(&emitted).unwrap());

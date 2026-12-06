@@ -348,7 +348,15 @@ pub enum WsCommand {
     CloseTab { tab: TabId },
     RenameTab { tab: TabId, name: String },
     // panes
-    SplitPane { pane: PaneId, dir: Dir },
+    /// New pane next to `pane`. Without `shell` it follows the pane's kind and opens in the tab
+    /// folder (Alt+\ / Alt+-); with `shell` (palette 「셸로 창 … 분할」, plan 261204 §5) it is
+    /// always the app's shell profile ([`crate::profiles::SHELL_PROFILE`]) in `pane`'s folder.
+    SplitPane {
+        pane: PaneId,
+        dir: Dir,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        shell: bool,
+    },
     ClosePane { pane: PaneId },
     RestartPane { pane: PaneId },
     /// Nightly refresh (Task 11): like [`WsCommand::RestartPane`] — kill, then spawn a new
@@ -1044,14 +1052,25 @@ impl Workspace {
                 self.check_tab_name(&name, Some(&tab))?;
                 self.tabs.get_mut(&tab).unwrap().name = name;
             }
-            SplitPane { pane, dir } => {
+            SplitPane { pane, dir, shell } => {
                 let src = self.pane(&pane)?.clone();
                 let t = &self.tabs[&src.tab];
                 let names: BTreeSet<String> = t.layout.leaves().iter().map(|p| self.panes[p].name.clone()).collect();
                 let name = (1..).map(|n| format!("pane-{n}")).find(|n| !names.contains(n)).unwrap();
-                let cwd = t.workspace.clone();
                 // the new pane is always a plain terminal (an applet has no agent to copy)
-                let agent = if src.kind.is_applet() { loaded.config.default_agent.clone() } else { src.agent.clone() };
+                let (agent, cwd) = if shell {
+                    let shell_agent = crate::profiles::SHELL_PROFILE;
+                    if !loaded.profiles.contains_key(shell_agent) {
+                        return Err(format!("셸 프로필 '{shell_agent}'이(가) 없습니다 — 설정을 다시 읽어 주세요"));
+                    }
+                    // the focused pane's folder; an applet (inbox, document) has none of its own
+                    let cwd = if src.kind.is_applet() { t.workspace.clone() } else { src.cwd.clone() };
+                    (shell_agent.to_string(), cwd)
+                } else if src.kind.is_applet() {
+                    (loaded.config.default_agent.clone(), t.workspace.clone())
+                } else {
+                    (src.agent.clone(), t.workspace.clone())
+                };
                 let id = self.new_pane_id();
                 self.panes.insert(
                     id.clone(),
@@ -2278,12 +2297,70 @@ mod tests {
         }
     }
 
+    /// Direction of the split that holds leaf `id` directly.
+    fn parent_dir(n: &LayoutNode<PaneId>, id: &PaneId) -> Option<Dir> {
+        match n {
+            LayoutNode::Leaf(_) => None,
+            LayoutNode::Split { dir, children, .. } => {
+                if children.iter().any(|c| matches!(c, LayoutNode::Leaf(x) if x == id)) {
+                    Some(*dir)
+                } else {
+                    children.iter().find_map(|c| parent_dir(c, id))
+                }
+            }
+        }
+    }
+
+    /// plan 261204 §5: 「셸로 창 좌우/상하 분할」 — always the shell profile, in the focused
+    /// pane's folder, focused; from an agent pane, a shell pane and an applet alike.
+    #[test]
+    fn split_pane_shell_opens_the_shell_in_the_panes_folder() {
+        let l = loaded_fixture();
+        let mut ws = Workspace::from_config(&l);
+        let lead = pane(&ws, "api", "lead");
+        assert_eq!(ws.panes[&lead].agent, "claude");
+        let sub = root(&l).join("api").join("server");
+        ws.panes.get_mut(&lead).unwrap().cwd = sub.clone();
+        for (dir, from_shell) in [(Dir::Horizontal, false), (Dir::Vertical, false), (Dir::Horizontal, true), (Dir::Vertical, true)] {
+            let src = if from_shell { pane(&ws, "api", "tests") } else { lead.clone() };
+            let src_cwd = ws.panes[&src].cwd.clone();
+            let fx = ws.apply(WsCommand::SplitPane { pane: src.clone(), dir, shell: true }, &l).unwrap();
+            assert_eq!(fx.spawn.len(), 1);
+            let new = fx.spawn[0].0.clone();
+            let p = &ws.panes[&new];
+            assert_eq!(p.agent, crate::profiles::SHELL_PROFILE, "{dir:?} from shell={from_shell}");
+            assert_eq!(p.kind, PaneKind::Terminal);
+            assert_eq!((p.role, p.prompt.as_deref()), (None, None));
+            assert_eq!(p.cwd, src_cwd, "the focused pane's folder");
+            assert_eq!(tab(&ws, "api").last_focused_pane_id, new, "focus moves to the new shell");
+            assert_eq!(parent_dir(&tab(&ws, "api").layout, &new), Some(dir));
+            assert_eq!(parent_dir(&tab(&ws, "api").layout, &src), Some(dir), "split next to the source");
+        }
+        assert_eq!(ws.panes.values().filter(|p| p.cwd == sub).count(), 3, "lead + its two shells");
+        // the plain split is unchanged: the source's kind, the tab folder
+        let fx = ws.apply(WsCommand::SplitPane { pane: lead.clone(), dir: Dir::Vertical, shell: false }, &l).unwrap();
+        let p = &ws.panes[&fx.spawn[0].0];
+        assert_eq!((p.agent.as_str(), p.cwd.clone()), ("claude", root(&l).join("api")));
+        // from an applet (no folder of its own): the tab folder
+        ws.panes.get_mut(&lead).unwrap().kind = PaneKind::Applet { kind: "inbox".into() };
+        let fx = ws.apply(WsCommand::SplitPane { pane: lead.clone(), dir: Dir::Vertical, shell: true }, &l).unwrap();
+        let p = &ws.panes[&fx.spawn[0].0];
+        assert_eq!((p.agent.as_str(), p.cwd.clone()), (crate::profiles::SHELL_PROFILE, root(&l).join("api")));
+        // no shell profile: refused, nothing changes
+        let mut no_shell = loaded_fixture();
+        no_shell.profiles.remove(crate::profiles::SHELL_PROFILE);
+        let before = ws.clone();
+        let err = ws.apply(WsCommand::SplitPane { pane: pane(&ws, "api", "coder"), dir: Dir::Vertical, shell: true }, &no_shell).unwrap_err();
+        assert!(err.contains("셸"), "{err}");
+        assert_eq!(ws, before);
+    }
+
     #[test]
     fn split_pane_adds_and_focuses() {
         let l = loaded_fixture();
         let mut ws = Workspace::from_config(&l);
         let tests = pane(&ws, "api", "tests");
-        let fx = ws.apply(WsCommand::SplitPane { pane: tests.clone(), dir: Dir::Vertical }, &l).unwrap();
+        let fx = ws.apply(WsCommand::SplitPane { pane: tests.clone(), dir: Dir::Vertical, shell: false }, &l).unwrap();
         assert_eq!(fx.spawn.len(), 1);
         assert!(fx.kill.is_empty());
         let new = fx.spawn[0].0.clone();
@@ -2294,11 +2371,11 @@ mod tests {
         assert_eq!(p.prompt, None);
         assert_eq!(p.tab, tab(&ws, "api").id);
         assert_eq!(tab(&ws, "api").last_focused_pane_id, new);
-        let fx = ws.apply(WsCommand::SplitPane { pane: pane(&ws, "api", "lead"), dir: Dir::Horizontal }, &l).unwrap();
+        let fx = ws.apply(WsCommand::SplitPane { pane: pane(&ws, "api", "lead"), dir: Dir::Horizontal, shell: false }, &l).unwrap();
         assert_eq!(ws.panes[&fx.spawn[0].0].name, "pane-2");
         assert_eq!(ws.panes[&fx.spawn[0].0].agent, "claude");
         let before = ws.clone();
-        assert!(ws.apply(WsCommand::SplitPane { pane: "p999".into(), dir: Dir::Vertical }, &l).is_err());
+        assert!(ws.apply(WsCommand::SplitPane { pane: "p999".into(), dir: Dir::Vertical, shell: false }, &l).is_err());
         assert_eq!(ws, before);
     }
 
@@ -2671,7 +2748,7 @@ mod tests {
         ws.set_status(&disp, PaneStatus::Running);
         assert_eq!(ws.running_count(), 1, "an applet is not a live process");
         // splitting an applet makes a terminal pane with the default agent
-        ws.apply(WsCommand::SplitPane { pane: inbox.clone(), dir: Dir::Vertical }, &l).unwrap();
+        ws.apply(WsCommand::SplitPane { pane: inbox.clone(), dir: Dir::Vertical, shell: false }, &l).unwrap();
         let new = ws.tabs[&ws.panes[&inbox].tab].last_focused_pane_id.clone();
         assert_eq!(ws.panes[&new].kind, PaneKind::Terminal);
         assert_eq!(ws.panes[&new].agent, l.config.default_agent);
@@ -3336,8 +3413,12 @@ mod tests {
 
     #[test]
     fn ws_command_json_shape() {
+        // the old call (no `shell`) still parses and means the plain split; it serializes back as it was
         let c: WsCommand = serde_json::from_str(r#"{"type":"splitPane","pane":"p1","dir":"vertical"}"#).unwrap();
-        assert_eq!(c, WsCommand::SplitPane { pane: "p1".into(), dir: Dir::Vertical });
+        assert_eq!(c, WsCommand::SplitPane { pane: "p1".into(), dir: Dir::Vertical, shell: false });
+        assert_eq!(serde_json::to_value(&c).unwrap(), serde_json::json!({"type":"splitPane","pane":"p1","dir":"vertical"}));
+        let c: WsCommand = serde_json::from_str(r#"{"type":"splitPane","pane":"p1","dir":"horizontal","shell":true}"#).unwrap();
+        assert_eq!(c, WsCommand::SplitPane { pane: "p1".into(), dir: Dir::Horizontal, shell: true });
         let c: WsCommand = serde_json::from_str(r#"{"type":"setFocus","group":"g1","tab":null,"pane":null}"#).unwrap();
         assert_eq!(c, WsCommand::SetFocus { group: "g1".into(), tab: None, pane: None });
         assert_eq!(
