@@ -1526,6 +1526,7 @@ mod tests {
                 sync_input: false,
                 role,
                 team_seq: Default::default(),
+                asks: Vec::new(),
             };
             tabs.insert(id.into(), t);
         };

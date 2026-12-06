@@ -531,8 +531,31 @@ pub fn execute(state: &AppState, cmd: WsCommand) -> Result<Snapshot, String> {
                 None => execute_model(state, cmd),
             }
         }
+        WsCommand::ClearAsk { ref tab, ref id } => {
+            // 결정 N: a ⚠ the focus mode still holds for the question goes with it
+            let ask = state.ws.lock().unwrap().tabs.get(tab).and_then(|t| t.asks.iter().find(|a| a.id == *id).cloned());
+            let snap = execute_model(state, cmd)?;
+            if let Some(a) = ask {
+                crate::attention::undefer_ask(state, &a);
+            }
+            Ok(snap)
+        }
         _ => execute_model(state, cmd),
     }
+}
+
+/// `need_user` (결정 N, plan 261204 §11): question `reason` of `pane` waits on `tab`
+/// (`WsCommand::AddAsk`, stamped now). Returns its id, read under the same lock as the change.
+pub fn add_ask(state: &AppState, tab: &str, pane: &str, reason: String, from: Option<String>) -> Result<String, String> {
+    let at = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
+    let id = {
+        let mut ws = state.ws.lock().unwrap();
+        let loaded = state.loaded.read().unwrap();
+        ws.apply(WsCommand::AddAsk { tab: tab.into(), pane: pane.into(), reason, at, from }, &loaded)?;
+        format!("q{}", ws.counters.ask)
+    };
+    publish(state);
+    Ok(id)
 }
 
 /// Decision c (remove-tab spec §2): a Manager tab is not closed while it has unfinished inbox

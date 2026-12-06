@@ -39,6 +39,8 @@ pub const PERMISSIONS: &[(&str, &[Role])] = &[
     ("create_manager_tab", &[D]),
     ("close_manager_tab", &[D]),
     ("need_user", &[D, H, M, L, Mb]),
+    ("need_user_clear", &[D, H, M, L, Mb]),
+    ("need_user_list", &[D, H, M, L, Mb]),
     ("env_status", &[D, H, M, L, Mb]),
     ("env_skip", &[D]),
     ("env_set_source", &[D]),
@@ -233,7 +235,7 @@ fn implemented() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "need_user",
-            description: "사용자의 판단·결정이 필요할 때 호출합니다. 먼저 질문을 화면에 쓰고 이 도구를 부르면, 앱이 이 창의 탭에 ⚠ 표시와 사유를 띄웁니다(사용자가 이 창으로 오면 해제). 포커스는 옮기지 않습니다.",
+            description: "사용자의 판단·결정이 필요할 때 호출합니다. 먼저 질문을 화면에 쓰고 이 도구를 부르면, 앱이 이 창의 탭에 ⚠ 표시와 사유(사용자가 이 창으로 오면 해제), 그리고 답할 때까지 남는 「결정 N」을 띄웁니다. 포커스는 옮기지 않습니다. 반환: {id, message} — 답을 받으면 need_user_clear(id)로 끕니다.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -242,6 +244,22 @@ fn implemented() -> Vec<ToolDef> {
                 "required": ["reason"],
                 "additionalProperties": false
             }),
+        },
+        ToolDef {
+            name: "need_user_clear",
+            description: "need_user로 물은 질문의 답을 받았을 때 그 탭의 「결정 N」에서 끕니다. id를 주면 그 질문(팀 리드·팀원은 자기 질문만), 주지 않으면 이 창이 물은 질문 모두. 이미 뜬 ⚠는 그대로입니다(창을 보면 꺼짐).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "need_user가 돌려준 질문 id(예: q3). 없으면 이 창의 질문 모두" }
+                },
+                "additionalProperties": false
+            }),
+        },
+        ToolDef {
+            name: "need_user_list",
+            description: "탭의 「결정 N」에 남은 질문(아직 끄지 않은 need_user)을 돌려줍니다: [{id, reason, at, from}], 오래된 것부터. 상시 에이전트는 자기 탭 전부, 팀 리드·팀원은 자기 질문만. 새 세션은 시작할 때 불러, 남은 질문을 다시 묻거나 need_user_clear로 끕니다.",
+            input_schema: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
         },
         ToolDef {
             name: "env_status",
@@ -464,6 +482,8 @@ pub fn call(state: &AppState, caller: &Caller, name: &str, args: Value) -> Resul
         "create_manager_tab" => create_manager_tab(state, caller, &args),
         "close_manager_tab" => close_manager_tab(state, &args),
         "need_user" => crate::attention::need_user(state, caller, &args),
+        "need_user_clear" => crate::attention::need_user_clear(state, caller, &args),
+        "need_user_list" => crate::attention::need_user_list(state, caller),
         "env_status" => Ok(json!({ "items": crate::envcheck::status(state) })),
         "env_skip" => env_skip(state, &args),
         "env_set_source" => env_set_source(state, &args),
@@ -1188,21 +1208,25 @@ mod tests {
             names(Role::Manager),
             [
                 "inbox_post", "inbox_note", "inbox_propose_close", "inbox_list", "issue_create", "hire_lead", "dismiss",
-                "dismiss_team", "list_team", "handoff_done", "need_user", "env_status"
+                "dismiss_team", "list_team", "handoff_done", "need_user", "need_user_clear", "need_user_list", "env_status"
             ]
         );
         assert_eq!(
             names(Role::Dispatcher),
             [
-                "inbox_list", "handoff_done", "create_manager_tab", "close_manager_tab", "need_user", "env_status", "env_skip",
+                "inbox_list", "handoff_done", "create_manager_tab", "close_manager_tab", "need_user", "need_user_clear", "need_user_list",
+                "env_status", "env_skip",
                 "env_set_source", "config_reload", "focus_status", "focus_set", "todo_add", "todo_start", "todo_done",
                 "todo_move", "todo_hold", "todo_resume", "todo_remove", "todo_clear", "todo_list", "inbox_delete",
                 "inbox_confirm_done"
             ]
         );
-        assert_eq!(names(Role::Lead), ["inbox_list", "hire_member", "dismiss", "dismiss_team", "list_team", "need_user", "env_status"]);
-        assert_eq!(names(Role::Handover), ["inbox_list", "handoff_done", "need_user", "env_status"]);
-        assert_eq!(names(Role::Member), ["inbox_list", "need_user", "env_status"]);
+        assert_eq!(
+            names(Role::Lead),
+            ["inbox_list", "hire_member", "dismiss", "dismiss_team", "list_team", "need_user", "need_user_clear", "need_user_list", "env_status"]
+        );
+        assert_eq!(names(Role::Handover), ["inbox_list", "handoff_done", "need_user", "need_user_clear", "need_user_list", "env_status"]);
+        assert_eq!(names(Role::Member), ["inbox_list", "need_user", "need_user_clear", "need_user_list", "env_status"]);
     }
 
     // ── team tools · create_manager_tab (Task 8) ──
@@ -2854,5 +2878,143 @@ mod tests {
         assert_eq!(todo_state(&f, "t2"), TodoState::Done, "the change stays");
         let r = f.call("dispatcher", "todo_clear", json!({})).unwrap();
         assert_eq!(r["warnings"].as_array().unwrap().len(), 1);
+    }
+
+    // ── 결정 N: need_user questions on the tab (plan 261204 §11) ──
+
+    /// The billing tab's waiting questions as (id, reason, from).
+    fn asks_of(f: &Fx, tab_session: &str) -> Vec<(String, String, Option<String>)> {
+        let tab = f.who(tab_session).tab;
+        let ws = f.state.ws.lock().unwrap();
+        ws.tabs[&tab].asks.iter().map(|a| (a.id.clone(), a.reason.clone(), a.from.clone())).collect()
+    }
+    /// (attention, reason) of a session's pane.
+    fn att_of(f: &Fx, s: &str) -> (bool, Option<String>) {
+        let pane = f.who(s).pane;
+        let ws = f.state.ws.lock().unwrap();
+        (ws.panes[&pane].attention, ws.panes[&pane].attention_reason.clone())
+    }
+    /// billing + team a (lead, one member).
+    fn billing_team() -> Fx {
+        let f = fx(TWO_MANAGERS);
+        f.brief("billing/teams/a/brief.md");
+        f.call("billing", "hire_lead", json!({"team":"a","brief_path":"teams/a/brief.md"})).unwrap();
+        f.call("billing-a-lead", "hire_member", json!({})).unwrap();
+        f
+    }
+
+    /// need_user returns `{id, message}` (the message names the id and need_user_clear), lists
+    /// the question on the caller's tab and still raises the ⚠ as before — a Manager that never
+    /// reads the result works as it did. need_user_list: `[{id, reason, at, from}]` or a line.
+    #[test]
+    fn need_user_returns_an_id_and_lists_the_question() {
+        let f = fx(TWO_MANAGERS);
+        let r = f.call("billing", "need_user", json!({"reason": "배포\n할까요?"})).unwrap();
+        assert_eq!(r["id"], "q1");
+        let msg = r["message"].as_str().unwrap();
+        assert!(msg.contains("q1") && msg.contains("need_user_clear(\"q1\")") && msg.contains("⚠"), "{msg}");
+        assert_eq!(asks_of(&f, "billing"), [("q1".into(), "배포 할까요?".into(), Some("billing".into()))]);
+        assert!(asks_of(&f, "ops").is_empty());
+        assert_eq!(att_of(&f, "billing"), (true, Some("배포 할까요?".into())), "the ⚠ as before");
+        let pane = f.who("billing").pane;
+        assert_eq!(f.state.ws.lock().unwrap().panes[&pane].attention_kind, Some(crate::workspace::AttentionKind::Question));
+        let l = f.call("billing", "need_user_list", json!({})).unwrap();
+        assert_eq!(l.as_array().unwrap().len(), 1, "{l}");
+        assert_eq!((&l[0]["id"], &l[0]["reason"], &l[0]["from"]), (&json!("q1"), &json!("배포 할까요?"), &json!("billing")));
+        assert!(chrono::DateTime::parse_from_rfc3339(l[0]["at"].as_str().unwrap()).is_ok(), "{l}");
+        assert!(l[0].get("pane").is_none(), "{l}");
+        let none = f.call("ops", "need_user_list", json!({})).unwrap();
+        assert!(none.as_str().unwrap().contains("없습니다"), "{none}");
+        // the dispatcher's own question waits on its tab (G2); ids go on across tabs
+        assert_eq!(f.call("dispatcher", "need_user", json!({"reason": "확인"})).unwrap()["id"], "q2");
+        assert_eq!(asks_of(&f, "dispatcher"), [("q2".into(), "확인".into(), Some("dispatcher".into()))]);
+        assert_eq!(f.call("dispatcher", "need_user_list", json!({})).unwrap().as_array().unwrap().len(), 1);
+        // a refused call lists nothing
+        assert!(f.call("billing", "need_user", json!({"reason": " \n"})).is_err());
+        assert_eq!(asks_of(&f, "billing").len(), 1);
+        // more than 20 on a tab: the oldest go
+        for i in 0..crate::workspace::ASKS_MAX {
+            f.call("billing", "need_user", json!({"reason": format!("질문 {i}")})).unwrap();
+        }
+        let a = asks_of(&f, "billing");
+        assert_eq!((a.len(), a[0].1.as_str()), (crate::workspace::ASKS_MAX, "질문 0"), "q1 went first");
+    }
+
+    /// G3: a team session's question counts on its Manager's tab with `{session}: ` in front
+    /// (cut at 200 characters); its ⚠ keeps the plain reason. A team session lists and clears
+    /// only its own; the Manager any of its tab; without an id, what the caller's pane asked.
+    #[test]
+    fn need_user_clear_takes_one_or_all_and_refuses_anothers() {
+        let f = billing_team();
+        f.call("billing", "need_user", json!({"reason": "배포할까요?"})).unwrap(); // q1
+        f.call("billing", "need_user", json!({"reason": "롤백할까요?"})).unwrap(); // q2
+        f.call("billing-a-lead", "need_user", json!({"reason": "어느 서버?"})).unwrap(); // q3
+        f.call("billing-a-m1", "need_user", json!({"reason": "로그 지울까요?"})).unwrap(); // q4
+        let a = asks_of(&f, "billing");
+        assert_eq!(a[2], ("q3".into(), "billing-a-lead: 어느 서버?".into(), Some("billing-a-lead".into())));
+        assert_eq!(a[3].1, "billing-a-m1: 로그 지울까요?");
+        assert_eq!(att_of(&f, "billing-a-lead"), (true, Some("어느 서버?".into())), "the ⚠ has no prefix");
+        let long = f.call("billing-a-lead", "need_user", json!({"reason": "가".repeat(300)})).unwrap(); // q5
+        let cut = asks_of(&f, "billing")[4].1.clone();
+        assert!(cut.starts_with("billing-a-lead: 가") && cut.chars().count() == crate::workspace::ATTENTION_REASON_MAX, "{cut}");
+        // lists: a team session its own, the Manager all
+        let ids = |v: Value| v.as_array().map(|a| a.iter().map(|x| x["id"].as_str().unwrap().to_string()).collect::<Vec<_>>()).unwrap_or_default();
+        assert_eq!(ids(f.call("billing-a-lead", "need_user_list", json!({})).unwrap()), ["q3", "q5"]);
+        assert_eq!(ids(f.call("billing-a-m1", "need_user_list", json!({})).unwrap()), ["q4"]);
+        assert_eq!(ids(f.call("billing", "need_user_list", json!({})).unwrap()), ["q1", "q2", "q3", "q4", "q5"]);
+        // refused, nothing changes: another's question, an unknown id, another tab's, a bad id
+        let e = f.call("billing-a-m1", "need_user_clear", json!({"id": "q3"})).unwrap_err();
+        assert!(e.contains("billing-a-lead") && e.contains("끌 수 없습니다"), "{e}");
+        assert!(f.call("billing-a-lead", "need_user_clear", json!({"id": "q99"})).unwrap_err().contains("q99"));
+        assert!(f.call("ops", "need_user_clear", json!({"id": "q1"})).unwrap_err().contains("이 탭에 없습니다"));
+        assert!(f.call("billing", "need_user_clear", json!({"id": 3})).unwrap_err().contains("문자열"));
+        assert_eq!(asks_of(&f, "billing").len(), 5);
+        // the Manager clears a member's by id
+        let r = f.call("billing", "need_user_clear", json!({"id": "q4"})).unwrap();
+        assert!(r.as_str().unwrap().contains("q4"), "{r}");
+        // without an id: what this pane asked (the Manager's two, not the lead's)
+        let r = f.call("billing", "need_user_clear", json!({})).unwrap();
+        assert!(r.as_str().unwrap().contains("2개(q1, q2)"), "{r}");
+        assert_eq!(ids(f.call("billing", "need_user_list", json!({})).unwrap()), ["q3", "q5"]);
+        assert!(att_of(&f, "billing").0, "a ⚠ already shown stays (looking at the pane clears it)");
+        // the lead clears its own by id, then the rest without one
+        f.call("billing-a-lead", "need_user_clear", json!({"id": long["id"]})).unwrap();
+        f.call("billing-a-lead", "need_user_clear", json!({"id": ""})).unwrap();
+        assert!(asks_of(&f, "billing").is_empty());
+        let r = f.call("billing-a-lead", "need_user_clear", json!({})).unwrap();
+        assert!(r.as_str().unwrap().contains("끌 결정 대기가 없습니다"), "{r}");
+    }
+
+    /// A team session's question answered during a focus mode: its held ⚠ (the plain reason —
+    /// the question carries the session prefix, and a long one is cut) does not come back.
+    #[test]
+    fn a_team_question_cleared_while_held_does_not_come_back() {
+        let f = billing_team();
+        crate::focus::set(&f.state, crate::focus::FocusMode::Focus).unwrap();
+        let q = f.call("billing-a-lead", "need_user", json!({"reason": "어느 서버?"})).unwrap();
+        assert!(q["message"].as_str().unwrap().contains("집중근무"), "{q}");
+        assert_eq!(asks_of(&f, "billing").len(), 1, "listed at once");
+        f.call("billing", "need_user_clear", json!({"id": q["id"]})).unwrap();
+        f.call("billing-a-m1", "need_user", json!({"reason": format!("{} 끝", "나".repeat(250))})).unwrap();
+        f.call("billing-a-m1", "need_user_clear", json!({})).unwrap();
+        crate::focus::set(&f.state, crate::focus::FocusMode::Normal).unwrap();
+        assert_eq!(att_of(&f, "billing-a-lead"), (false, None));
+        assert_eq!(att_of(&f, "billing-a-m1"), (false, None), "the cut question matched its held ⚠");
+    }
+
+    /// The user's ✕ (`ClearAsk` through ws_command — no role check) and closing the tab.
+    #[test]
+    fn the_users_cross_and_closing_the_tab_take_questions() {
+        let f = fx(TWO_MANAGERS);
+        let q = f.call("billing", "need_user", json!({"reason": "배포할까요?"})).unwrap();
+        let tab = f.who("billing").tab;
+        let snap = crate::launcher::execute(&f.state, WsCommand::ClearAsk { tab: tab.clone(), id: q["id"].as_str().unwrap().into() }).unwrap();
+        assert!(snap.workspace.tabs[&tab].asks.is_empty(), "the published snapshot has it gone");
+        f.call("ops", "need_user", json!({"reason": "정리할까요?"})).unwrap();
+        let ops = f.who("ops").tab;
+        let v = serde_json::to_value(crate::launcher::snapshot(&f.state)).unwrap();
+        assert_eq!(v["workspace"]["tabs"][&ops]["asks"][0]["reason"], "정리할까요?", "the screen reads tabs[id].asks");
+        crate::launcher::execute(&f.state, WsCommand::CloseTab { tab: ops.clone() }).unwrap();
+        assert!(f.state.ws.lock().unwrap().tabs.values().all(|t| t.asks.is_empty()));
     }
 }

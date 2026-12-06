@@ -127,6 +127,11 @@ impl FocusState {
         true
     }
 
+    /// `pane`'s held `need_user` reason, if any.
+    pub fn held(&self, pane: &str) -> Option<String> {
+        self.inner.lock().unwrap().deferred.iter().find(|(p, _)| p == pane).map(|(_, r)| r.clone())
+    }
+
     /// Drop `pane`'s held request if it is exactly `reason` (its question was answered before
     /// the mode ended — `need_user_clear`). Another reason (a later `need_user`) stays. Returns
     /// whether one was dropped.
@@ -366,7 +371,8 @@ mod tests {
         let f = fixture();
         set(&f.state, FocusMode::Focus).unwrap();
         let r = f.call(Role::Manager, "need_user", json!({"reason": "배포 승인 필요"})).unwrap();
-        assert!(r.as_str().unwrap().contains("집중근무"), "{r}");
+        let msg = r["message"].as_str().unwrap();
+        assert!(msg.contains("집중근무") && msg.contains("need_user_clear(\"q1\")"), "{r}");
         assert_eq!(f.attention(Role::Manager), (false, None), "no ⚠ while focused");
         // the same pane asks again: the latest reason is kept
         f.call(Role::Manager, "need_user", json!({"reason": "배포 승인 필요(재요청)"})).unwrap();
@@ -399,6 +405,40 @@ mod tests {
         crate::launcher::execute(&f.state, crate::workspace::WsCommand::SetAttention { pane: f.pane_of(Role::Manager), on: false, reason: None, kind: None }).unwrap();
         f.call(Role::Manager, "need_user", json!({"reason": "확인"})).unwrap();
         assert!(!f.attention(Role::Manager).0);
+    }
+
+    /// 결정 N (plan 261204 §11): in a focus mode a need_user question is listed on the tab at
+    /// once (the frontend hides it until the end, by `at`) while its ⚠ waits. Answered while
+    /// held — need_user_clear, or the user's ✕ (`ClearAsk`) — its ⚠ does not come back on
+    /// release; one not answered does, and stays listed.
+    #[test]
+    fn a_question_answered_while_held_does_not_come_back() {
+        let f = fixture();
+        let tab = f.caller(Role::Manager).tab;
+        let asks = || -> Vec<String> { f.state.ws.lock().unwrap().tabs[&tab].asks.iter().map(|a| a.reason.clone()).collect() };
+        set(&f.state, FocusMode::Focus).unwrap();
+        let q = f.call(Role::Manager, "need_user", json!({"reason": "배포할까요?"})).unwrap();
+        assert_eq!(asks(), ["배포할까요?"], "listed at once");
+        assert_eq!(f.attention(Role::Manager), (false, None));
+        f.call(Role::Manager, "need_user_clear", json!({"id": q["id"]})).unwrap();
+        assert!(asks().is_empty());
+        set(&f.state, FocusMode::Normal).unwrap();
+        assert_eq!(f.attention(Role::Manager), (false, None), "answered while held: no ⚠ on release");
+        // the user's ✕ takes the same way
+        set(&f.state, FocusMode::Hold).unwrap();
+        let q = f.call(Role::Manager, "need_user", json!({"reason": "롤백할까요?"})).unwrap();
+        let id = q["id"].as_str().unwrap().to_string();
+        crate::launcher::execute(&f.state, crate::workspace::WsCommand::ClearAsk { tab: tab.clone(), id }).unwrap();
+        set(&f.state, FocusMode::Normal).unwrap();
+        assert_eq!(f.attention(Role::Manager), (false, None), "dismissed while held");
+        // not answered: back on release, still listed; clearing an older one keeps a newer held ⚠
+        set(&f.state, FocusMode::Focus).unwrap();
+        let old = f.call(Role::Manager, "need_user", json!({"reason": "첫 질문"})).unwrap();
+        f.call(Role::Manager, "need_user", json!({"reason": "둘째 질문"})).unwrap();
+        f.call(Role::Manager, "need_user_clear", json!({"id": old["id"]})).unwrap();
+        set(&f.state, FocusMode::Normal).unwrap();
+        assert_eq!(f.attention(Role::Manager), (true, Some("둘째 질문".into())));
+        assert_eq!(asks(), ["둘째 질문"]);
     }
 
     /// `undefer` drops only that pane's exact held reason.
