@@ -18,7 +18,9 @@ import {
   refreshHeader,
 } from './pane.js';
 import { boardEntry } from './status-logic.js';
-import { closeProposedByTab, decisionsByTab } from './dashboard-logic.js';
+import { closeProposedByTab } from './dashboard-logic.js';
+import { decisionsByTab, askFocusCommands, clearAskCommand } from './decision-logic.js';
+import { configureDecisionPop, hoverDecisionPop, tapDecisionPop, refreshDecisionPop, closeDecisionPop } from './decision-pop.js';
 import {
   renderGroups,
   renderGroupChrome,
@@ -756,24 +758,38 @@ export function render(snap) {
 }
 
 /**
- * Tab bars and the sidebar of `ws` with the cached board (tab icons, pane marks) and inbox items
- * (✓N close proposals and 「결정 N」, under the focus state like the inbox list).
+ * Tab bars and the sidebar of `ws` with the cached board (tab icons, pane marks), inbox items
+ * (✓N close proposals, under the focus state like the inbox list) and the tabs' need_user
+ * questions (「결정 N」, Tab.asks under the same focus rule); the open 「결정 N」 list follows.
  */
 function renderChrome(ws) {
   const groupsEl = $('groups');
+  const decisions = decisionsByTab(ws, focusSync.state);
   renderGroupChrome(groupsEl, ws, {
     board,
     proposed: closeProposedByTab(inboxItems, focusSync.state),
-    decisions: decisionsByTab(inboxItems, focusSync.state),
+    decisions,
     onSelectTab: (group, tab) => selectTab(ws, group, tab),
     onRefocus: () => {
       if (!overlayOpen()) applyFocus(current);
     },
-    // 「결정 N」: the inbox applet, then the tab's first waiting item (the todo card Enter way) —
-    // from the pane focused when clicked (the model may have moved on since this draw)
-    onDecision: (tabName, itemId) => jumpToInboxItem(itemId, current ? focusedPaneId(current.workspace) : null),
+    onDecision: focusAsk,
+    onDecisionPop: (how, badge, tabId, d) => (how === 'tap' ? tapDecisionPop : hoverDecisionPop)(badge, tabId, d),
   });
+  refreshDecisionPop(decisions);
   renderSidebar($('sidebar'), ws, { board, todos, onSelect: (g, t, p) => setFocus(g, t, p) });
+}
+
+/**
+ * 「결정 N」 click / a row of its list: focus the pane that asked (else select the tab), planned
+ * against the snapshot current when it runs. A user action, queued like keys.
+ */
+function focusAsk(tabId, ask) {
+  closeDecisionPop();
+  enqueue(() => {
+    const cmds = current && askFocusCommands(current.workspace, tabId, ask);
+    return cmds && cmds.length ? execute(cmds) : undefined;
+  });
 }
 
 // Sidebar 「하는 일」 (plan 261204): a Manager without a terminal title shows its 진행 todo —
@@ -863,8 +879,8 @@ function refreshProposals() {
 
 /**
  * Focus the inbox applet (the one in `fromPane`'s tab, else any — inboxJumpCommand) and open item
- * `itemId` there: Enter on a todo card and a click on a tab's 「결정 N」. A user action, queued
- * like keys (the no-auto-focus rule holds).
+ * `itemId` there: Enter on a todo card. A user action, queued like keys (the no-auto-focus rule
+ * holds).
  */
 function jumpToInboxItem(itemId, fromPane) {
   return enqueue(async () => {
@@ -924,7 +940,7 @@ const focusSync = makeFocusSync({
     setDashboardFocus(state);
     if (current) {
       renderStatus(current);
-      renderChrome(current.workspace); // ✓N follows the inbox list's focus rule
+      renderChrome(current.workspace); // ✓N and 「결정 N」 follow the inbox list's focus rule
     }
   },
 });
@@ -1069,6 +1085,13 @@ configureDocView({ toast, prompt, choose });
 configureMemo({ render: renderMarkdown, loadImages, confirm, toast, choose });
 // Enter / double-click on a dashboard row focuses that pane (a user action, queued like keys)
 configureDashboard({ jump: (cmd) => enqueue(() => execute([cmd])), toast });
+// The 「결정 N」 list: a row goes to the pane that asked; ✕ clears that question (G1, no rights
+// check for the user) — both user actions, queued like keys
+configureDecisionPop({
+  onFocus: focusAsk,
+  onClear: (tabId, id) => enqueue(() => execute([clearAskCommand(tabId, id)])),
+  overlayOpen,
+});
 // Enter on a todo card: focus the inbox applet of that tab and open the item there (a user
 // action, queued like keys — the no-auto-focus rule holds)
 configureTodo({

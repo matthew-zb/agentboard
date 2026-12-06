@@ -42,7 +42,7 @@
   --badge-proposed: #6a5312;
   --badge-proposed-text: #ffe08a;
   --badge-done: #2c4a35;
-  /* 「결정 N」 and the inbox 결정 mark (plan 261204 탭결정대기표시): orange, dark text */
+  /* 「결정 N」 on a tab (plan 261204 탭결정대기표시 §11): orange, dark text */
   --badge-ask: #ff9a3c;
   --badge-ask-text: #1e1e1e;
   --risk: #ff9a6a;
@@ -167,10 +167,20 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .st-busy { color: var(--st-busy); }
 /* ✓N close proposals after the tab name (③): apart from the activity icon */
 .tab-done { color: var(--ok); font-size: 11px; flex-shrink: 0; }
-/* 「결정 N」 after ✓N (plan 261204 탭결정대기표시): inbox items waiting for the user's answer — a
-   click opens the first one in the inbox. Never shrinks: a narrow bar cuts the name first */
+/* 「결정 N」 after ✓N (plan 261204 탭결정대기표시 §11): need_user questions of the tab not cleared
+   yet — a click focuses the pane of the oldest. Never shrinks: a narrow bar cuts the name first */
 .tab-decision { flex-shrink: 0; padding: 0 5px; border-radius: 7px; font-size: 11px; line-height: 15px; font-weight: 600; background: var(--badge-ask); color: var(--badge-ask-text); cursor: pointer; }
 .tab-decision:hover { box-shadow: 0 0 0 1px var(--text); }
+/* its list (decision-pop.js): on <body>, so the tab bar never clips it; fixed, placed under the
+   badge inside the window (the phone too) */
+.dec-pop { position: fixed; z-index: 40; width: max-content; max-width: min(420px, calc(100vw - 16px)); max-height: min(60vh, 420px); overflow: auto; padding: 4px 0; background: var(--chrome); color: var(--text); border: 1px solid var(--line); border-left: 3px solid var(--badge-ask); border-radius: 4px; box-shadow: 0 6px 20px var(--shadow); font-size: 12px; }
+.dec-pop-head { padding: 2px 10px 4px; color: var(--muted); font-size: 11px; white-space: nowrap; }
+.dec-row { display: flex; align-items: flex-start; gap: 8px; padding: 4px 4px 4px 10px; cursor: pointer; }
+.dec-row:hover { background: var(--chrome-2); }
+.dec-reason { flex: 1; min-width: 0; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dec-time { flex-shrink: 0; color: var(--muted); font-size: 11px; line-height: 17px; }
+.dec-clear { flex-shrink: 0; width: 22px; height: 18px; padding: 0; background: none; color: var(--muted); border: 1px solid transparent; border-radius: 3px; font: inherit; line-height: 16px; cursor: pointer; }
+.dec-clear:hover { color: var(--bad); border-color: var(--line); }
 
 /* ---- panes ---- */
 .pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 2px solid transparent; box-sizing: border-box; background: var(--bg); }
@@ -543,4 +553,7 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
   .tab { padding: 0 8px; gap: 4px; min-width: 0; }
   .tab-icon, .tab-act { flex-shrink: 0; }
   .tab-name { min-width: 0; max-width: 9em; overflow: hidden; text-overflow: ellipsis; }
+  /* the 「결정 N」 list under a finger: taller rows, a ✕ big enough to tap */
+  .dec-row { padding: 8px 4px 8px 10px; align-items: center; }
+  .dec-clear { width: 36px; height: 32px; font-size: 15px; }
 }

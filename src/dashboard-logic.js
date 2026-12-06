@@ -4,7 +4,6 @@
 // No DOM, no Tauri: unit-tested in Node. The view (not built yet) draws these rows.
 import { leafIds } from './layout.js';
 import { inboxFocusView } from './focus-logic.js';
-import { pendingAsk } from './inbox-logic.js';
 import { paneActivity } from './status-logic.js';
 
 /** Context size above this is shown as too large (the cap the psmux session board used). */
@@ -29,14 +28,6 @@ const boardEntry = (board, paneId) => {
   return e && typeof e === 'object' ? e : null;
 };
 
-/** The open items the inbox list shows under `focus` (inboxFocusView), in its order: the released
- * group first, then the rest newest first. */
-function listedOpenItems(items, focus) {
-  const all = (Array.isArray(items) ? items : []).filter((it) => it && typeof it === 'object');
-  const v = inboxFocusView(all, focus, { hideDone: true });
-  return [...v.released, ...v.rest];
-}
-
 /**
  * Open (state ≠ done) inbox items per owner tab name (R29: ownership is the tab name). Under
  * 집중근무 / 전달 멈춤 (`focus`, focus-logic.js state) only what the inbox list shows is counted —
@@ -45,7 +36,9 @@ function listedOpenItems(items, focus) {
  */
 export function inboxOpenCounts(items, focus = null) {
   const by = new Map();
-  for (const it of listedOpenItems(items, focus)) {
+  const all = (Array.isArray(items) ? items : []).filter((it) => it && typeof it === 'object');
+  const v = inboxFocusView(all, focus, { hideDone: true });
+  for (const it of [...v.released, ...v.rest]) {
     if (it.state === 'done' || !it.ownerName) continue;
     if (!by.has(it.ownerName)) by.set(it.ownerName, zeroCounts());
     const c = by.get(it.ownerName);
@@ -219,25 +212,5 @@ export function nightlySummary(n) {
 export function closeProposedByTab(items, focus = null) {
   const out = {};
   for (const [name, c] of Object.entries(inboxOpenCounts(items, focus))) if (c.closeProposed > 0) out[name] = c.closeProposed;
-  return out;
-}
-
-/**
- * Decisions the user is waiting on, per owner tab name — the tab bar's 「결정 N」 (plan 261204
- * 탭결정대기표시 §5.5): `{[tabName]: {count, asks: [{id, ask, askKind}]}}`, only tabs with some.
- * An item counts while pendingAsk says so (an ask on a new / in_progress item). `asks` keep the
- * inbox list's order (released group first), so `asks[0]` is the row a badge click opens. The
- * same items as inboxOpenCounts: under 집중근무 / 전달 멈춤 (`focus`) what came in during the
- * mode is left out until the release.
- */
-export function decisionsByTab(items, focus = null) {
-  const out = {};
-  for (const it of listedOpenItems(items, focus)) {
-    const a = pendingAsk(it);
-    if (!a || !it.ownerName) continue;
-    const d = (out[it.ownerName] ||= { count: 0, asks: [] });
-    d.count++;
-    d.asks.push({ id: it.id, ask: a.ask, askKind: a.kind });
-  }
   return out;
 }

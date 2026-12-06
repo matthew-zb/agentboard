@@ -159,8 +159,9 @@ function renderGroup(ws, gid, ctx) {
 /**
  * Refresh tab bars and focused/dim classes of every `.group` under `rootEl`.
  * ctx: `board` (board_status() or null, for the tab icons), `proposed` (`{[tabName]: n}`, the
- * ✓N close proposals), `decisions` (`{[tabName]: {count, asks}}`, 「결정 N」), `onSelectTab(groupId,
- * tabId)`, `onRefocus()`, `onDecision(tabName, itemId)` (a 「결정 N」 click).
+ * ✓N close proposals), `decisions` (`{[tabId]: {count, asks}}`, 「결정 N」), `onSelectTab(groupId,
+ * tabId)`, `onRefocus()`, `onDecision(tabId, ask)` / `onDecisionPop(how, badge, tabId, d)` (a
+ * 「결정 N」 click / its list — tabs.js renderTabBar).
  */
 export function renderGroupChrome(rootEl, ws, ctx) {
   const fg = ws.focus && ws.focus.groupId;
@@ -179,6 +180,7 @@ export function renderGroupChrome(rootEl, ws, ctx) {
       onSelect: (tid) => ctx.onSelectTab(g.id, tid),
       onRefocus: ctx.onRefocus,
       onDecision: ctx.onDecision,
+      onDecisionPop: ctx.onDecisionPop,
     });
     el.querySelector('.tabbar-slot').replaceChildren(bar);
   }
