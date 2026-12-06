@@ -388,6 +388,6 @@ test('app.js: counts read only while the sidebar is shown — on show, every 30 
   assert.match(src, /case 'sidebar':\n\s*setSidebar\(\);/, 'the palette toggle goes through setSidebar');
   assert.doesNotMatch(src.replace(/function setSidebar[\s\S]*?\n}\n/, ''), /toggleSidebar\(/, 'no other toggle bypasses the timer');
   assert.match(src, /api\.on\('inbox-changed', refreshIssues\)/);
-  assert.match(src, /renderSidebar\(\$\('sidebar'\), ws, \{[^}]*\bissues: issueCounts\b[^}]*\bonIssues: openIssueList\b/);
+  assert.match(src, /renderSidebar\(\$\('sidebar-tree'\), ws, \{[^}]*\bissues: issueCounts\b[^}]*\bonIssues: openIssueList\b/);
   assert.match(src, /registerCommand\('issues\.list'/);
 });

@@ -152,5 +152,5 @@ test('app.js: todo_list cached and re-read on todo-changed (one read at a time),
   assert.match(body, /\.todoList\(\)/);
   assert.match(body, /todosAgain = true/, 'a request while one is in flight runs once more after');
   assert.match(body, /renderChrome\(/);
-  assert.match(src, /renderSidebar\(\$\('sidebar'\), ws, \{[^}]*\bboard\b[^}]*\btodos\b/);
+  assert.match(src, /renderSidebar\(\$\('sidebar-tree'\), ws, \{[^}]*\bboard\b[^}]*\btodos\b/);
 });

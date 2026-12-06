@@ -92,6 +92,7 @@ import {
   claudeThemeNotice,
 } from './ui-prefs-logic.js';
 import { applyTheme } from './theme.js';
+import { startClock } from './clock.js';
 import { ISSUE_REFRESH_MS, issueFlow, issuesPaletteFlow, openIssueCommands } from './issues-logic.js';
 
 const $ = (id) => document.getElementById(id);
@@ -781,7 +782,7 @@ function renderChrome(ws) {
     onDecisionPop: (how, badge, tabId, d) => (how === 'tap' ? tapDecisionPop : hoverDecisionPop)(badge, tabId, d),
   });
   refreshDecisionPop(decisions);
-  renderSidebar($('sidebar'), ws, { board, todos, issues: issueCounts, onSelect: (g, t, p) => setFocus(g, t, p), onIssues: openIssueList });
+  renderSidebar($('sidebar-tree'), ws, { board, todos, issues: issueCounts, onSelect: (g, t, p) => setFocus(g, t, p), onIssues: openIssueList });
 }
 
 /**
@@ -1210,6 +1211,7 @@ if (api.isRemote()) {
     if (t) toast(t.text, t.kind);
   });
 }
+startClock($('sidebar-clock')); // the sidebar's top: time and date, once a minute (plan 261206_사이드바시계)
 api.on('env-changed', refreshEnv);
 refreshEnv();
 api.on('board-changed', refreshBoard);

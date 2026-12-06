@@ -367,7 +367,7 @@ const scenes = {
     await p.press('Enter');
     await sleep(600);
     const bar = await rect(p, { sel: '#sidebar' });
-    const tree = await rect(p, { sel: '#sidebar > ul.tree' });
+    const tree = await rect(p, { sel: '#sidebar-tree > ul.tree' }); // the clock card is above it, in the picture too
     if (!bar || !tree || bar.w < 50) throw new Error('사이드바가 열리지 않았습니다');
     const doing = await p.run(() => [...document.querySelectorAll('#sidebar .tree-doing')].map((e) => e.textContent));
     console.log(`  하는 일 ${doing.length}줄: ${doing.join(' | ')}`);

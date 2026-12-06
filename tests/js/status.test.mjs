@@ -386,7 +386,7 @@ test('app.js: one board cache — board-changed → board_status (once more afte
   assert.match(body, /renderMarks\(\)/);
   assert.match(src, /syncPane\(pane, \{[^}]*entry: boardEntryOf\(pane\.id\)/);
   assert.match(src, /renderGroupChrome\(groupsEl, ws, \{[^}]*\bboard\b/);
-  assert.match(src, /renderSidebar\(\$\('sidebar'\), ws, \{[^}]*\bboard\b/);
+  assert.match(src, /renderSidebar\(\$\('sidebar-tree'\), ws, \{[^}]*\bboard\b/);
 });
 
 // ---- F3 (③): 종료 제안 ✓N after the tab name — the inbox's open close proposals per owner tab
