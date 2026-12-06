@@ -370,6 +370,7 @@ mod tests {
             note: None,
             preview: false,
             preview_seq: 0,
+            last_dir: None,
         }
     }
 

@@ -20,6 +20,7 @@ pub mod persist;
 pub mod proctree;
 pub mod profiles;
 pub mod roles;
+pub mod shelldir;
 pub mod teams;
 pub mod termtheme;
 pub mod title;
@@ -140,6 +141,8 @@ pub struct AppState {
     pub env: envcheck::EnvCache,
     /// Last terminal title per pane, read from the PTY output (sidebar 「하는 일」, `title`). Leaf lock.
     pub titles: title::Titles,
+    /// The folders shell panes report at their prompts (`shelldir`, plan 261204 §6). Leaf lock.
+    pub shell_dirs: shelldir::ShellDirs,
     /// This PC's terminal theme for new Claude panes, and the one each pane started with
     /// (`termtheme`, plan 261202 상태바버튼 §5). Leaf lock.
     pub term_theme: termtheme::TermThemeState,
@@ -197,6 +200,7 @@ impl AppState {
             docs: docs::DocWatch::new(),
             env: envcheck::EnvCache::new(),
             titles: title::Titles::default(),
+            shell_dirs: shelldir::ShellDirs::default(),
             term_theme: termtheme::TermThemeState::default(),
         }
     }

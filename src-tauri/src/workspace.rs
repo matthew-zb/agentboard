@@ -184,6 +184,10 @@ pub struct Pane {
     /// even when it is the same path (the reader may have followed a link away meanwhile).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub preview_seq: u64,
+    /// Shell panes (`shelldir`): the folder the shell last reported (OSC 7 / OSC 9;9). The
+    /// shell starts there again (app restart, pane restart) while it is still a folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_dir: Option<PathBuf>,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -1136,6 +1140,7 @@ impl Workspace {
                         note: None,
                         preview: false,
                         preview_seq: 0,
+                        last_dir: None,
                     },
                 );
                 let t = self.tabs.get_mut(&src.tab).unwrap();
@@ -1513,6 +1518,7 @@ impl Workspace {
                 note,
                 preview: false,
                 preview_seq: 0,
+                last_dir: None,
             },
         );
         match &lead {
@@ -1700,6 +1706,7 @@ impl Workspace {
                 note: None,
                 preview: false,
                 preview_seq: 0,
+                last_dir: None,
             },
         );
         self.tabs.insert(
@@ -1778,6 +1785,7 @@ impl Workspace {
                 note: None,
                 preview: false,
                 preview_seq: 0,
+                last_dir: None,
             },
         );
         self.tabs.insert(
@@ -1848,6 +1856,7 @@ impl Workspace {
                         note: None,
                         preview: true,
                         preview_seq: 1,
+                        last_dir: None,
                     },
                 );
                 self.tabs.get_mut(&tid).unwrap().layout.split_leaf(&pane.to_string(), id.clone(), dir, false);
@@ -2007,6 +2016,7 @@ impl Workspace {
                         note: None,
                         preview: false,
                         preview_seq: 0,
+                        last_dir: None,
                     },
                 );
                 pid
