@@ -253,6 +253,32 @@ pub struct Tab {
     /// never reused while the team exists; the entry goes away with the team (Task 8).
     #[serde(default)]
     pub team_seq: BTreeMap<String, usize>,
+    /// `need_user` questions not cleared yet, oldest first, at most [`ASKS_MAX`] — the tab's
+    /// 「결정 N」 (plan 261204 §11). Saved with the workspace (they survive a restart, unlike
+    /// attention) and gone with the tab.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asks: Vec<PendingAsk>,
+}
+
+/// Most [`Tab::asks`] per tab; a new one past it pushes the oldest out (logged).
+pub const ASKS_MAX: usize = 20;
+
+/// A `need_user` question still waiting for its answer (`Tab::asks`). Wire / file shape:
+/// `{"id":"q3","reason":"…","at":"2026-12-06T15:20:01+09:00","pane":"p7","from":"billing"}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingAsk {
+    /// `q<N>` from [`Counters::ask`]: never reused, across restarts too.
+    pub id: String,
+    /// The cleaned reason ([`clean_reason`]); a team session's begins with `{session}: `.
+    pub reason: String,
+    /// When it was asked: local RFC 3339, seconds (like inbox stamps).
+    pub at: String,
+    /// The pane that asked. It may be gone since (a team that left, a restart).
+    pub pane: PaneId,
+    /// Session name of the asker.
+    #[serde(default)]
+    pub from: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -285,6 +311,9 @@ pub struct Counters {
     pub group: u64,
     pub tab: u64,
     pub pane: u64,
+    /// Last [`PendingAsk`] number (`q<N>`); 0 in files from before 「결정 N」.
+    #[serde(default)]
+    pub ask: u64,
 }
 
 /// What a config reload did (`config_reload` reply: `{added, keptMissing, promptsUpdated}`).
@@ -424,6 +453,16 @@ pub enum WsCommand {
         #[serde(default)]
         kind: Option<AttentionKind>,
     },
+    // 결정 N (plan 261204 §11)
+    /// `need_user`: question `reason` (cleaned again) of `pane` waits on `tab`, the pane's tab;
+    /// it gets the next id (`q<N>`). Past [`ASKS_MAX`] the oldest go (logged).
+    /// App-internal: never read from the frontend or the phone (`skip_deserializing`), so a
+    /// screen cannot forge `from` / `at`.
+    #[serde(skip_deserializing)]
+    AddAsk { tab: TabId, pane: PaneId, reason: String, at: String, from: Option<String> },
+    /// Drop question `id` from `tab` (the user's ✕ on the 「결정 N」 list, `need_user_clear`).
+    /// An id that is no longer there changes nothing (a screen may be behind).
+    ClearAsk { tab: TabId, id: String },
     // groups (Task 8)
     /// `index` is the final position after the tab is removed from its old spot; out of range appends.
     MoveTab { tab: TabId, group: GroupId, index: usize },
@@ -484,7 +523,7 @@ impl Workspace {
             focus: Focus { group_id: String::new() },
             last_location: None,
             group_maximized: None,
-            counters: Counters { group: specs.len() as u64, tab: 0, pane: 0 },
+            counters: Counters { group: specs.len() as u64, ..Counters::default() },
             recent_docs: Vec::new(),
         };
 
@@ -655,6 +694,7 @@ impl Workspace {
         self.counters.group = self.counters.group.max(max_of(self.groups.keys().collect()));
         self.counters.tab = self.counters.tab.max(max_of(self.tabs.keys().collect()));
         self.counters.pane = self.counters.pane.max(max_of(self.panes.keys().collect()));
+        self.counters.ask = self.counters.ask.max(max_of(self.tabs.values().flat_map(|t| t.asks.iter().map(|a| &a.id)).collect()));
         Ok(())
     }
 
@@ -1213,6 +1253,7 @@ impl Workspace {
                         // a broken-off tab is a plain tab; the pane keeps its own role
                         role: None,
                         team_seq: BTreeMap::new(),
+                        asks: Vec::new(),
                     },
                 );
                 self.panes.get_mut(&pane).unwrap().tab = nid.clone();
@@ -1296,6 +1337,27 @@ impl Workspace {
                 } else {
                     p.clear_attention();
                 }
+            }
+            AddAsk { tab, pane, reason, at, from } => {
+                self.tab(&tab)?;
+                if self.pane(&pane)?.tab != tab {
+                    return Err(format!("창 '{pane}'이(가) 탭 '{tab}'에 없습니다"));
+                }
+                let reason = clean_reason(&reason).ok_or("사유가 비어 있습니다")?;
+                self.counters.ask += 1;
+                let id = format!("q{}", self.counters.ask);
+                let t = self.tabs.get_mut(&tab).unwrap();
+                t.asks.push(PendingAsk { id, reason, at, pane, from });
+                if t.asks.len() > ASKS_MAX {
+                    let gone: Vec<PendingAsk> = t.asks.drain(..t.asks.len() - ASKS_MAX).collect();
+                    for a in gone {
+                        eprintln!("[agentboard] 탭 '{}'의 결정 대기가 {ASKS_MAX}개를 넘어 가장 오래된 {}({})을(를) 뺐습니다: {}", t.name, a.id, a.at, a.reason);
+                    }
+                }
+            }
+            ClearAsk { tab, id } => {
+                self.tab(&tab)?;
+                self.tabs.get_mut(&tab).unwrap().asks.retain(|a| a.id != id);
             }
             MoveTab { tab, group, index } => {
                 self.tab(&tab)?;
@@ -1655,6 +1717,7 @@ impl Workspace {
                 sync_input: false,
                 role: None,
                 team_seq: BTreeMap::new(),
+                asks: Vec::new(),
             },
         );
         self.groups.get_mut(&gid).unwrap().tab_ids.push(tid.clone());
@@ -1732,6 +1795,7 @@ impl Workspace {
                 sync_input: false,
                 role: None,
                 team_seq: BTreeMap::new(),
+                asks: Vec::new(),
             },
         );
         self.groups.get_mut(&gid).unwrap().tab_ids.push(tid.clone());
@@ -1966,6 +2030,7 @@ impl Workspace {
                 sync_input: false,
                 role,
                 team_seq: BTreeMap::new(),
+                asks: Vec::new(),
             },
         );
         id
@@ -2212,7 +2277,7 @@ mod tests {
         assert_eq!(ws.focus.group_id, g.id);
         assert_eq!(g.active_tab_id, d.id);
         assert_eq!(ws.last_location, None);
-        assert_eq!(ws.counters, Counters { group: 1, tab: 2, pane: 4 });
+        assert_eq!(ws.counters, Counters { group: 1, tab: 2, pane: 4, ask: 0 });
         assert_eq!(ws.running_count(), 4);
     }
 
@@ -2900,6 +2965,81 @@ mod tests {
         assert_eq!(p.attention_kind, None, "a workspace.json without the field loads");
     }
 
+    /// 결정 N (plan 261204 §11): `AddAsk` lists a question on the tab of the pane that asked
+    /// (cleaned reason, ids `q<N>` never reused), at most [`ASKS_MAX`] — the oldest go first;
+    /// `ClearAsk` drops one (an id already gone changes nothing); the questions go with the tab
+    /// and stay through a restart's runtime reset and role restore. Wire shape, and the screen
+    /// cannot send `addAsk` (`skip_deserializing`) while `clearAsk` parses.
+    #[test]
+    fn asks_are_listed_capped_cleared_and_go_with_the_tab() {
+        let (l, mut ws) = role_ws();
+        let billing = tab(&ws, "billing").id.clone();
+        let mgr = ws.standing_pane(&billing).unwrap();
+        let hand = tab(&ws, "handover").id.clone();
+        let add = |ws: &mut Workspace, tab: &str, pane: &str, reason: &str| -> Result<String, String> {
+            let at = "2026-12-06T15:00:00+09:00".to_string();
+            let cmd = WsCommand::AddAsk { tab: tab.into(), pane: pane.into(), reason: reason.into(), at, from: Some("billing".into()) };
+            ws.apply(cmd, &l).map(|_| format!("q{}", ws.counters.ask))
+        };
+        let ids = |ws: &Workspace| ws.tabs[&billing].asks.iter().map(|a| a.id.clone()).collect::<Vec<_>>();
+        assert_eq!(add(&mut ws, &billing, &mgr, "  배포\n할까요?\u{7} \u{202E}").unwrap(), "q1");
+        let a = &ws.tabs[&billing].asks[0];
+        assert_eq!(
+            (a.reason.as_str(), a.at.as_str(), a.pane.as_str(), a.from.as_deref()),
+            ("배포 할까요?", "2026-12-06T15:00:00+09:00", mgr.as_str(), Some("billing"))
+        );
+        // refused, nothing changes: an empty reason, a pane of another tab, an unknown tab
+        let before = ws.clone();
+        assert!(add(&mut ws, &billing, &mgr, " \u{7}\n").unwrap_err().contains("비어"));
+        assert!(add(&mut ws, &hand, &mgr, "x").unwrap_err().contains("없습니다"));
+        assert!(add(&mut ws, "t999", &mgr, "x").is_err());
+        assert_eq!(ws, before);
+        // clear one; again (a screen that is behind) changes nothing; an unknown tab is refused
+        add(&mut ws, &billing, &mgr, "둘째").unwrap();
+        ws.apply(WsCommand::ClearAsk { tab: billing.clone(), id: "q1".into() }, &l).unwrap();
+        assert_eq!(ids(&ws), ["q2"]);
+        ws.apply(WsCommand::ClearAsk { tab: billing.clone(), id: "q1".into() }, &l).unwrap();
+        assert_eq!(ids(&ws), ["q2"]);
+        assert!(ws.apply(WsCommand::ClearAsk { tab: "t999".into(), id: "q2".into() }, &l).is_err());
+        // past 20 the oldest go; ids keep counting
+        for i in 0..ASKS_MAX {
+            add(&mut ws, &billing, &mgr, &format!("질문 {i}")).unwrap();
+        }
+        let now = ids(&ws);
+        assert_eq!(now.len(), ASKS_MAX);
+        assert_eq!((now[0].as_str(), now[ASKS_MAX - 1].as_str()), ("q3", "q22"), "q2 (the oldest) went, oldest first");
+        // a restart's runtime reset and role restore keep them (unlike attention)
+        let mut back = ws.clone();
+        back.reset_runtime_state();
+        back.restore_roles(&l);
+        assert_eq!(ids(&back), now);
+        // wire / file shape; absent when empty; an older file without them reads
+        let v = serde_json::to_value(&ws.tabs[&billing]).unwrap();
+        assert_eq!(
+            v["asks"][0],
+            serde_json::json!({"id": "q3", "reason": "질문 0", "at": "2026-12-06T15:00:00+09:00", "pane": mgr, "from": "billing"})
+        );
+        let empty = serde_json::to_value(&ws.tabs[&hand]).unwrap();
+        assert!(empty.get("asks").is_none(), "{empty}");
+        let t: Tab = serde_json::from_value(empty).unwrap();
+        assert!(t.asks.is_empty());
+        let c: Counters = serde_json::from_str(r#"{"group":1,"tab":2,"pane":3}"#).unwrap();
+        assert_eq!(c.ask, 0);
+        // counters behind the listed ids (hand-edited file) are raised
+        let mut behind = ws.clone();
+        behind.counters.ask = 0;
+        behind.normalize_and_validate().unwrap();
+        assert_eq!(behind.counters.ask, 22);
+        // the screen sends clearAsk, never addAsk
+        let c: WsCommand = serde_json::from_str(r#"{"type":"clearAsk","tab":"t2","id":"q3"}"#).unwrap();
+        assert_eq!(c, WsCommand::ClearAsk { tab: "t2".into(), id: "q3".into() });
+        let forged = r#"{"type":"addAsk","tab":"t2","pane":"p2","reason":"x","at":"2000-01-01T00:00:00+09:00","from":"dispatcher"}"#;
+        assert!(serde_json::from_str::<WsCommand>(forged).is_err());
+        // closing the tab takes its questions
+        ws.apply(WsCommand::CloseTab { tab: billing.clone() }, &l).unwrap();
+        assert!(ws.tabs.values().all(|t| t.asks.is_empty()));
+    }
+
     #[test]
     fn clean_reason_strips_controls_and_caps_length() {
         assert_eq!(clean_reason(""), None);
@@ -3460,7 +3600,7 @@ mod tests {
         }
         assert_eq!(v["groupLayout"], serde_json::json!({"leaf":"g1"}));
         assert_eq!(v["focus"], serde_json::json!({"groupId":"g1"}));
-        assert_eq!(v["counters"], serde_json::json!({"group":1,"tab":2,"pane":4}));
+        assert_eq!(v["counters"], serde_json::json!({"group":1,"tab":2,"pane":4,"ask":0}));
         let t = &v["tabs"]["t1"];
         for k in ["isDispatcher", "lastFocusedPaneId", "maximizedPaneId", "syncInput", "workspace", "layout"] {
             assert!(t.get(k).is_some(), "{k}");

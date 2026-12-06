@@ -230,9 +230,8 @@ split 노드(`horizontal` = 좌|우, `vertical` = 위/아래, `sizes` 퍼센트)
 
 | 도구 | 허용 역할 | 동작 |
 |---|---|---|
-| `inbox_post(title, check[], risk[], source, refs?, ask?, ask_kind?)` | manager | 인박스 항목 생성(담당 = 호출한 탭). `ask`(사용자의 답이 필요한 한 줄 질문, 또는 승인받을 것 — 최대 200자, 제어 문자는 지움)를 주면 결정 대기로 올라가 담당 탭에 「결정 N」, 그 Manager 창에 ⚠(사유 「결정 대기: …」, 집중근무 중이면 해제될 때). `ask_kind` = `question`(기본) · `approval`(승인 요청), `ask`와 함께만 |
+| `inbox_post(title, check[], risk[], source, refs?)` | manager | 인박스 항목 생성(담당 = 호출한 탭) |
 | `inbox_note(item, text)` · `inbox_propose_close(item, final_opinion)` | manager(담당) | 타임라인 메모 · 최종 의견과 함께 종료 제안 |
-| `inbox_ask(item, ask, ask_kind?)` | manager(담당) | 이미 있는 항목을 결정 대기로 표시·바꿈(⚠도 같이), `ask`가 빈 글이면 끔(답을 받았을 때). 종료 제안·사용자의 종료(`c`)·「할일로(i)」면 저절로 꺼지고 삭제하면 셈에서 빠짐. 종료 제안된 항목에는 켤 수 없음. 바뀔 때마다 타임라인 메모(「결정 대기(질문·승인): …」 / 「결정 답함(…): …」) |
 | `inbox_list(state?)` | 모두 | 항목 조회(Manager는 자기 담당, dispatcher는 전체) |
 | `inbox_confirm_done(item)` | dispatcher | 사용자가 그 항목을 종료하라고 말할 때만: 완료되지 않은 항목을 어느 상태든 완료로(인박스 `c`와 같은 일·같은 조건 — 종료 제안 전이어도 됨, 완료된 항목은 거부, 집중근무로 목록에 안 보이는 항목도). 그 항목의 끝나지 않은 할일도 완료. 그 뒤 앱이 dispatcher에게 「인박스 종료 확인」 알림을 보내 담당 Manager에게 전한다 |
 | `issue_create(title, item?)` | manager | `<작업 폴더>/issues/<YYMMDD_요약>/{01.입수자료,03.산출물}` 생성 + `issues/README.md` 표에 한 줄(⏳ 진행)·연결. 이름이 겹치면 `_2`·`_3`. 옛 `<YYYYMMDD-제목>/{input,output}` 폴더도 그대로 읽음 |
@@ -243,7 +242,9 @@ split 노드(`horizontal` = 좌|우, `vertical` = 위/아래, `sizes` 퍼센트)
 | `create_manager_tab(name, dir, template?)` | dispatcher | 새 상시업무 탭 + config.json `tabs` 추가(폴더가 미리 있어야 함, 포커스 안 바뀜) |
 | `close_manager_tab(name)` | dispatcher | 상시업무(Manager) 탭 닫기 + config.json `tabs`에서 빼기. 끝나지 않은 인박스 항목·진행 중인 팀이 있으면 거부(이유와 정리 방법). handover·일반·dispatcher 탭은 안 됨 |
 | `handoff_done()` | dispatcher, handover, manager | 야간 정리 완료 신호 |
-| `need_user(reason)` | 모두 | 그 창의 탭에 ? + 사유 |
+| `need_user(reason)` | 모두 | 그 창의 탭에 ? + 사유(집중근무·전달 멈춤 중이면 해제될 때), 그리고 답할 때까지 남는 「결정 N」 항목(창을 봐도 남음, 앱을 다시 시작해도 남음, 탭마다 20개 — 넘치면 가장 오래된 것부터 빠짐). 팀 리드·팀원이 부르면 그 팀의 Manager 탭에 `{세션 이름}: 사유`로 들어감. 반환 `{id, message}`(`id` 예: `q3`) |
+| `need_user_clear(id?)` | 모두 | 답을 받은 질문을 「결정 N」에서 끔. `id`를 주면 그 탭의 그 질문(팀 리드·팀원은 자기 질문만), 없으면 부른 창이 물은 질문 모두. 집중근무로 아직 안 뜬 ⚠도 같이 빠짐(이미 뜬 ⚠는 창을 보면 꺼짐) |
+| `need_user_list()` | 모두 | 탭에 남은 질문 `[{id, reason, at, from}]`(오래된 것부터, 없으면 안내 한 줄). 상시 에이전트는 자기 탭 전부, 팀 리드·팀원은 자기 질문만 — 새 세션이 시작할 때 다시 묻거나 끔 |
 | `env_status()` | 모두 | 환경 점검 결과 |
 | `env_skip(item)` · `env_set_source(item, url)` | dispatcher | 점검 건너뛰기 기록 · 설치 저장소 주소 기록 |
 | `config_reload()` | dispatcher | 설정 다시 읽기(재시작 없음, 아래 "기본 템플릿" 절) — 추가된 탭·닫지 않은 탭·갱신한 시작 프롬프트 수 |

@@ -13,26 +13,16 @@
 //!
 //! # Who may do what
 //! Agent-facing methods take the MCP [`Caller`]: `post` needs a Manager (owner = caller's tab
-//! name); `note`, `propose_close`, `link_issue` and `set_ask` need the owner Manager (role
-//! Manager and `item.owner_name == caller.tab_name`). Ownership is keyed on the tab **name**,
-//! never the volatile tab id (R29). [`Inbox::list_for`]: Dispatcher sees every item, a Manager
-//! its own, other roles none. Agent changes mark the item unread.
-//!
-//! # 결정 대기 (ask, 2026-12-04)
-//! An item may carry an ask (`ask` / `askKind` / `askedAt`): the owner Manager waits for the
-//! user's answer or approval. Set with `post` or [`Inbox::set_ask`] (not on a close-proposed
-//! item), turned off by the Manager (`set_ask` with none) or by what answers it: the Manager's
-//! close proposal, the user's close ([`Inbox::confirm_done_answered`]) and 「할일로」
-//! ([`Inbox::request_todo`]); a delete removes the record. Every change is a `note` entry
-//! (「결정 대기(질문|승인): …」 / 「결정 답함(…): …」) — no new timeline kind. These methods
-//! return the question they turned off so the caller can drop its ⚠ held by the focus mode.
+//! name); `note`, `propose_close` and `link_issue` need the owner Manager (role Manager and
+//! `item.owner_name == caller.tab_name`). Ownership is keyed on the tab **name**, never the
+//! volatile tab id (R29). [`Inbox::list_for`]: Dispatcher sees every item, a Manager its own,
+//! other roles none. Agent changes mark the item unread.
 //!
 //! # Retries
 //! An MCP call that hits the 30 s deadline may still complete, and the agent may retry. So an
-//! identical `post` (same owner tab, title, check, risk, source, refs, ask; not done; within 10
+//! identical `post` (same owner tab, title, check, risk, source, refs; not done; within 10
 //! minutes) returns the existing id, an identical consecutive `note` by the same caller is
-//! recorded once, re-proposing with the same opinion, re-linking the same issue and setting the
-//! same ask again are no-ops.
+//! recorded once, re-proposing with the same opinion and re-linking the same issue are no-ops.
 //!
 //! # Locks
 //! `inner` is a leaf except for `inner -> emit_lock` (same pattern as `ws -> emit_lock`, R16):
@@ -77,60 +67,6 @@ impl ItemState {
     pub fn parse(s: &str) -> Option<ItemState> {
         serde_json::from_value(serde_json::Value::String(s.to_string())).ok()
     }
-}
-
-/// What an item waits for from the user (결정 대기, 2026-12-04). Wire: `"question" | "approval"`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AskKind {
-    /// An answer or a choice (「[질문 대기]」).
-    Question,
-    /// Approval of a result — document, PR, install, sending (「[승인 요청]」).
-    Approval,
-}
-
-impl AskKind {
-    pub fn parse(s: &str) -> Option<AskKind> {
-        match s {
-            "question" => Some(AskKind::Question),
-            "approval" => Some(AskKind::Approval),
-            _ => None,
-        }
-    }
-
-    /// Korean word in timeline notes.
-    pub fn label(self) -> &'static str {
-        match self {
-            AskKind::Question => "질문",
-            AskKind::Approval => "승인",
-        }
-    }
-}
-
-/// The one-line question of an ask, cleaned like a `need_user` reason
-/// ([`crate::workspace::clean_reason`]: no control or format characters, whitespace folded, at
-/// most 200 characters). `None` when nothing is left — no ask (turning it off).
-pub fn clean_ask(s: &str) -> Option<String> {
-    crate::workspace::clean_reason(s)
-}
-
-/// Text of the note that records an ask turned on or changed (no new timeline kind: the
-/// installed app must still read the file).
-fn ask_note(q: &str, kind: AskKind) -> String {
-    format!("결정 대기({}): {q}", kind.label())
-}
-
-/// [`Inbox::set_ask`]'s outcome.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AskChange {
-    /// Turned on or changed (text or kind): show the ⚠.
-    Set,
-    /// The same ask again (a retried call): nothing written.
-    Unchanged,
-    /// Turned off; the question it had (its ⚠ may still be held back by the focus mode).
-    Cleared(String),
-    /// Turning off an item that had no ask: nothing written.
-    NotSet,
 }
 
 /// Wire: `{"type":"posted"}` … `{"type":"close_proposed","opinion":"…"}`.
@@ -207,35 +143,6 @@ pub struct InboxItem {
     pub issue_path: Option<PathBuf>,
     pub created: String,
     pub timeline: Vec<TimelineEntry>,
-    /// 결정 대기 (2026-12-04): the one-line question or approval the owner Manager waits for
-    /// ([`clean_ask`]). The item waits for a decision while this is set and the state is new or
-    /// in progress. `ask`, `askKind` and `askedAt` are set and cleared together and left out of
-    /// the file when unset, so the installed (older) app still reads the file — and drops the
-    /// three if it rewrites it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ask: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ask_kind: Option<AskKind>,
-    /// When the ask was turned on or last changed (RFC 3339 local, like `created`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub asked_at: Option<String>,
-}
-
-impl InboxItem {
-    /// Waiting for the user's decision: an ask on an item that is new or in progress.
-    pub fn awaits_decision(&self) -> bool {
-        self.ask.is_some() && matches!(self.state, ItemState::New | ItemState::InProgress)
-    }
-
-    /// Turn the ask off, if on, recording 「결정 답함(by): question」 by `who` (before the entry
-    /// of the action that answered it, so that entry stays last). Returns the question.
-    fn clear_ask(&mut self, who: &str, by: &str) -> Option<String> {
-        let q = self.ask.take()?;
-        self.ask_kind = None;
-        self.asked_at = None;
-        self.timeline.push(entry(who, TimelineKind::Note, &format!("결정 답함({by}): {q}")));
-        Some(q)
-    }
 }
 
 /// Arguments of `inbox_post`.
@@ -246,8 +153,6 @@ pub struct NewItem {
     pub risk: Vec<String>,
     pub source: String,
     pub refs: Vec<String>,
-    /// Post it waiting for a decision: the question (already [`clean_ask`]ed) and its kind.
-    pub ask: Option<(String, AskKind)>,
 }
 
 /// Reply of the `inbox_list` Tauri command.
@@ -682,12 +587,6 @@ impl Inbox {
     /// `inbox_post`: a Manager's new item, owned by its tab (name). Returns the item id (an
     /// identical retry returns the earlier id).
     pub fn post(&self, caller: &Caller, new: NewItem) -> Result<String, String> {
-        self.post_new(caller, new).map(|(id, _)| id)
-    }
-
-    /// [`Inbox::post`], also saying whether the item is new (`false`: an identical retry —
-    /// its ask, if any, was shown by the first call).
-    pub fn post_new(&self, caller: &Caller, new: NewItem) -> Result<(String, bool), String> {
         let owner_name = caller.tab_name.as_str();
         if caller.role != Role::Manager {
             return Err(format!("'{}' 역할은 인박스 항목을 올릴 수 없습니다", caller.role.as_str()));
@@ -695,10 +594,6 @@ impl Inbox {
         let title = non_empty(&new.title, "제목")?;
         let g = self.inner.lock().unwrap();
         let cutoff = now() - chrono::Duration::seconds(POST_RETRY_SECS);
-        let same_ask = |i: &InboxItem| match &new.ask {
-            None => i.ask.is_none(),
-            Some((q, k)) => i.ask.as_ref() == Some(q) && i.ask_kind == Some(*k),
-        };
         let retry = g.items.values().find(|i| {
             i.owner_name == owner_name
                 && i.state != ItemState::Done
@@ -707,21 +602,11 @@ impl Inbox {
                 && i.risk == new.risk
                 && i.source == new.source
                 && i.refs == new.refs
-                && same_ask(i)
                 && DateTime::parse_from_rfc3339(&i.created).map_or(false, |c| c >= cutoff)
         });
         if let Some(i) = retry {
-            return Ok((i.id.clone(), false));
+            return Ok(i.id.clone());
         }
-        let mut timeline = vec![entry(&caller.session_name, TimelineKind::Posted, "")];
-        if let Some((q, k)) = &new.ask {
-            timeline.push(entry(&caller.session_name, TimelineKind::Note, &ask_note(q, *k)));
-        }
-        let asked_at = new.ask.as_ref().map(|_| stamp(now()));
-        let (ask, ask_kind) = match new.ask {
-            Some((q, k)) => (Some(q), Some(k)),
-            None => (None, None),
-        };
         let item = InboxItem {
             id: String::new(),
             owner_name: owner_name.to_string(),
@@ -736,53 +621,9 @@ impl Inbox {
             issue: None,
             issue_path: None,
             created: String::new(),
-            timeline,
-            ask,
-            ask_kind,
-            asked_at,
+            timeline: vec![entry(&caller.session_name, TimelineKind::Posted, "")],
         };
-        self.insert(g, item).map(|id| (id, true))
-    }
-
-    /// `inbox_ask`: the owner Manager turns the item's ask on, changes it (`Some`, already
-    /// [`clean_ask`]ed) or turns it off (`None`, the answer came). Done items are refused, and
-    /// so is turning it on for a close-proposed item (it would not count as waiting). Each
-    /// change is a note by the caller; the same ask again and turning off an item without one
-    /// write nothing.
-    pub fn set_ask(&self, caller: &Caller, id: &str, ask: Option<(String, AskKind)>) -> Result<AskChange, String> {
-        let mut change = AskChange::Unchanged;
-        self.update(id, |it| {
-            check_owner(caller, it)?;
-            not_done(it)?;
-            let Some((q, k)) = ask else {
-                change = match it.clear_ask(&caller.session_name, "Manager") {
-                    Some(q) => AskChange::Cleared(q),
-                    None => AskChange::NotSet,
-                };
-                if change == AskChange::NotSet {
-                    return Ok(false);
-                }
-                it.read = false;
-                return Ok(true);
-            };
-            if it.state == ItemState::CloseProposed {
-                return Err(format!(
-                    "종료 제안된 항목은 결정 대기로 둘 수 없습니다: {} — 사용자의 결정이 필요하면 새 항목으로 올리세요",
-                    it.id
-                ));
-            }
-            if it.ask.as_ref() == Some(&q) && it.ask_kind == Some(k) {
-                return Ok(false); // retried call
-            }
-            it.timeline.push(entry(&caller.session_name, TimelineKind::Note, &ask_note(&q, k)));
-            it.ask = Some(q);
-            it.ask_kind = Some(k);
-            it.asked_at = Some(stamp(now()));
-            it.read = false;
-            change = AskChange::Set;
-            Ok(true)
-        })?;
-        Ok(change)
+        self.insert(g, item)
     }
 
     /// App-generated item (e.g. nightly refresh problems) for the tab named `owner_name`;
@@ -811,9 +652,6 @@ impl Inbox {
             issue_path: None,
             created: String::new(),
             timeline: vec![entry(WHO_APP, TimelineKind::Posted, "")],
-            ask: None,
-            ask_kind: None,
-            asked_at: None,
         };
         self.insert(g, item)
     }
@@ -871,11 +709,9 @@ impl Inbox {
         })
     }
 
-    /// `inbox_propose_close`: the owner Manager proposes closing with a final opinion. An ask is
-    /// turned off (「결정 답함(종료 제안)」); returns its question.
-    pub fn propose_close(&self, caller: &Caller, id: &str, opinion: &str) -> Result<Option<String>, String> {
+    /// `inbox_propose_close`: the owner Manager proposes closing with a final opinion.
+    pub fn propose_close(&self, caller: &Caller, id: &str, opinion: &str) -> Result<(), String> {
         let opinion = non_empty(opinion, "최종 의견")?;
-        let mut answered = None;
         self.update(id, |it| {
             check_owner(caller, it)?;
             not_done(it)?;
@@ -883,13 +719,11 @@ impl Inbox {
             if it.state == ItemState::CloseProposed && it.timeline.last().map_or(false, |l| l.kind == kind) {
                 return Ok(false); // retried call
             }
-            answered = it.clear_ask(&caller.session_name, "종료 제안");
             it.state = ItemState::CloseProposed;
             it.timeline.push(entry(&caller.session_name, kind, &opinion));
             it.read = false;
             Ok(true)
-        })?;
-        Ok(answered)
+        })
     }
 
     /// `todo_add` without an item: an item for the tab named `owner_name`, made by the app on the
@@ -912,9 +746,6 @@ impl Inbox {
             issue_path: None,
             created: String::new(),
             timeline: vec![entry(WHO_APP, TimelineKind::Posted, "")],
-            ask: None,
-            ask_kind: None,
-            asked_at: None,
         };
         self.insert(g, item)
     }
@@ -951,17 +782,13 @@ impl Inbox {
     }
 
     /// 「할일로 (i)」 saved (the dispatcher is asked to `todo_add`): recorded, state unchanged.
-    /// The user's instruction answers an ask (「결정 답함(할일로)」); returns its question.
-    pub fn request_todo(&self, id: &str, title: &str) -> Result<Option<String>, String> {
-        let mut answered = None;
+    pub fn request_todo(&self, id: &str, title: &str) -> Result<(), String> {
         self.update(id, |it| {
             not_done(it)?;
-            answered = it.clear_ask(WHO_USER, "할일로");
             it.timeline.push(entry(WHO_USER, TimelineKind::TodoRequested, title));
             it.read = true;
             Ok(true)
-        })?;
-        Ok(answered)
+        })
     }
 
     /// The user asks for an issue (the applet relays it to the dispatcher, Task 10): recorded as
@@ -982,26 +809,18 @@ impl Inbox {
     /// close_proposed (직접 종료, 2026-12-02) — becomes `done`; a done item is refused. Returns
     /// the state it had (the notice says whether the Manager had proposed the close).
     pub fn confirm_done(&self, id: &str) -> Result<ItemState, String> {
-        self.confirm_done_answered(id).map(|(was, _)| was)
-    }
-
-    /// [`Inbox::confirm_done`], also turning an ask off (「결정 답함(종료 확인)」) and returning
-    /// its question.
-    pub fn confirm_done_answered(&self, id: &str) -> Result<(ItemState, Option<String>), String> {
         let mut was = None;
-        let mut answered = None;
         self.update(id, |it| {
             if it.state == ItemState::Done {
                 return Err("이미 완료된 항목입니다".into());
             }
             was = Some(it.state);
-            answered = it.clear_ask(WHO_USER, "종료 확인");
             it.state = ItemState::Done;
             it.timeline.push(entry(WHO_USER, TimelineKind::Done, ""));
             it.read = true;
             Ok(true)
         })?;
-        Ok((was.expect("set by the update"), answered))
+        Ok(was.expect("set by the update"))
     }
 
     pub fn mark_read(&self, id: &str) -> Result<(), String> {
@@ -1312,7 +1131,6 @@ mod tests {
             risk: vec!["중복 결제".into()],
             source: "slack #billing".into(),
             refs: vec![],
-            ask: None,
         }
     }
     struct Fx {
@@ -1958,9 +1776,6 @@ mod tests {
             issue_path: None,
             created: String::new(),
             timeline: vec![],
-            ask: None,
-            ask_kind: None,
-            asked_at: None,
         }
     }
 
@@ -2036,265 +1851,5 @@ mod tests {
         f.inbox.confirm_done(&id2).unwrap();
         assert!(f.inbox.request_issue(&id2).unwrap_err().contains("완료"));
         assert!(f.inbox.request_issue("nope").is_err());
-    }
-
-    // ── 결정 대기 (ask, 2026-12-04) ──
-
-    fn ask(q: &str, k: AskKind) -> Option<(String, AskKind)> {
-        Some((q.to_string(), k))
-    }
-    fn asked(title: &str, q: &str) -> NewItem {
-        NewItem { ask: ask(q, AskKind::Question), ..new_item(title) }
-    }
-    /// (who, text) of the last timeline entry.
-    fn last(f: &Fx, id: &str) -> (TimelineKind, String, String) {
-        let it = f.inbox.get(id).unwrap();
-        let e = it.timeline.last().unwrap();
-        (e.kind.clone(), e.who.clone(), e.text.clone())
-    }
-
-    /// The owner Manager turns an ask on (with the post or later), changes it (text or kind)
-    /// and turns it off; each change is one note by the caller and marks the item unread. The
-    /// same ask again and turning off an item without one write nothing.
-    #[test]
-    fn ask_on_change_and_off_are_notes() {
-        let f = fx();
-        let m = mgr();
-        let id = f.inbox.post(&m, asked("배포", "오늘 배포할까요?")).unwrap();
-        let it = f.inbox.get(&id).unwrap();
-        assert_eq!((it.ask.as_deref(), it.ask_kind), (Some("오늘 배포할까요?"), Some(AskKind::Question)));
-        let at = it.asked_at.clone().expect("askedAt");
-        assert!(DateTime::parse_from_rfc3339(&at).is_ok(), "{at}");
-        assert!(it.awaits_decision());
-        let kinds: Vec<TimelineKind> = it.timeline.iter().map(|e| e.kind.clone()).collect();
-        assert_eq!(kinds, [TimelineKind::Posted, TimelineKind::Note]);
-        assert_eq!(last(&f, &id), (TimelineKind::Note, "billing".into(), "결정 대기(질문): 오늘 배포할까요?".into()));
-        // the same ask again (a retry): nothing written, nothing published
-        f.inbox.mark_read(&id).unwrap();
-        let (n, v) = (f.inbox.get(&id).unwrap().timeline.len(), f.last.load(Ordering::SeqCst));
-        assert_eq!(f.inbox.set_ask(&m, &id, ask("오늘 배포할까요?", AskKind::Question)).unwrap(), AskChange::Unchanged);
-        let it = f.inbox.get(&id).unwrap();
-        assert_eq!((it.timeline.len(), it.read, f.last.load(Ordering::SeqCst)), (n, true, v));
-        // the kind alone is a change
-        assert_eq!(f.inbox.set_ask(&m, &id, ask("오늘 배포할까요?", AskKind::Approval)).unwrap(), AskChange::Set);
-        let it = f.inbox.get(&id).unwrap();
-        assert_eq!((it.ask_kind, it.read), (Some(AskKind::Approval), false));
-        assert_eq!(last(&f, &id).2, "결정 대기(승인): 오늘 배포할까요?");
-        // so is the text
-        assert_eq!(f.inbox.set_ask(&m, &id, ask("v2 배포 승인", AskKind::Approval)).unwrap(), AskChange::Set);
-        assert_eq!(f.inbox.get(&id).unwrap().ask.as_deref(), Some("v2 배포 승인"));
-        // off: the question comes back, the three fields go, one note
-        f.inbox.mark_read(&id).unwrap();
-        assert_eq!(f.inbox.set_ask(&m, &id, None).unwrap(), AskChange::Cleared("v2 배포 승인".into()));
-        let it = f.inbox.get(&id).unwrap();
-        assert_eq!((it.ask.clone(), it.ask_kind, it.asked_at.clone(), it.read), (None, None, None, false));
-        assert!(!it.awaits_decision());
-        assert_eq!(last(&f, &id), (TimelineKind::Note, "billing".into(), "결정 답함(Manager): v2 배포 승인".into()));
-        // off again: nothing
-        let (n, v) = (it.timeline.len(), f.last.load(Ordering::SeqCst));
-        assert_eq!(f.inbox.set_ask(&m, &id, None).unwrap(), AskChange::NotSet);
-        assert_eq!((f.inbox.get(&id).unwrap().timeline.len(), f.last.load(Ordering::SeqCst)), (n, v));
-        // on again; an item in progress waits too, and the ask is persisted
-        f.inbox.set_ask(&m, &id, ask("다시?", AskKind::Question)).unwrap();
-        f.inbox.todo_started(&id, "할일").unwrap();
-        assert!(f.inbox.get(&id).unwrap().awaits_decision(), "in progress counts");
-        let (again, errs) = Inbox::load(f.dir.path().join("inbox"), Arc::new(|_| {}));
-        assert!(errs.is_empty(), "{errs:?}");
-        assert_eq!(again.get(&id).unwrap(), f.inbox.get(&id).unwrap());
-        assert_eq!(f.inbox.set_ask(&m, "nope", None).unwrap_err(), not_found("nope"));
-    }
-
-    /// Only the owner Manager sets or clears an ask; a done item refuses both, a close-proposed
-    /// one refuses turning it on (it would not count as waiting) — nothing written either way.
-    #[test]
-    fn only_the_owner_manager_sets_an_ask_and_never_on_a_closing_item() {
-        let f = fx();
-        let m = mgr();
-        let other = caller(Role::Manager, "t-api", "api");
-        let disp = caller(Role::Dispatcher, "t-disp", "dispatcher");
-        let lead = caller(Role::Lead, "t-billing", "billing-batch-lead");
-        let id = f.inbox.post(&m, new_item("x")).unwrap();
-        for c in [&other, &disp, &lead] {
-            assert!(f.inbox.set_ask(c, &id, ask("x", AskKind::Question)).is_err(), "{c:?}");
-            assert!(f.inbox.set_ask(c, &id, None).is_err(), "{c:?}");
-        }
-        assert!(f.inbox.set_ask(&other, &id, ask("x", AskKind::Question)).unwrap_err().contains("담당"));
-        assert!(f.inbox.post(&disp, asked("y", "y?")).is_err(), "only a Manager posts, ask or not");
-        assert_eq!(f.inbox.get(&id).unwrap().timeline.len(), 1);
-        // close proposed: on is refused (nothing written), off has nothing to do
-        f.inbox.propose_close(&m, &id, "끝").unwrap();
-        let n = f.inbox.get(&id).unwrap().timeline.len();
-        let err = f.inbox.set_ask(&m, &id, ask("x", AskKind::Approval)).unwrap_err();
-        assert!(err.contains("종료 제안") && err.contains(&id), "{err}");
-        assert_eq!(f.inbox.set_ask(&m, &id, None).unwrap(), AskChange::NotSet);
-        let it = f.inbox.get(&id).unwrap();
-        assert_eq!((it.timeline.len(), it.ask.clone()), (n, None));
-        // a later instruction reopens it: then it can wait again
-        f.inbox.todo_started(&id, "다시").unwrap();
-        assert_eq!(f.inbox.set_ask(&m, &id, ask("x", AskKind::Question)).unwrap(), AskChange::Set);
-        // done: refused both ways
-        f.inbox.confirm_done(&id).unwrap();
-        assert!(f.inbox.set_ask(&m, &id, ask("y", AskKind::Question)).unwrap_err().contains("완료"));
-        assert!(f.inbox.set_ask(&m, &id, None).unwrap_err().contains("완료"));
-    }
-
-    /// The question is cleaned like a `need_user` reason; nothing left = no ask. Wire names.
-    #[test]
-    fn ask_text_is_cleaned_like_a_need_user_reason() {
-        assert_eq!(clean_ask("  배포\u{1b}[2J 승인\n어느 쪽?\u{200b} ").as_deref(), Some("배포[2J 승인 어느 쪽?"));
-        assert_eq!(clean_ask(" \n\u{7}\t "), None);
-        assert_eq!(clean_ask(&"가".repeat(500)).unwrap().chars().count(), crate::workspace::ATTENTION_REASON_MAX);
-        assert_eq!((AskKind::parse("question"), AskKind::parse("approval")), (Some(AskKind::Question), Some(AskKind::Approval)));
-        assert_eq!(AskKind::parse("승인"), None);
-        assert_eq!(serde_json::to_value(AskKind::Approval).unwrap(), serde_json::json!("approval"));
-        assert_eq!((AskKind::Question.label(), AskKind::Approval.label()), ("질문", "승인"));
-    }
-
-    /// What answers an ask turns it off, recorded 「결정 답함(…)」 just before the action's own
-    /// entry (which stays last): the Manager's close proposal, the user's close and 「할일로」 —
-    /// each returns the question. A delete removes the record. Adding or starting a todo does
-    /// not answer it.
-    #[test]
-    fn answering_actions_turn_the_ask_off() {
-        let f = fx();
-        let m = mgr();
-        let entries = |id: &str| -> Vec<(TimelineKind, String, String)> {
-            f.inbox.get(id).unwrap().timeline.iter().map(|e| (e.kind.clone(), e.who.clone(), e.text.clone())).collect()
-        };
-        // the Manager's close proposal
-        let a = f.inbox.post(&m, asked("a", "a?")).unwrap();
-        assert_eq!(f.inbox.propose_close(&m, &a, "끝").unwrap().as_deref(), Some("a?"));
-        let it = f.inbox.get(&a).unwrap();
-        assert_eq!((it.ask.clone(), it.ask_kind, it.asked_at.clone(), it.state), (None, None, None, ItemState::CloseProposed));
-        let tl = entries(&a);
-        assert_eq!(tl[2], (TimelineKind::Note, "billing".into(), "결정 답함(종료 제안): a?".into()));
-        assert_eq!(tl[3].0, TimelineKind::CloseProposed { opinion: "끝".into() });
-        // a retried proposal is still recognised: nothing more
-        assert_eq!(f.inbox.propose_close(&m, &a, "끝").unwrap(), None);
-        assert_eq!(entries(&a).len(), 4);
-        // the user's close
-        let b = f.inbox.post(&m, asked("b", "b?")).unwrap();
-        assert_eq!(f.inbox.confirm_done_answered(&b).unwrap(), (ItemState::New, Some("b?".into())));
-        let tl = entries(&b);
-        assert_eq!(tl[2], (TimelineKind::Note, WHO_USER.into(), "결정 답함(종료 확인): b?".into()));
-        assert_eq!((tl[3].0.clone(), tl.len()), (TimelineKind::Done, 4));
-        assert_eq!(f.inbox.get(&b).unwrap().ask, None);
-        // 「할일로」
-        let c = f.inbox.post(&m, asked("c", "c?")).unwrap();
-        assert_eq!(f.inbox.request_todo(&c, "할일").unwrap().as_deref(), Some("c?"));
-        let it = f.inbox.get(&c).unwrap();
-        assert_eq!((it.ask.clone(), it.state), (None, ItemState::New));
-        let tl = entries(&c);
-        assert_eq!(tl[2], (TimelineKind::Note, WHO_USER.into(), "결정 답함(할일로): c?".into()));
-        assert_eq!((tl[3].0.clone(), tl.len()), (TimelineKind::TodoRequested, 4));
-        // without an ask: nothing extra recorded, nothing returned
-        let d = f.inbox.post(&m, new_item("d")).unwrap();
-        assert_eq!(f.inbox.request_todo(&d, "x").unwrap(), None);
-        assert_eq!(f.inbox.propose_close(&m, &d, "끝").unwrap(), None);
-        assert_eq!(f.inbox.confirm_done_answered(&d).unwrap(), (ItemState::CloseProposed, None));
-        assert!(entries(&d).iter().all(|e| e.0 != TimelineKind::Note), "{:?}", entries(&d));
-        // delete: the record (with its ask) is gone, nothing waits any more
-        let e = f.inbox.post(&m, asked("e", "e?")).unwrap();
-        assert_eq!(f.inbox.delete(&e).unwrap().ask.as_deref(), Some("e?"));
-        assert!(f.inbox.list(true).items.iter().all(|i| !i.awaits_decision()));
-        // a todo added or started does not answer it
-        let g = f.inbox.post(&m, asked("g", "g?")).unwrap();
-        f.inbox.todo_added(&g, "t", "").unwrap();
-        f.inbox.todo_started(&g, "t").unwrap();
-        let it = f.inbox.get(&g).unwrap();
-        assert_eq!((it.ask.as_deref(), it.state), (Some("g?"), ItemState::InProgress));
-        assert!(it.awaits_decision());
-    }
-
-    /// The ask fields are in the file only while set, camelCase like the other fields.
-    #[test]
-    fn ask_fields_are_written_only_while_set() {
-        let f = fx();
-        let m = mgr();
-        let file = |id: &str| -> serde_json::Value {
-            let p = f.dir.path().join("inbox").join(format!("{id}.json"));
-            serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
-        };
-        let plain = f.inbox.post(&m, new_item("p")).unwrap();
-        let v = file(&plain);
-        for k in ["ask", "askKind", "askedAt"] {
-            assert!(v.get(k).is_none(), "{k}: {v}");
-        }
-        let q = f.inbox.post(&m, NewItem { ask: ask("승인해 주세요", AskKind::Approval), ..new_item("q") }).unwrap();
-        let v = file(&q);
-        assert_eq!((&v["ask"], &v["askKind"]), (&serde_json::json!("승인해 주세요"), &serde_json::json!("approval")));
-        assert!(v["askedAt"].as_str().is_some_and(|s| DateTime::parse_from_rfc3339(s).is_ok()), "{v}");
-        assert!(v.get("ask_kind").is_none() && v.get("asked_at").is_none(), "{v}");
-        f.inbox.set_ask(&m, &q, None).unwrap();
-        let v = file(&q);
-        for k in ["ask", "askKind", "askedAt"] {
-            assert!(v.get(k).is_none(), "{k}: {v}");
-        }
-    }
-
-    /// The installed (older) app reads a file with an ask — it has no unknown-field refusal and
-    /// the notes are the old `note` kind — and, if it rewrites the item, the three fields are
-    /// dropped: this build then reads the item as not waiting, history kept. `OldItem` is the
-    /// item exactly as c2c0673 (the build before 결정 대기) knew it.
-    #[test]
-    fn an_old_build_reads_an_asked_item_and_its_rewrite_drops_the_ask() {
-        #[derive(Serialize, Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        #[allow(dead_code)]
-        struct OldItem {
-            id: String,
-            owner_name: String,
-            #[serde(default, skip_serializing)]
-            owner_tab: Option<TabId>,
-            title: String,
-            check: Vec<String>,
-            risk: Vec<String>,
-            source: String,
-            #[serde(default)]
-            refs: Vec<String>,
-            state: ItemState,
-            read: bool,
-            #[serde(default)]
-            issue: Option<String>,
-            #[serde(default)]
-            issue_path: Option<PathBuf>,
-            created: String,
-            timeline: Vec<TimelineEntry>,
-        }
-        let f = fx();
-        let m = mgr();
-        let id = f.inbox.post(&m, asked("x", "배포할까요?")).unwrap();
-        f.inbox.set_ask(&m, &id, ask("v2 배포 승인", AskKind::Approval)).unwrap();
-        let dir = f.dir.path().join("inbox");
-        let path = dir.join(format!("{id}.json"));
-        let old: OldItem = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).expect("the old build reads it");
-        assert_eq!(old.timeline.len(), 3);
-        // the old build rewrites it (e.g. the user marks it read there)
-        std::fs::write(&path, serde_json::to_vec_pretty(&old).unwrap()).unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(!text.contains("\"ask"), "{text}");
-        let (again, errs) = Inbox::load(dir, Arc::new(|_| {}));
-        assert!(errs.is_empty(), "{errs:?}");
-        let it = again.get(&id).unwrap();
-        assert_eq!((it.ask.clone(), it.ask_kind, it.asked_at.clone()), (None, None, None));
-        assert!(!it.awaits_decision(), "not waiting for a decision any more");
-        assert_eq!(it.timeline.len(), 3, "the history stays");
-        assert_eq!(it.timeline[2].text, "결정 대기(승인): v2 배포 승인");
-    }
-
-    /// A retried post is recognised only with the same ask (text and kind) too; the first
-    /// call says the item is new, the retry that it is not.
-    #[test]
-    fn a_retried_post_matches_its_ask_too() {
-        let f = fx();
-        let m = mgr();
-        let (a, new) = f.inbox.post_new(&m, asked("x", "q?")).unwrap();
-        assert!(new);
-        assert_eq!(f.inbox.post_new(&m, asked("x", "q?")).unwrap(), (a.clone(), false), "identical retry");
-        let (b, new) = f.inbox.post_new(&m, NewItem { ask: ask("q?", AskKind::Approval), ..new_item("x") }).unwrap();
-        assert!(new && b != a, "another kind is another post");
-        let (c, new) = f.inbox.post_new(&m, new_item("x")).unwrap();
-        assert!(new && c != a && c != b, "no ask is another post");
-        assert_eq!(f.inbox.post_new(&m, new_item("x")).unwrap(), (c, false));
     }
 }

@@ -9,7 +9,7 @@
 
 use crate::config::{self, ConfigEdit, TabSpec};
 use crate::control::Caller;
-use crate::inbox::{self, AskChange, AskKind, ItemState, NewItem};
+use crate::inbox::{self, ItemState, NewItem};
 use crate::issues;
 use crate::launcher;
 use crate::roles::Role;
@@ -28,7 +28,6 @@ pub const PERMISSIONS: &[(&str, &[Role])] = &[
     ("inbox_post", &[M]),
     ("inbox_note", &[M]),
     ("inbox_propose_close", &[M]),
-    ("inbox_ask", &[M]),
     ("inbox_list", &[D, H, M, L, Mb]),
     ("issue_create", &[M]),
     ("hire_lead", &[M]),
@@ -40,6 +39,8 @@ pub const PERMISSIONS: &[(&str, &[Role])] = &[
     ("create_manager_tab", &[D]),
     ("close_manager_tab", &[D]),
     ("need_user", &[D, H, M, L, Mb]),
+    ("need_user_clear", &[D, H, M, L, Mb]),
+    ("need_user_list", &[D, H, M, L, Mb]),
     ("env_status", &[D, H, M, L, Mb]),
     ("env_skip", &[D]),
     ("env_set_source", &[D]),
@@ -85,7 +86,7 @@ fn implemented() -> Vec<ToolDef> {
     vec![
         ToolDef {
             name: "inbox_post",
-            description: "검토 결과를 사용자 인박스에 새 항목으로 올립니다(담당 = 호출한 Manager의 탭). 사용자의 답·승인이 필요하면 ask(한 줄)를 채웁니다 — 탭에 「결정 N」과 ⚠. 반환: 항목 id.",
+            description: "검토 결과를 사용자 인박스에 새 항목으로 올립니다(담당 = 호출한 Manager의 탭). 반환: 항목 id.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -93,9 +94,7 @@ fn implemented() -> Vec<ToolDef> {
                     "check": { "type": "array", "items": { "type": "string" }, "description": "사용자가 확인할 것" },
                     "risk": { "type": "array", "items": { "type": "string" }, "description": "리스크 포인트" },
                     "source": { "type": "string", "description": "출처(슬랙 채널·메일 제목, 시각)" },
-                    "refs": { "type": "array", "items": { "type": "string" }, "description": "참고 경로·링크(선택)" },
-                    "ask": { "type": "string", "description": ASK_DESC },
-                    "ask_kind": { "type": "string", "enum": ["question", "approval"], "description": ASK_KIND_DESC }
+                    "refs": { "type": "array", "items": { "type": "string" }, "description": "참고 경로·링크(선택)" }
                 },
                 "required": ["title", "check", "risk", "source"],
                 "additionalProperties": false
@@ -124,20 +123,6 @@ fn implemented() -> Vec<ToolDef> {
                     "final_opinion": { "type": "string", "description": "최종 의견" }
                 },
                 "required": ["item", "final_opinion"],
-                "additionalProperties": false
-            }),
-        },
-        ToolDef {
-            name: "inbox_ask",
-            description: "자기 담당 항목을 결정 대기로 표시하거나 바꿉니다(ask = 사용자의 답이 필요한 한 줄 질문, 또는 승인받을 것) — 탭에 「결정 N」과 ⚠. 답을 받으면 ask를 빈 글('')로 불러 끕니다. 종료 제안·사용자의 종료·「할일로」·삭제면 저절로 꺼집니다. 종료 제안된 항목에는 켤 수 없습니다.",
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "item": { "type": "string", "description": "항목 id" },
-                    "ask": { "type": "string", "description": "한 줄 질문 또는 승인받을 것(최대 200자). 빈 글이면 끔" },
-                    "ask_kind": { "type": "string", "enum": ["question", "approval"], "description": ASK_KIND_DESC }
-                },
-                "required": ["item", "ask"],
                 "additionalProperties": false
             }),
         },
@@ -250,7 +235,7 @@ fn implemented() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "need_user",
-            description: "사용자의 판단·결정이 필요할 때 호출합니다. 먼저 질문을 화면에 쓰고 이 도구를 부르면, 앱이 이 창의 탭에 ⚠ 표시와 사유를 띄웁니다(사용자가 이 창으로 오면 해제). 포커스는 옮기지 않습니다.",
+            description: "사용자의 판단·결정이 필요할 때 호출합니다. 먼저 질문을 화면에 쓰고 이 도구를 부르면, 앱이 이 창의 탭에 ⚠ 표시와 사유(사용자가 이 창으로 오면 해제), 그리고 답할 때까지 남는 「결정 N」을 띄웁니다. 포커스는 옮기지 않습니다. 반환: {id, message} — 답을 받으면 need_user_clear(id)로 끕니다.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -259,6 +244,22 @@ fn implemented() -> Vec<ToolDef> {
                 "required": ["reason"],
                 "additionalProperties": false
             }),
+        },
+        ToolDef {
+            name: "need_user_clear",
+            description: "need_user로 물은 질문의 답을 받았을 때 그 탭의 「결정 N」에서 끕니다. id를 주면 그 질문(팀 리드·팀원은 자기 질문만), 주지 않으면 이 창이 물은 질문 모두. 이미 뜬 ⚠는 그대로입니다(창을 보면 꺼짐).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "need_user가 돌려준 질문 id(예: q3). 없으면 이 창의 질문 모두" }
+                },
+                "additionalProperties": false
+            }),
+        },
+        ToolDef {
+            name: "need_user_list",
+            description: "탭의 「결정 N」에 남은 질문(아직 끄지 않은 need_user)을 돌려줍니다: [{id, reason, at, from}], 오래된 것부터. 상시 에이전트는 자기 탭 전부, 팀 리드·팀원은 자기 질문만. 새 세션은 시작할 때 불러, 남은 질문을 다시 묻거나 need_user_clear로 끕니다.",
+            input_schema: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
         },
         ToolDef {
             name: "env_status",
@@ -395,11 +396,6 @@ fn implemented() -> Vec<ToolDef> {
     ]
 }
 
-/// `inbox_post`'s `ask` (결정 대기, 2026-12-04).
-const ASK_DESC: &str = "사용자의 답이 필요한 한 줄 질문, 또는 승인받을 것(선택, 최대 200자). 채우면 결정 대기 — 탭에 「결정 N」과 ⚠. 답을 받으면 inbox_ask(item, '')로 끕니다";
-/// `ask_kind` of `inbox_post` / `inbox_ask`.
-const ASK_KIND_DESC: &str = "question(답·고를 것, 기본) 또는 approval(결과물 승인 요청). ask와 함께만";
-
 /// 진행은 한 번에 하나 (contract §11.1), as [`crate::todo_ops::START_HOLDS_ACTIVE`] says.
 fn one_active_rule() -> &'static str {
     if crate::todo_ops::START_HOLDS_ACTIVE {
@@ -466,12 +462,9 @@ pub fn call(state: &AppState, caller: &Caller, name: &str, args: Value) -> Resul
             cap_bytes("final_opinion", &opinion)?;
             let item = req_str(&args, "item")?;
             // the item's todos stay as they are: only the user ends a todo (contract §1)
-            if let Some(q) = state.inbox.propose_close(caller, &item, &opinion)? {
-                crate::attention::decision_answered(state, &caller.pane, &q);
-            }
+            state.inbox.propose_close(caller, &item, &opinion)?;
             Ok(json!("종료를 제안했습니다. 사용자가 확인하면 완료됩니다."))
         }
-        "inbox_ask" => inbox_ask(state, caller, &args),
         "inbox_list" => {
             let filter = match opt_str(&args, "state")? {
                 None => None,
@@ -489,6 +482,8 @@ pub fn call(state: &AppState, caller: &Caller, name: &str, args: Value) -> Resul
         "create_manager_tab" => create_manager_tab(state, caller, &args),
         "close_manager_tab" => close_manager_tab(state, &args),
         "need_user" => crate::attention::need_user(state, caller, &args),
+        "need_user_clear" => crate::attention::need_user_clear(state, caller, &args),
+        "need_user_list" => crate::attention::need_user_list(state, caller),
         "env_status" => Ok(json!({ "items": crate::envcheck::status(state) })),
         "env_skip" => env_skip(state, &args),
         "env_set_source" => env_set_source(state, &args),
@@ -659,74 +654,14 @@ fn inbox_post(state: &AppState, caller: &Caller, args: &Value) -> Result<Value, 
     cap_chars("title", &title, TITLE_MAX)?;
     let source = req_str(args, "source")?;
     cap_chars("source", &source, ENTRY_MAX)?;
-    let ask = ask_arg(args)?;
-    let question = ask.as_ref().map(|(q, _)| q.clone());
     let new = NewItem {
         title,
         check: capped_list(args, "check", true)?,
         risk: capped_list(args, "risk", true)?,
         source,
         refs: capped_list(args, "refs", false)?,
-        ask,
     };
-    let (id, created) = state.inbox.post_new(caller, new)?;
-    if let (true, Some(q)) = (created, question) {
-        // the reply stays the bare id; a ⚠ that cannot be shown is logged only
-        if let Err(e) = crate::attention::decision_asked(state, &caller.pane, &q) {
-            eprintln!("[agentboard] 인박스 항목 {id}의 ⚠를 띄우지 못했습니다 — {e}");
-        }
-    }
-    Ok(json!(id))
-}
-
-/// `ask` / `ask_kind` of `inbox_post` and `inbox_ask` (결정 대기): the cleaned question
-/// ([`inbox::clean_ask`]) and its kind (default question); `None` when `ask` is missing or
-/// blank. `ask_kind` needs a non-blank `ask`.
-fn ask_arg(args: &Value) -> Result<Option<(String, AskKind)>, String> {
-    let raw = opt_str(args, "ask")?;
-    if let Some(r) = &raw {
-        cap_bytes("ask", r)?;
-    }
-    let kind = match opt_str(args, "ask_kind")? {
-        None => None,
-        Some(k) => {
-            cap_chars("ask_kind", &k, NAME_MAX)?;
-            Some(AskKind::parse(&k).ok_or_else(|| format!("ask_kind는 question(질문) 또는 approval(승인)이어야 합니다: {k}"))?)
-        }
-    };
-    match (raw.as_deref().and_then(inbox::clean_ask), kind) {
-        (None, Some(_)) => Err("ask_kind는 ask(한 줄 질문)와 함께만 씁니다".into()),
-        (None, None) => Ok(None),
-        (Some(q), k) => Ok(Some((q, k.unwrap_or(AskKind::Question)))),
-    }
-}
-
-/// `inbox_ask(item, ask, ask_kind?)` (결정 대기): the owner Manager turns the item's ask on,
-/// changes it or — with a blank `ask` — turns it off (the answer came). On or changed: the ⚠ on
-/// the caller's pane (held in a focus mode); off: a ⚠ still held for it is dropped.
-fn inbox_ask(state: &AppState, caller: &Caller, args: &Value) -> Result<Value, String> {
-    let item = req_str(args, "item")?;
-    req_str(args, "ask")?; // required; blank = off
-    let ask = ask_arg(args)?;
-    let asked = ask.clone();
-    let reply = match state.inbox.set_ask(caller, &item, ask)? {
-        AskChange::Set => {
-            let (q, k) = asked.expect("set means an ask was given");
-            let shown = match crate::attention::decision_asked(state, &caller.pane, &q) {
-                Ok(true) => "탭에 「결정 N」과 ⚠가 표시됩니다.".to_string(),
-                Ok(false) => "사용자가 집중근무(또는 전달 멈춤) 중이라 ⚠는 해제될 때 표시됩니다.".into(),
-                Err(e) => format!("⚠를 띄우지 못했습니다 — {e} (결정 대기는 기록됨)."),
-            };
-            format!("결정 대기({})로 표시했습니다. {shown} 답을 받으면 inbox_ask(item, '')로 끄세요.", k.label())
-        }
-        AskChange::Unchanged => "이미 같은 결정 대기입니다(바뀐 것 없음).".into(),
-        AskChange::Cleared(q) => {
-            crate::attention::decision_answered(state, &caller.pane, &q);
-            "결정 대기를 껐습니다.".into()
-        }
-        AskChange::NotSet => "결정 대기가 아닌 항목입니다(바뀐 것 없음).".into(),
-    };
-    Ok(json!(reply))
+    Ok(json!(state.inbox.post(caller, new)?))
 }
 
 /// `{"issue": id, "path", "input", "output", "readme"}` — `input` / `output` are the issue's
@@ -1270,11 +1205,6 @@ mod tests {
         assert!(allowed("hire_member", Role::Lead) && !allowed("hire_member", Role::Manager));
         assert!(allowed("dismiss", Role::Lead) && !allowed("dismiss", Role::Member));
         assert!(!allowed("nope", Role::Dispatcher));
-        // 결정 대기: the owner Manager's tool only
-        assert!(allowed("inbox_ask", Role::Manager));
-        for r in [Role::Dispatcher, Role::Handover, Role::Lead, Role::Member] {
-            assert!(!allowed("inbox_ask", r), "{}", r.as_str());
-        }
         // every implemented tool has a permission row
         for t in implemented() {
             assert!(PERMISSIONS.iter().any(|(n, _)| *n == t.name), "{}", t.name);
@@ -1287,22 +1217,26 @@ mod tests {
         assert_eq!(
             names(Role::Manager),
             [
-                "inbox_post", "inbox_note", "inbox_propose_close", "inbox_ask", "inbox_list", "issue_create", "hire_lead",
-                "dismiss", "dismiss_team", "list_team", "handoff_done", "need_user", "env_status"
+                "inbox_post", "inbox_note", "inbox_propose_close", "inbox_list", "issue_create", "hire_lead", "dismiss",
+                "dismiss_team", "list_team", "handoff_done", "need_user", "need_user_clear", "need_user_list", "env_status"
             ]
         );
         assert_eq!(
             names(Role::Dispatcher),
             [
-                "inbox_list", "handoff_done", "create_manager_tab", "close_manager_tab", "need_user", "env_status", "env_skip",
+                "inbox_list", "handoff_done", "create_manager_tab", "close_manager_tab", "need_user", "need_user_clear", "need_user_list",
+                "env_status", "env_skip",
                 "env_set_source", "config_reload", "focus_status", "focus_set", "todo_add", "todo_start", "todo_done",
                 "todo_move", "todo_hold", "todo_resume", "todo_remove", "todo_clear", "todo_list", "inbox_delete",
                 "inbox_confirm_done"
             ]
         );
-        assert_eq!(names(Role::Lead), ["inbox_list", "hire_member", "dismiss", "dismiss_team", "list_team", "need_user", "env_status"]);
-        assert_eq!(names(Role::Handover), ["inbox_list", "handoff_done", "need_user", "env_status"]);
-        assert_eq!(names(Role::Member), ["inbox_list", "need_user", "env_status"]);
+        assert_eq!(
+            names(Role::Lead),
+            ["inbox_list", "hire_member", "dismiss", "dismiss_team", "list_team", "need_user", "need_user_clear", "need_user_list", "env_status"]
+        );
+        assert_eq!(names(Role::Handover), ["inbox_list", "handoff_done", "need_user", "need_user_clear", "need_user_list", "env_status"]);
+        assert_eq!(names(Role::Member), ["inbox_list", "need_user", "need_user_clear", "need_user_list", "env_status"]);
     }
 
     // ── team tools · create_manager_tab (Task 8) ──
@@ -2956,127 +2890,141 @@ mod tests {
         assert_eq!(r["warnings"].as_array().unwrap().len(), 1);
     }
 
-    // ── 결정 대기 (inbox ask, 2026-12-04) ──
+    // ── 결정 N: need_user questions on the tab (plan 261204 §11) ──
 
-    use crate::workspace::AttentionKind;
-
-    /// (attention, reason, kind) of `who`'s pane.
-    fn att(f: &Fx, who: &str) -> (bool, Option<String>, Option<AttentionKind>) {
-        let pane = f.who(who).pane;
+    /// The billing tab's waiting questions as (id, reason, from).
+    fn asks_of(f: &Fx, tab_session: &str) -> Vec<(String, String, Option<String>)> {
+        let tab = f.who(tab_session).tab;
         let ws = f.state.ws.lock().unwrap();
-        let p = &ws.panes[&pane];
-        (p.attention, p.attention_reason.clone(), p.attention_kind)
+        ws.tabs[&tab].asks.iter().map(|a| (a.id.clone(), a.reason.clone(), a.from.clone())).collect()
     }
-    fn clear_att(f: &Fx, who: &str) {
-        let pane = f.who(who).pane;
-        launcher::execute(&f.state, WsCommand::SetAttention { pane, on: false, reason: None, kind: None }).unwrap();
+    /// (attention, reason) of a session's pane.
+    fn att_of(f: &Fx, s: &str) -> (bool, Option<String>) {
+        let pane = f.who(s).pane;
+        let ws = f.state.ws.lock().unwrap();
+        (ws.panes[&pane].attention, ws.panes[&pane].attention_reason.clone())
     }
-    fn post_asking(f: &Fx, who: &str, title: &str) -> String {
-        let args = json!({"title": title, "check": [], "risk": [], "source": "s", "ask": format!("{title}?")});
-        f.call(who, "inbox_post", args).unwrap().as_str().unwrap().to_string()
+    /// billing + team a (lead, one member).
+    fn billing_team() -> Fx {
+        let f = fx(TWO_MANAGERS);
+        f.brief("billing/teams/a/brief.md");
+        f.call("billing", "hire_lead", json!({"team":"a","brief_path":"teams/a/brief.md"})).unwrap();
+        f.call("billing-a-lead", "hire_member", json!({})).unwrap();
+        f
     }
 
-    /// inbox_post with `ask` and inbox_ask: the item waits for a decision and the caller's pane
-    /// gets the ⚠ 「결정 대기: …」 (kind question) once per change — not for a retry or the
-    /// same ask again. Turning it off leaves a ⚠ already shown. inbox_list carries the fields.
+    /// need_user returns `{id, message}` (the message names the id and need_user_clear), lists
+    /// the question on the caller's tab and still raises the ⚠ as before — a Manager that never
+    /// reads the result works as it did. need_user_list: `[{id, reason, at, from}]` or a line.
     #[test]
-    fn inbox_post_and_inbox_ask_mark_the_item_and_flag_the_managers_pane() {
+    fn need_user_returns_an_id_and_lists_the_question() {
         let f = fx(TWO_MANAGERS);
-        let args = json!({"title": "배포", "check": [], "risk": [], "source": "s", "ask": "오늘\n배포할까요?"});
-        let id = f.call("billing", "inbox_post", args.clone()).unwrap();
-        let id = id.as_str().expect("the reply stays the bare id").to_string();
-        let it = f.state.inbox.get(&id).unwrap();
-        assert_eq!((it.ask.as_deref(), it.ask_kind), (Some("오늘 배포할까요?"), Some(AskKind::Question)));
-        assert_eq!(att(&f, "billing"), (true, Some("결정 대기: 오늘 배포할까요?".into()), Some(AttentionKind::Question)));
-        assert!(!att(&f, "ops").0);
-        // a retried post: the same id, no ⚠ again
-        clear_att(&f, "billing");
-        assert_eq!(f.call("billing", "inbox_post", args).unwrap(), json!(id));
-        assert!(!att(&f, "billing").0);
-        // inbox_list: the fields as in the file (camelCase)
-        let l = f.call("billing", "inbox_list", json!({})).unwrap();
-        assert_eq!((&l[0]["ask"], &l[0]["askKind"]), (&json!("오늘 배포할까요?"), &json!("question")));
-        assert!(l[0]["askedAt"].is_string(), "{l}");
-        // a change: ⚠ with the new question
-        let r = f.call("billing", "inbox_ask", json!({"item": id, "ask": "v2 배포 승인", "ask_kind": "approval"})).unwrap();
-        let r = r.as_str().unwrap().to_string();
-        assert!(r.starts_with("결정 대기(승인)로 표시했습니다.") && r.contains("⚠") && r.contains("inbox_ask(item, '')"), "{r}");
-        assert_eq!(att(&f, "billing").1.as_deref(), Some("결정 대기: v2 배포 승인"));
-        // the same again: nothing, no ⚠
-        clear_att(&f, "billing");
-        let r = f.call("billing", "inbox_ask", json!({"item": id, "ask": "v2 배포 승인", "ask_kind": "approval"})).unwrap();
-        assert!(r.as_str().unwrap().contains("바뀐 것 없음"), "{r}");
-        assert!(!att(&f, "billing").0);
-        // off with a blank ask: the ask goes, the ⚠ shown stays (looking at the pane clears it)
-        f.call("billing", "inbox_ask", json!({"item": id, "ask": "다시 물음?"})).unwrap();
-        assert!(att(&f, "billing").0);
-        assert_eq!(f.call("billing", "inbox_ask", json!({"item": id, "ask": " \n"})).unwrap(), json!("결정 대기를 껐습니다."));
-        assert!(att(&f, "billing").0, "a ⚠ already shown stays");
-        let it = f.state.inbox.get(&id).unwrap();
-        assert_eq!((it.ask.clone(), it.timeline.last().unwrap().text.as_str()), (None, "결정 답함(Manager): 다시 물음?"));
-        let r = f.call("billing", "inbox_ask", json!({"item": id, "ask": ""})).unwrap();
-        assert!(r.as_str().unwrap().contains("결정 대기가 아닌 항목"), "{r}");
-        let l = f.call("billing", "inbox_list", json!({})).unwrap();
-        assert!(l[0].get("ask").is_none() && l[0].get("askKind").is_none() && l[0].get("askedAt").is_none(), "{l}");
-        // an ask_kind given with the post
-        let a = f.call("billing", "inbox_post", json!({"title": "PR", "check": [], "risk": [], "source": "s", "ask": "PR 올려도 될까요", "ask_kind": "approval"})).unwrap();
-        assert_eq!(f.state.inbox.get(a.as_str().unwrap()).unwrap().ask_kind, Some(AskKind::Approval));
-    }
-
-    /// inbox_ask is the owner Manager's; arguments are checked before anything changes.
-    #[test]
-    fn inbox_ask_checks_its_arguments_and_the_owner() {
-        let f = fx(TWO_MANAGERS);
-        let id = post(&f, "billing", "정산");
-        for (args, want) in [
-            (json!({"item": id}), "ask"),
-            (json!({"ask": "x"}), "item"),
-            (json!({"item": id, "ask": 3}), "문자열"),
-            (json!({"item": id, "ask": "x", "ask_kind": "maybe"}), "ask_kind"),
-            (json!({"item": id, "ask": " ", "ask_kind": "approval"}), "와 함께만"),
-            (json!({"item": id, "ask": "x".repeat(TEXT_MAX_BYTES + 1)}), "너무 깁니다"),
-            (json!({"item": "20990101-000000-0000", "ask": "x"}), "20990101-000000-0000"),
-        ] {
-            let e = f.call("billing", "inbox_ask", args.clone()).unwrap_err();
-            assert!(e.contains(want), "{args}: {e}");
+        let r = f.call("billing", "need_user", json!({"reason": "배포\n할까요?"})).unwrap();
+        assert_eq!(r["id"], "q1");
+        let msg = r["message"].as_str().unwrap();
+        assert!(msg.contains("q1") && msg.contains("need_user_clear(\"q1\")") && msg.contains("⚠"), "{msg}");
+        assert_eq!(asks_of(&f, "billing"), [("q1".into(), "배포 할까요?".into(), Some("billing".into()))]);
+        assert!(asks_of(&f, "ops").is_empty());
+        assert_eq!(att_of(&f, "billing"), (true, Some("배포 할까요?".into())), "the ⚠ as before");
+        let pane = f.who("billing").pane;
+        assert_eq!(f.state.ws.lock().unwrap().panes[&pane].attention_kind, Some(crate::workspace::AttentionKind::Question));
+        let l = f.call("billing", "need_user_list", json!({})).unwrap();
+        assert_eq!(l.as_array().unwrap().len(), 1, "{l}");
+        assert_eq!((&l[0]["id"], &l[0]["reason"], &l[0]["from"]), (&json!("q1"), &json!("배포 할까요?"), &json!("billing")));
+        assert!(chrono::DateTime::parse_from_rfc3339(l[0]["at"].as_str().unwrap()).is_ok(), "{l}");
+        assert!(l[0].get("pane").is_none(), "{l}");
+        let none = f.call("ops", "need_user_list", json!({})).unwrap();
+        assert!(none.as_str().unwrap().contains("없습니다"), "{none}");
+        // the dispatcher's own question waits on its tab (G2); ids go on across tabs
+        assert_eq!(f.call("dispatcher", "need_user", json!({"reason": "확인"})).unwrap()["id"], "q2");
+        assert_eq!(asks_of(&f, "dispatcher"), [("q2".into(), "확인".into(), Some("dispatcher".into()))]);
+        assert_eq!(f.call("dispatcher", "need_user_list", json!({})).unwrap().as_array().unwrap().len(), 1);
+        // a refused call lists nothing
+        assert!(f.call("billing", "need_user", json!({"reason": " \n"})).is_err());
+        assert_eq!(asks_of(&f, "billing").len(), 1);
+        // more than 20 on a tab: the oldest go
+        for i in 0..crate::workspace::ASKS_MAX {
+            f.call("billing", "need_user", json!({"reason": format!("질문 {i}")})).unwrap();
         }
-        // inbox_post: ask_kind without an ask is refused, nothing posted
-        let e = f.call("billing", "inbox_post", json!({"title": "t", "check": [], "risk": [], "source": "s", "ask_kind": "approval"})).unwrap_err();
-        assert!(e.contains("와 함께만"), "{e}");
-        assert_eq!(f.state.inbox.list(true).items.len(), 1);
-        // another Manager's item, a role without the tool
-        assert!(f.call("ops", "inbox_ask", json!({"item": id, "ask": "x"})).unwrap_err().contains("담당"));
-        assert!(f.call("dispatcher", "inbox_ask", json!({"item": id, "ask": "x"})).unwrap_err().contains("inbox_ask"));
-        assert!(!att(&f, "billing").0 && !att(&f, "ops").0);
-        assert_eq!(f.state.inbox.get(&id).unwrap().timeline.len(), 1, "nothing recorded");
-        // a close-proposed item refuses it, no ⚠
-        f.call("billing", "inbox_propose_close", json!({"item": id, "final_opinion": "끝"})).unwrap();
-        let e = f.call("billing", "inbox_ask", json!({"item": id, "ask": "x"})).unwrap_err();
-        assert!(e.contains("종료 제안"), "{e}");
-        assert!(!att(&f, "billing").0);
+        let a = asks_of(&f, "billing");
+        assert_eq!((a.len(), a[0].1.as_str()), (crate::workspace::ASKS_MAX, "질문 0"), "q1 went first");
     }
 
-    /// The user's answers turn the ask off through the real paths — 종료 (inbox_confirm_done,
-    /// the same body as 「종료 (c)」), 「할일로 (i)」 (todo_ops::request), delete — and so does
-    /// the Manager's close proposal. Afterwards nothing waits for a decision.
+    /// G3: a team session's question counts on its Manager's tab with `{session}: ` in front
+    /// (cut at 200 characters); its ⚠ keeps the plain reason. A team session lists and clears
+    /// only its own; the Manager any of its tab; without an id, what the caller's pane asked.
     #[test]
-    fn every_answer_path_turns_the_ask_off() {
+    fn need_user_clear_takes_one_or_all_and_refuses_anothers() {
+        let f = billing_team();
+        f.call("billing", "need_user", json!({"reason": "배포할까요?"})).unwrap(); // q1
+        f.call("billing", "need_user", json!({"reason": "롤백할까요?"})).unwrap(); // q2
+        f.call("billing-a-lead", "need_user", json!({"reason": "어느 서버?"})).unwrap(); // q3
+        f.call("billing-a-m1", "need_user", json!({"reason": "로그 지울까요?"})).unwrap(); // q4
+        let a = asks_of(&f, "billing");
+        assert_eq!(a[2], ("q3".into(), "billing-a-lead: 어느 서버?".into(), Some("billing-a-lead".into())));
+        assert_eq!(a[3].1, "billing-a-m1: 로그 지울까요?");
+        assert_eq!(att_of(&f, "billing-a-lead"), (true, Some("어느 서버?".into())), "the ⚠ has no prefix");
+        let long = f.call("billing-a-lead", "need_user", json!({"reason": "가".repeat(300)})).unwrap(); // q5
+        let cut = asks_of(&f, "billing")[4].1.clone();
+        assert!(cut.starts_with("billing-a-lead: 가") && cut.chars().count() == crate::workspace::ATTENTION_REASON_MAX, "{cut}");
+        // lists: a team session its own, the Manager all
+        let ids = |v: Value| v.as_array().map(|a| a.iter().map(|x| x["id"].as_str().unwrap().to_string()).collect::<Vec<_>>()).unwrap_or_default();
+        assert_eq!(ids(f.call("billing-a-lead", "need_user_list", json!({})).unwrap()), ["q3", "q5"]);
+        assert_eq!(ids(f.call("billing-a-m1", "need_user_list", json!({})).unwrap()), ["q4"]);
+        assert_eq!(ids(f.call("billing", "need_user_list", json!({})).unwrap()), ["q1", "q2", "q3", "q4", "q5"]);
+        // refused, nothing changes: another's question, an unknown id, another tab's, a bad id
+        let e = f.call("billing-a-m1", "need_user_clear", json!({"id": "q3"})).unwrap_err();
+        assert!(e.contains("billing-a-lead") && e.contains("끌 수 없습니다"), "{e}");
+        assert!(f.call("billing-a-lead", "need_user_clear", json!({"id": "q99"})).unwrap_err().contains("q99"));
+        assert!(f.call("ops", "need_user_clear", json!({"id": "q1"})).unwrap_err().contains("이 탭에 없습니다"));
+        assert!(f.call("billing", "need_user_clear", json!({"id": 3})).unwrap_err().contains("문자열"));
+        assert_eq!(asks_of(&f, "billing").len(), 5);
+        // the Manager clears a member's by id
+        let r = f.call("billing", "need_user_clear", json!({"id": "q4"})).unwrap();
+        assert!(r.as_str().unwrap().contains("q4"), "{r}");
+        // without an id: what this pane asked (the Manager's two, not the lead's)
+        let r = f.call("billing", "need_user_clear", json!({})).unwrap();
+        assert!(r.as_str().unwrap().contains("2개(q1, q2)"), "{r}");
+        assert_eq!(ids(f.call("billing", "need_user_list", json!({})).unwrap()), ["q3", "q5"]);
+        assert!(att_of(&f, "billing").0, "a ⚠ already shown stays (looking at the pane clears it)");
+        // the lead clears its own by id, then the rest without one
+        f.call("billing-a-lead", "need_user_clear", json!({"id": long["id"]})).unwrap();
+        f.call("billing-a-lead", "need_user_clear", json!({"id": ""})).unwrap();
+        assert!(asks_of(&f, "billing").is_empty());
+        let r = f.call("billing-a-lead", "need_user_clear", json!({})).unwrap();
+        assert!(r.as_str().unwrap().contains("끌 결정 대기가 없습니다"), "{r}");
+    }
+
+    /// A team session's question answered during a focus mode: its held ⚠ (the plain reason —
+    /// the question carries the session prefix, and a long one is cut) does not come back.
+    #[test]
+    fn a_team_question_cleared_while_held_does_not_come_back() {
+        let f = billing_team();
+        crate::focus::set(&f.state, crate::focus::FocusMode::Focus).unwrap();
+        let q = f.call("billing-a-lead", "need_user", json!({"reason": "어느 서버?"})).unwrap();
+        assert!(q["message"].as_str().unwrap().contains("집중근무"), "{q}");
+        assert_eq!(asks_of(&f, "billing").len(), 1, "listed at once");
+        f.call("billing", "need_user_clear", json!({"id": q["id"]})).unwrap();
+        f.call("billing-a-m1", "need_user", json!({"reason": format!("{} 끝", "나".repeat(250))})).unwrap();
+        f.call("billing-a-m1", "need_user_clear", json!({})).unwrap();
+        crate::focus::set(&f.state, crate::focus::FocusMode::Normal).unwrap();
+        assert_eq!(att_of(&f, "billing-a-lead"), (false, None));
+        assert_eq!(att_of(&f, "billing-a-m1"), (false, None), "the cut question matched its held ⚠");
+    }
+
+    /// The user's ✕ (`ClearAsk` through ws_command — no role check) and closing the tab.
+    #[test]
+    fn the_users_cross_and_closing_the_tab_take_questions() {
         let f = fx(TWO_MANAGERS);
-        let a = post_asking(&f, "billing", "a");
-        f.call("dispatcher", "inbox_confirm_done", json!({"item": a})).unwrap();
-        let it = f.state.inbox.get(&a).unwrap();
-        assert!(it.ask.is_none() && it.timeline.iter().any(|e| e.who == "user" && e.text == "결정 답함(종료 확인): a?"), "{it:?}");
-        let b = post_asking(&f, "billing", "b");
-        crate::todo_ops::request(&f.state, &b, "할일", "").unwrap();
-        let it = f.state.inbox.get(&b).unwrap();
-        assert!(it.ask.is_none() && it.timeline.iter().any(|e| e.who == "user" && e.text == "결정 답함(할일로): b?"), "{it:?}");
-        let c = post_asking(&f, "billing", "c");
-        f.call("dispatcher", "inbox_delete", json!({"item": c})).unwrap();
-        assert!(f.state.inbox.get(&c).is_none());
-        let d = post_asking(&f, "billing", "d");
-        f.call("billing", "inbox_propose_close", json!({"item": d, "final_opinion": "끝"})).unwrap();
-        let it = f.state.inbox.get(&d).unwrap();
-        assert!(it.ask.is_none() && it.timeline.iter().any(|e| e.who == "billing" && e.text == "결정 답함(종료 제안): d?"), "{it:?}");
-        assert!(f.state.inbox.list(true).items.iter().all(|i| !i.awaits_decision()));
+        let q = f.call("billing", "need_user", json!({"reason": "배포할까요?"})).unwrap();
+        let tab = f.who("billing").tab;
+        let snap = crate::launcher::execute(&f.state, WsCommand::ClearAsk { tab: tab.clone(), id: q["id"].as_str().unwrap().into() }).unwrap();
+        assert!(snap.workspace.tabs[&tab].asks.is_empty(), "the published snapshot has it gone");
+        f.call("ops", "need_user", json!({"reason": "정리할까요?"})).unwrap();
+        let ops = f.who("ops").tab;
+        let v = serde_json::to_value(crate::launcher::snapshot(&f.state)).unwrap();
+        assert_eq!(v["workspace"]["tabs"][&ops]["asks"][0]["reason"], "정리할까요?", "the screen reads tabs[id].asks");
+        crate::launcher::execute(&f.state, WsCommand::CloseTab { tab: ops.clone() }).unwrap();
+        assert!(f.state.ws.lock().unwrap().tabs.values().all(|t| t.asks.is_empty()));
     }
 }

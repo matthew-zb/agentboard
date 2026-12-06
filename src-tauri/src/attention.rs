@@ -10,12 +10,10 @@
 //!   (the board's asking, an icon only — decision ㉮).
 //! * **`need_user(reason)`** (MCP, every role, see `mcp_tools`): flags the calling pane with
 //!   the cleaned reason (`workspace::clean_reason`, ≤ 200 chars, no control characters), kind
-//!   `question`, and the board's asking ([`raise_question`]).
-//! * **Inbox ask** (결정 대기, 2026-12-04): turning an item's ask on or changing it
-//!   (`inbox_post` with `ask`, `inbox_ask`) flags the Manager's pane the same way, reason
-//!   「결정 대기: 질문」 ([`decision_asked`]). Both go through [`ask_or_defer`]: held while a
-//!   focus mode is on. An ask answered while still held is dropped from the held list
-//!   ([`decision_answered`]); a ⚠ already shown stays until the pane is looked at.
+//!   `question`, and the board's asking ([`raise_question`]). The question also waits on the
+//!   caller's tab (`Tab::asks`, the tab's 「결정 N」, plan 261204 §11) until `need_user_clear`
+//!   or the user's ✕ — unlike the ⚠, looking at the pane does not clear it; `need_user_list`
+//!   shows what is left (a new session after a restart asks again or clears).
 //! * **Folder-trust warning** (ledger R5): every spawn of a role pane arms a timer for its
 //!   generation ([`arm_trust`]); SessionStart of that generation disarms it. When
 //!   [`TRUST_TIMEOUT`] passes without one, the pane gets attention with [`TRUST_REASON`]
@@ -30,9 +28,10 @@
 
 use crate::control::{Caller, HookRouter};
 use crate::launcher;
-use crate::workspace::{clean_reason, AttentionKind, PaneId, Workspace, WsCommand};
+use crate::roles::Role;
+use crate::workspace::{clean_reason, AttentionKind, PaneId, PendingAsk, Workspace, WsCommand, ATTENTION_REASON_MAX};
 use crate::AppState;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
 /// A role pane must report SessionStart within this time after its spawn.
@@ -128,7 +127,10 @@ pub fn raise_question(state: &AppState, pane: &str, reason: String) -> Result<()
     Ok(())
 }
 
-/// MCP `need_user(reason)`: attention + reason on the caller's pane.
+/// MCP `need_user(reason)`: the question waits on the caller's tab (결정 N, [`launcher::add_ask`];
+/// a team session's reason begins with `{session}: ` — its tab is the Manager's, G3) and the
+/// caller's pane gets attention + reason (no prefix), held while a focus mode is on.
+/// `{"id","message"}`: the message says how to clear it (`need_user_clear(id)`).
 pub fn need_user(state: &AppState, caller: &Caller, args: &Value) -> Result<Value, String> {
     let raw = match args.get("reason") {
         Some(Value::String(s)) => s,
@@ -136,41 +138,93 @@ pub fn need_user(state: &AppState, caller: &Caller, args: &Value) -> Result<Valu
         Some(_) => return Err("reason은(는) 문자열이어야 합니다".into()),
     };
     let reason = clean_reason(raw).ok_or("reason이 비어 있습니다 — 한 줄 사유를 쓰세요")?;
-    if !ask_or_defer(state, &caller.pane, reason)? {
-        return Ok(Value::String(
-            "사용자가 집중근무(또는 전달 멈춤) 중입니다 — ⚠와 사유는 해제될 때 표시됩니다. 질문을 화면에 써 두고 기다리세요.".into(),
-        ));
+    let asked = match caller.role {
+        Role::Lead | Role::Member => clean_reason(&format!("{}: {reason}", caller.session_name)).unwrap_or_else(|| reason.clone()),
+        _ => reason.clone(),
+    };
+    // the question is listed at once, a focus mode too (the frontend hides it until the end)
+    let id = launcher::add_ask(state, &caller.tab, &caller.pane, asked, Some(caller.session_name.clone()))?;
+    // focus mode (F4 a): the ⚠ waits; it shows when the mode ends
+    let shown = if state.focus.defer(&caller.pane, &reason) {
+        "사용자가 집중근무(또는 전달 멈춤) 중입니다 — ⚠와 사유는 해제될 때 표시되고, 탭의 「결정 N」은 답할 때까지 남습니다. 질문을 화면에 써 두고 기다리세요."
+    } else {
+        raise_question(state, &caller.pane, reason)?;
+        "사용자에게 알렸습니다(탭에 ⚠와 사유, 답할 때까지 남는 「결정 N」). 질문을 화면에 써 두고 답을 기다리세요."
+    };
+    Ok(json!({ "id": id, "message": format!("{shown} 질문 id = {id} — 답을 받으면 need_user_clear(\"{id}\")로 끄세요.") }))
+}
+
+/// Questions the caller sees on its tab: every one for a standing role (Dispatcher, Manager,
+/// handover), its own (asked from its pane) for a team session.
+fn own_asks(state: &AppState, caller: &Caller) -> Vec<PendingAsk> {
+    let ws = state.ws.lock().unwrap();
+    let all = ws.tabs.get(&caller.tab).map(|t| t.asks.clone()).unwrap_or_default();
+    match caller.role {
+        Role::Lead | Role::Member => all.into_iter().filter(|a| a.pane == caller.pane).collect(),
+        _ => all,
     }
-    Ok(Value::String("사용자에게 알렸습니다(탭에 ⚠와 사유 표시). 질문을 화면에 써 두고 답을 기다리세요.".into()))
 }
 
-/// A decision request on `pane` (`need_user`, an inbox ask): shown at once
-/// ([`raise_question`], `Ok(true)`), or held while a focus mode is on (F4 a — it shows when the
-/// mode ends, `Ok(false)`). `reason` is already cleaned.
-pub fn ask_or_defer(state: &AppState, pane: &str, reason: String) -> Result<bool, String> {
-    if state.focus.defer(pane, &reason) {
-        return Ok(false);
+/// MCP `need_user_list()`: the caller's waiting questions ([`own_asks`]) as
+/// `[{id, reason, at, from}]`, oldest first, or a line when there are none.
+pub fn need_user_list(state: &AppState, caller: &Caller) -> Result<Value, String> {
+    let asks = own_asks(state, caller);
+    if asks.is_empty() {
+        return Ok(json!("남은 결정 대기(need_user 질문)가 없습니다."));
     }
-    raise_question(state, pane, reason)?;
-    Ok(true)
+    Ok(Value::Array(asks.into_iter().map(|a| json!({ "id": a.id, "reason": a.reason, "at": a.at, "from": a.from })).collect()))
 }
 
-/// The ⚠ reason of an inbox ask (결정 대기, 2026-12-04): 「결정 대기: 질문」, cleaned and cut
-/// like every reason.
-pub fn decision_reason(question: &str) -> String {
-    clean_reason(&format!("결정 대기: {question}")).unwrap_or_else(|| "결정 대기".into())
+/// MCP `need_user_clear(id?)`: the answer came. With `id`: that question of the caller's tab
+/// (a team session only its own). Without: every question asked from the caller's pane.
+/// A ⚠ the focus mode still holds for one goes too; one already shown stays (looking at the
+/// pane clears it).
+pub fn need_user_clear(state: &AppState, caller: &Caller, args: &Value) -> Result<Value, String> {
+    let id = match args.get("id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s.trim().is_empty() => None,
+        Some(Value::String(s)) => Some(s.trim().to_string()),
+        Some(_) => return Err("id는 문자열이어야 합니다".into()),
+    };
+    let tab_asks = state.ws.lock().unwrap().tabs.get(&caller.tab).map(|t| t.asks.clone()).unwrap_or_default();
+    let gone: Vec<PendingAsk> = match &id {
+        Some(id) => {
+            let a = tab_asks
+                .into_iter()
+                .find(|a| a.id == *id)
+                .ok_or_else(|| format!("결정 대기 '{id}'이(가) 이 탭에 없습니다 — need_user_list()로 남은 질문을 확인하세요"))?;
+            if matches!(caller.role, Role::Lead | Role::Member) && a.pane != caller.pane {
+                let who = a.from.as_deref().unwrap_or("다른 창");
+                return Err(format!("결정 대기 '{id}'은(는) {who}의 질문이라 끌 수 없습니다 — 물은 세션이나 Manager가 끕니다"));
+            }
+            vec![a]
+        }
+        None => tab_asks.into_iter().filter(|a| a.pane == caller.pane).collect(),
+    };
+    if gone.is_empty() {
+        return Ok(json!("끌 결정 대기가 없습니다(이 창이 물은 질문이 남아 있지 않음)."));
+    }
+    for a in &gone {
+        // through execute: the held ⚠ goes there too (the user's ✕ takes the same path)
+        launcher::execute(state, WsCommand::ClearAsk { tab: caller.tab.clone(), id: a.id.clone() })?;
+    }
+    let ids: Vec<&str> = gone.iter().map(|a| a.id.as_str()).collect();
+    Ok(json!(format!("결정 대기 {}개({})를 껐습니다.", ids.len(), ids.join(", "))))
 }
 
-/// An inbox ask on `pane` (the owner Manager's) was turned on or changed: its ⚠ now
-/// (`Ok(true)`) or when the focus mode ends (`Ok(false)`).
-pub fn decision_asked(state: &AppState, pane: &str, question: &str) -> Result<bool, String> {
-    ask_or_defer(state, pane, decision_reason(question))
-}
-
-/// An inbox ask on `pane` was answered (turned off): drop its ⚠ if the focus mode still holds
-/// it with exactly this question. A ⚠ already shown stays — looking at the pane clears it.
-pub fn decision_answered(state: &AppState, pane: &str, question: &str) {
-    state.focus.undefer(pane, &decision_reason(question));
+/// Question `ask` was answered or dismissed: drop the ⚠ the focus mode still holds for it —
+/// the reason `need_user` showed, which is the question's own or, for a team session's, the
+/// question without its `{session}: ` (cut at the same end when the question was cut).
+pub fn undefer_ask(state: &AppState, ask: &PendingAsk) {
+    let Some(held) = state.focus.held(&ask.pane) else { return };
+    let same = held == ask.reason
+        || ask.from.as_deref().and_then(|s| ask.reason.strip_prefix(&format!("{s}: "))).is_some_and(|rest| {
+            // a cut question loses at most one trailing space more than its 200 characters
+            held == rest || (!rest.is_empty() && ask.reason.chars().count() + 1 >= ATTENTION_REASON_MAX && held.starts_with(rest))
+        });
+    if same {
+        state.focus.undefer(&ask.pane, &held);
+    }
 }
 
 /// A role pane was spawned as generation `gen` at `now`.
@@ -437,7 +491,8 @@ mod tests {
         assert!(call(json!({"reason": " \u{7}\n "})).is_err(), "an empty reason is refused");
         assert_eq!(f.att(&f.pane), (false, None));
         let r = call(json!({"reason": "배포 승인\u{1b}[2J 필요\n어느 쪽?"})).unwrap();
-        assert!(r.as_str().is_some_and(|s| !s.is_empty()));
+        assert!(r["id"].as_str().is_some_and(|s| s.starts_with('q')), "{r}");
+        assert!(r["message"].as_str().is_some_and(|s| s.contains("⚠")), "{r}");
         assert_eq!(f.att(&f.pane), (true, Some("배포 승인[2J 필요 어느 쪽?".into())));
         assert_eq!(f.kind(&f.pane), Some(AttentionKind::Question));
         // long reasons are cut

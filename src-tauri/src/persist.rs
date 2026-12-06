@@ -440,7 +440,7 @@ mod tests {
         } else {
             panic!("two groups expected");
         }
-        ws.counters = Counters { group: 0, tab: 0, pane: 0 };
+        ws.counters = Counters::default();
         let dir = tempfile::tempdir().unwrap();
         save_atomic(&path(&dir), &ws).unwrap();
         let back = load(&path(&dir)).unwrap().unwrap();
@@ -634,6 +634,47 @@ mod tests {
         again.apply(WsCommand::AddTeamPane { tab: billing.clone(), team: "a".into(), role: Role::Lead, prompt: None, note: None }, &l).unwrap();
         again.apply(WsCommand::AddTeamPane { tab: billing.clone(), team: "a".into(), role: Role::Member, prompt: None, note: None }, &l).unwrap();
         assert!(again.panes.values().any(|p| p.session_name.as_deref() == Some("billing-a-m1")));
+    }
+
+    /// 결정 N (plan 261204 §11): waiting need_user questions survive a restart — through
+    /// workspace.json and the restore plan, a dropped team pane's one too (its pane is gone;
+    /// the Manager or the user clears it) — while attention does not. Ids are never reused,
+    /// even when the file's counter is behind.
+    #[test]
+    fn waiting_questions_survive_a_restart() {
+        let (l, _root) = loaded_with(ROLE_CONFIG);
+        let mut ws = Workspace::from_config(&l);
+        let billing = tab_id(&ws, "billing");
+        let mgr = ws.standing_pane(&billing).unwrap();
+        ws.apply(WsCommand::AddTeamPane { tab: billing.clone(), team: "a".into(), role: Role::Lead, prompt: None, note: None }, &l).unwrap();
+        let lead = ws.panes.values().find(|p| p.role == Some(Role::Lead)).unwrap().id.clone();
+        let at = "2026-12-06T15:00:00+09:00".to_string();
+        for (pane, reason, from) in [(&mgr, "배포할까요?", "billing"), (&lead, "billing-a-lead: 어느 서버?", "billing-a-lead")] {
+            let cmd = WsCommand::AddAsk { tab: billing.clone(), pane: pane.clone(), reason: reason.into(), at: at.clone(), from: Some(from.into()) };
+            ws.apply(cmd, &l).unwrap();
+        }
+        ws.apply(WsCommand::SetAttention { pane: mgr.clone(), on: true, reason: Some("배포할까요?".into()), kind: None }, &l).unwrap();
+        let asks = ws.tabs[&billing].asks.clone();
+        assert_eq!(asks.len(), 2);
+
+        let (back, _, errs) = restore_plan(reload(&ws), &l);
+        assert!(errs.is_empty(), "{errs:?}");
+        assert_eq!(back.tabs[&billing].asks, asks, "both stay, in order");
+        assert!(!back.panes.contains_key(&lead), "the asking team pane itself is gone");
+        assert!(!back.panes[&mgr].attention, "attention does not survive");
+        assert_eq!(back.counters.ask, 2);
+        let mut next = back.clone();
+        next.apply(WsCommand::AddAsk { tab: billing.clone(), pane: mgr.clone(), reason: "새 질문".into(), at: at.clone(), from: None }, &l).unwrap();
+        assert_eq!(next.tabs[&billing].asks.last().unwrap().id, "q3");
+        // a file whose counter is behind (hand-edited) still never reuses an id
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = serde_json::to_value(&ws).unwrap();
+        v["counters"].as_object_mut().unwrap().remove("ask");
+        std::fs::write(path(&dir), v.to_string()).unwrap();
+        let mut old = load(&path(&dir)).unwrap().unwrap();
+        assert_eq!(old.counters.ask, 2);
+        old.apply(WsCommand::AddAsk { tab: billing.clone(), pane: mgr, reason: "x".into(), at, from: None }, &l).unwrap();
+        assert_eq!(old.tabs[&billing].asks.last().unwrap().id, "q3");
     }
 
     #[test]
