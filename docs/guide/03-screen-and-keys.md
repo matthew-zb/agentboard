@@ -73,7 +73,7 @@ flowchart TD
 - 탭을 다른 그룹 화면의 가운데에 놓으면 그 그룹 끝에 붙습니다. 가장자리(바깥쪽 4분의 1)에 놓으면 그쪽에 새 그룹이 생깁니다.
 
 ![탭 바와 창 헤더](images/03-tabbar-header.png)
-*그림: 예시 환경에 업무 탭 ops·web·api·sales를 더해 기호를 모두 띄운 탭 바. ① 고정 탭 `◆ ○ dispatcher` ② work 그룹의 탭 — `dev`(셸만 있어 기호 없음) 다음 `? billing ✓1 결정 2`(종료 제안 1건, 남은 질문 2개) · `⚠ ops` · `◌ web` · `✕ api` · `● sales` ③ billing 탭 manager 창의 헤더(`? manager claude … ⟳ ✕`). 옆 shell 창의 헤더에는 기호가 없고, 팀 리드 창은 `●`입니다.*
+*그림: 예시 환경에 업무 탭 ops·web·api·sales를 더해 기호를 모두 띄운 탭 바. ① 고정 탭 `◆ ○ dispatcher` ② work 그룹의 탭 — `dev`(셸만 있어 기호 없음) 다음 `? billing ✓1 결정 2`(종료 제안 1건, 남은 질문 2개 — manager 창의 질문과 팀 리드 billing-batch-lead의 질문) · `⚠ ops` · `◌ web` · `✕ api` · `● sales` ③ billing 탭 manager 창의 헤더(`? manager claude … ⟳ ✕`). 옆 shell 창의 헤더에는 기호가 없고, 팀 리드 창은 `●`입니다.*
 
 ## 3. 창과 창 헤더
 
