@@ -242,7 +242,9 @@ split 노드(`horizontal` = 좌|우, `vertical` = 위/아래, `sizes` 퍼센트)
 | `create_manager_tab(name, dir, template?)` | dispatcher | 새 상시업무 탭 + config.json `tabs` 추가(폴더가 미리 있어야 함, 포커스 안 바뀜) |
 | `close_manager_tab(name)` | dispatcher | 상시업무(Manager) 탭 닫기 + config.json `tabs`에서 빼기. 끝나지 않은 인박스 항목·진행 중인 팀이 있으면 거부(이유와 정리 방법). handover·일반·dispatcher 탭은 안 됨 |
 | `handoff_done()` | dispatcher, handover, manager | 야간 정리 완료 신호 |
-| `need_user(reason)` | 모두 | 그 창의 탭에 ? + 사유 |
+| `need_user(reason)` | 모두 | 그 창의 탭에 ? + 사유(집중근무·전달 멈춤 중이면 해제될 때), 그리고 답할 때까지 남는 「결정 N」 항목(창을 봐도 남음, 앱을 다시 시작해도 남음, 탭마다 20개 — 넘치면 가장 오래된 것부터 빠짐). 팀 리드·팀원이 부르면 그 팀의 Manager 탭에 `{세션 이름}: 사유`로 들어감. 반환 `{id, message}`(`id` 예: `q3`) |
+| `need_user_clear(id?)` | 모두 | 답을 받은 질문을 「결정 N」에서 끔. `id`를 주면 그 탭의 그 질문(팀 리드·팀원은 자기 질문만), 없으면 부른 창이 물은 질문 모두. 집중근무로 아직 안 뜬 ⚠도 같이 빠짐(이미 뜬 ⚠는 창을 보면 꺼짐) |
+| `need_user_list()` | 모두 | 탭에 남은 질문 `[{id, reason, at, from}]`(오래된 것부터, 없으면 안내 한 줄). 상시 에이전트는 자기 탭 전부, 팀 리드·팀원은 자기 질문만 — 새 세션이 시작할 때 다시 묻거나 끔 |
 | `env_status()` | 모두 | 환경 점검 결과 |
 | `env_skip(item)` · `env_set_source(item, url)` | dispatcher | 점검 건너뛰기 기록 · 설치 저장소 주소 기록 |
 | `config_reload()` | dispatcher | 설정 다시 읽기(재시작 없음, 아래 "기본 템플릿" 절) — 추가된 탭·닫지 않은 탭·갱신한 시작 프롬프트 수 |

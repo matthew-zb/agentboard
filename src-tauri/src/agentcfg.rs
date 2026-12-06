@@ -555,6 +555,11 @@ mod tests {
         has(Role::Dispatcher, &["할일 칸에서도", "같은 일로 todo_*를 다시 부르지 말고 todo_list로 확인한다"]);
         has(Role::Manager, &["[AgentBoard] 할일", "inbox_note", "inbox_propose_close", "먼저·보류·재개·취소 알림", "할일 완료는 사용자가 정한다", "「할일 등록」"]);
         has(Role::Manager, &["완료 알림이 오면 마무리 정리하고 항목 전체가 끝났으면 inbox_propose_close"]);
+        // 결정 N (plan 261204 §11): a need_user question stays on the tab until cleared; a new
+        // session looks at what is left
+        for r in [Role::Manager, Role::Dispatcher] {
+            has(r, &["답을 받으면 `need_user_clear(id)`", "시작할 때 `need_user_list()`로 남은 질문을 다시 묻거나 끈다"]);
+        }
         assert!(!default_role_prompt(Role::Dispatcher).contains("인박스 지시"));
         // 새 요청은 brainstorming 으로 계획 (사용자 지시 2026-12-02 「새로운 에이전트가 생성되어도
         // 사용하도록」): Manager plans (and gives teams the path), the lead writes it, a member adds
