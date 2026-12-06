@@ -9,7 +9,11 @@
 //!   its text. Not added when the profile or the pane already passes a command, a file or
 //!   `-NoExit` (the user's own setting wins). The profile file itself is never edited.
 //! * `cmd`: `PROMPT` = `$e]9;9;$P$e\` + the original prompt (OSC 9;9, ConEmu / Windows Terminal).
-//! * Anything else (Claude Code, other agents, bash, role panes): unchanged.
+//! * `bash` (Git Bash / MSYS): `PROMPT_COMMAND` = a function printing OSC 7 with `pwd -W`
+//!   (`C:/…`), then `;` and the pane's / profile's own `PROMPT_COMMAND`. Another bash (WSL)
+//!   reports `/home/…`, which [`dir_of`] refuses. A `.bashrc` that sets `PROMPT_COMMAND` outright
+//!   replaces the tail (no reports then).
+//! * Anything else (Claude Code, other agents, role panes): unchanged.
 //!
 //! The OSC in the output is data: it is parsed strictly ([`dir_of`]) and only ever used as the
 //! folder a shell starts in — never run. The output path does no file system call; whether the
@@ -37,6 +41,8 @@ pub enum ShellKind {
     Pwsh,
     /// `cmd`.
     Cmd,
+    /// `bash` (Git Bash / MSYS; WSL's reports are refused).
+    Bash,
 }
 
 /// The shell a resolved command is, by its file name (stem, case-insensitive).
@@ -45,6 +51,7 @@ pub fn shell_kind(cmd: &Path) -> Option<ShellKind> {
     match stem.as_str() {
         "pwsh" | "powershell" => Some(ShellKind::Pwsh),
         "cmd" => Some(ShellKind::Cmd),
+        "bash" => Some(ShellKind::Bash),
         _ => None,
     }
 }
@@ -93,6 +100,20 @@ function global:prompt {
 
 /// The cmd tail: OSC 9;9 with the current folder, in front of the original prompt.
 pub const CMD_PROMPT_HEAD: &str = "$e]9;9;$P$e\\";
+
+/// The bash tail (`PROMPT_COMMAND`): OSC 7 with `pwd -W` (MSYS: `C:/…`; elsewhere `$PWD`),
+/// every byte but `A-Za-z0-9/._~:-` percent-encoded; the last command's `$?` is given back, so a
+/// `PROMPT_COMMAND` or `PS1` after it still sees it.
+pub const BASH_PROMPT_COMMAND: &str = r#"__agentboard_osc7(){ local r=$? LC_ALL=C p u c h i; p=$(builtin pwd -W 2>/dev/null) || p=$PWD; u=; for ((i=0;i<${#p};i++)); do c=${p:i:1}; case $c in [a-zA-Z0-9/._~:-]) u+=$c;; *) printf -v h '%%%02X' "'$c"; u+=$h;; esac; done; printf '\033]7;file://localhost/%s\033\\' "${u#/}"; return $r; }; __agentboard_osc7"#;
+
+/// `PROMPT_COMMAND` for a bash pane: [`BASH_PROMPT_COMMAND`], then `;` and `original` (not twice).
+pub fn bash_prompt_command(original: Option<&str>) -> String {
+    match original.map(str::trim).filter(|o| !o.is_empty()) {
+        Some(o) if o.contains("__agentboard_osc7") => o.to_string(),
+        Some(o) => format!("{BASH_PROMPT_COMMAND};{o}"),
+        None => BASH_PROMPT_COMMAND.to_string(),
+    }
+}
 
 /// `-EncodedCommand` value of `script`: base64 of its UTF-16LE bytes.
 pub fn encoded_command(script: &str) -> String {
@@ -149,7 +170,8 @@ fn get_ci(env: &BTreeMap<String, String>, key: &str) -> Option<String> {
 
 /// Adds the tail of `kind` to a plain shell pane's merged `args` / `env` (`launcher::plan_spawn`).
 /// cmd's original prompt is the pane's `PROMPT`, else the profile's, else the app's own
-/// (`parent_prompt`), else `$P$G` (cmd's default); environment names are case-insensitive.
+/// (`parent_prompt`), else `$P$G` (cmd's default); bash's `PROMPT_COMMAND` follows the tail: the
+/// pane's, else the profile's. Environment names are case-insensitive.
 pub fn add_tail(
     kind: ShellKind,
     args: &mut Vec<String>,
@@ -173,6 +195,11 @@ pub fn add_tail(
                 .unwrap_or_else(|| "$P$G".to_string());
             env.retain(|k, _| !k.eq_ignore_ascii_case("PROMPT"));
             env.insert("PROMPT".to_string(), cmd_prompt(&original));
+        }
+        ShellKind::Bash => {
+            let original = get_ci(pane_env, "PROMPT_COMMAND").or_else(|| get_ci(profile_env, "PROMPT_COMMAND"));
+            env.retain(|k, _| !k.eq_ignore_ascii_case("PROMPT_COMMAND"));
+            env.insert("PROMPT_COMMAND".to_string(), bash_prompt_command(original.as_deref()));
         }
     }
 }
@@ -448,7 +475,9 @@ mod tests {
             (r"C:\Windows\System32\WindowsPowerShell\v1.0\PowerShell.EXE", Some(ShellKind::Pwsh)),
             (r"C:\Windows\system32\CMD.exe", Some(ShellKind::Cmd)),
             (r"C:\Users\me\.local\bin\claude.exe", None),
-            (r"C:\Program Files\Git\bin\bash.exe", None),
+            (r"C:\Program Files\Git\bin\bash.exe", Some(ShellKind::Bash)),
+            (r"C:\Windows\System32\BASH.EXE", Some(ShellKind::Bash)),
+            (r"C:\tools\zsh.exe", None),
             (r"C:\tools\cmder.exe", None),
         ] {
             assert_eq!(shell_kind(Path::new(cmd)), kind, "{cmd}");
@@ -508,5 +537,38 @@ mod tests {
         assert_eq!(cmd_env(&[], &[], Some("$e]9;9;$P$e\\$P$G")), only("$e]9;9;$P$e\\$P$G"), "not twice");
         let mut other = cmd_env(&[("A", "1")], &[], None);
         assert_eq!(other.remove("A").as_deref(), Some("1"), "other variables kept");
+    }
+
+    #[test]
+    fn bash_tail_goes_in_front_of_the_own_prompt_command_once() {
+        let m = |kv: &[(&str, &str)]| kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<BTreeMap<_, _>>();
+        let bash_env = |pane: &[(&str, &str)], profile: &[(&str, &str)]| {
+            let mut env = m(profile);
+            env.extend(m(pane));
+            let mut args = vec!["--login".to_string(), "-i".to_string()];
+            add_tail(ShellKind::Bash, &mut args, &mut env, &m(profile), &m(pane), Some("ignored".into()));
+            assert_eq!(args, ["--login", "-i"], "no arguments added");
+            env
+        };
+        let only = |v: String| BTreeMap::from([("PROMPT_COMMAND".to_string(), v)]);
+        assert_eq!(bash_env(&[], &[]), only(BASH_PROMPT_COMMAND.to_string()));
+        assert_eq!(bash_env(&[], &[("PROMPT_COMMAND", "history -a")]), only(format!("{BASH_PROMPT_COMMAND};history -a")));
+        assert_eq!(
+            bash_env(&[("prompt_command", " mine ")], &[("PROMPT_COMMAND", "profile's")]),
+            only(format!("{BASH_PROMPT_COMMAND};mine")),
+            "the pane's first, any case"
+        );
+        let once = format!("{BASH_PROMPT_COMMAND};history -a");
+        assert_eq!(bash_env(&[("PROMPT_COMMAND", &once)], &[]), only(once.clone()), "not twice");
+        assert!(BASH_PROMPT_COMMAND.contains("pwd -W") && BASH_PROMPT_COMMAND.contains("return $r"));
+    }
+
+    #[test]
+    fn a_wsl_or_unix_folder_is_refused() {
+        // WSL bash has no `pwd -W`: the tail reports `$PWD` without its leading slash
+        for url in ["file://localhost/home/me/proj", "file://localhost/mnt/c/Users", "file:///home/me", "file://localhost//home/me"] {
+            assert_eq!(dir_of(&osc7(url)), None, "{url}");
+        }
+        assert_eq!(dir_of(b"9;9;/home/me"), None);
     }
 }

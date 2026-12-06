@@ -1380,6 +1380,15 @@ mod tests {
         assert!(!spec.args.iter().any(|a| a == "-NoExit" || a == "-EncodedCommand"), "{:?}", spec.args);
         assert!(!spec.env.iter().any(|(k, _)| k.eq_ignore_ascii_case("PROMPT")), "{:?}", spec.env);
         assert_eq!(spec.cwd, fx.root.path(), "an agent pane always starts in its working folder");
+        // bash (by its command's stem): PROMPT_COMMAND in front of the profile's own, no arguments
+        let bash = bin.path().join("bash.cmd");
+        std::fs::write(&bash, "@echo off\r\n").unwrap();
+        let own = BTreeMap::from([("PROMPT_COMMAND".to_string(), "history -a".to_string())]);
+        fx.loaded.profiles.insert("gitbash".into(), profile("gitbash", &bash.to_string_lossy(), vec!["-i".into()], own));
+        let spec = plan_spawn(&pane("gitbash", fx.root.path().to_path_buf()), &fx.loaded, &launch).unwrap();
+        assert_eq!(spec.args, vec!["-i"]);
+        let env: BTreeMap<String, String> = spec.env.into_iter().collect();
+        assert_eq!(env.get("PROMPT_COMMAND"), Some(&format!("{};history -a", crate::shelldir::BASH_PROMPT_COMMAND)));
     }
 
     #[test]
