@@ -60,6 +60,10 @@ pub const TABLE: &[(&str, Rule)] = &[
     ("todo_change", r(O, true)),
     ("inbox_request_issue", r(O, true)),
     ("inbox_issue_files", r(C, false)),
+    // sidebar issues (plan 261206): read-only, like inbox_issue_files
+    ("issue_counts", r(C, false)),
+    ("issue_list", r(C, false)),
+    ("issue_view_files", r(C, false)),
     ("doc_read", r(C, false)),
     ("doc_list", r(C, false)),
     ("doc_complete", r(C, false)),
@@ -145,6 +149,9 @@ pub fn dispatch(state: &AppState, cmd: &str, args: &Value) -> Result<Value, Valu
         "todo_change" => res(crate::todo_change_in(state, &arg::<String>(args, "id")?, &arg::<String>(args, "action")?)),
         "inbox_request_issue" => res(bridge::relay_issue_request(state, &arg::<String>(args, "id")?)),
         "inbox_issue_files" => res(crate::inbox_issue_files_in(state, &arg::<String>(args, "id")?)),
+        "issue_counts" => ok(crate::issue_counts_in(state)),
+        "issue_list" => res(crate::issue_list_in(state, &arg::<String>(args, "tabId")?)),
+        "issue_view_files" => res(crate::issue_view_files_in(state, &arg::<String>(args, "tabId")?, &arg::<String>(args, "id")?)),
         "doc_read" => res(docs::read_doc(&crate::workspace_root(state), &arg::<String>(args, "path")?)),
         "doc_list" => {
             let tab: Option<String> = arg(args, "tab")?;
@@ -223,6 +230,17 @@ mod tests {
 
     /// 할일 칸 s·b·c (2026-12-02 todo-actions §3): Ordered like the inbox c·d, and it shows
     /// 「원격 입력 중」.
+    /// Sidebar issues (plan 261206 사이드바 이슈): the three list commands are read-only and run
+    /// on their own blocking thread, like inbox_issue_files; they are real Tauri commands.
+    #[test]
+    fn issue_list_commands_are_concurrent_and_read_only() {
+        let lib = read("src/lib.rs");
+        for n in ["issue_counts", "issue_list", "issue_view_files"] {
+            assert_eq!(lookup(n), Some(r(C, false)), "{n}");
+            assert!(lib.contains(&format!("async fn {n}(app: AppHandle")), "{n} runs off the UI thread");
+        }
+    }
+
     #[test]
     fn todo_change_is_ordered_and_mutating() {
         assert_eq!(lookup("todo_change"), Some(r(O, true)));

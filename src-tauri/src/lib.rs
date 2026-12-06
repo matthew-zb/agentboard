@@ -1005,6 +1005,66 @@ pub(crate) fn inbox_issue_files_in(state: &AppState, id: &str) -> Result<docs::I
     docs::issue_files(&issues::resolve(&workspace, &issue)?)
 }
 
+/// The work folder of tab `tab_id` (ws taken and released before any file system call).
+fn tab_workspace(state: &AppState, tab_id: &str) -> Result<std::path::PathBuf, String> {
+    let ws = state.ws.lock().unwrap();
+    ws.tabs.get(tab_id).map(|t| t.workspace.clone()).ok_or_else(|| format!("탭을 찾을 수 없습니다: {tab_id}"))
+}
+
+/// Sidebar issue counts (plan 261206 사이드바 이슈 §I1·I2·I7): `{tabId: {open, hold}}` for every
+/// tab whose `issues/README.md` can be read (`issues::read_list`, cached); other tabs are left out.
+/// Runs on a blocking thread (canonicalize + README reads).
+#[tauri::command]
+async fn issue_counts(app: AppHandle) -> Result<std::collections::BTreeMap<String, issues::IssueCount>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.try_state::<AppState>().ok_or("앱 상태가 아직 준비되지 않았습니다")?;
+        Ok(issue_counts_in(&state))
+    })
+    .await
+    .map_err(|e| format!("이슈 수 세기 작업이 중단되었습니다 — {e}"))?
+}
+
+pub(crate) fn issue_counts_in(state: &AppState) -> std::collections::BTreeMap<String, issues::IssueCount> {
+    let tabs: Vec<(String, std::path::PathBuf)> = {
+        let ws = state.ws.lock().unwrap();
+        ws.tabs.iter().map(|(id, t)| (id.clone(), t.workspace.clone())).collect()
+    };
+    tabs.into_iter().filter_map(|(id, dir)| issues::read_list(&dir).ok().map(|rows| (id, issues::IssueCount::of(&rows)))).collect()
+}
+
+/// The issue list of tab `tab_id` in README order, ✅ rows included (the front filters).
+/// Runs on a blocking thread.
+#[tauri::command]
+async fn issue_list(app: AppHandle, tab_id: String) -> Result<Vec<issues::IssueRow>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.try_state::<AppState>().ok_or("앱 상태가 아직 준비되지 않았습니다")?;
+        issue_list_in(&state, &tab_id)
+    })
+    .await
+    .map_err(|e| format!("이슈 목록 작업이 중단되었습니다 — {e}"))?
+}
+
+pub(crate) fn issue_list_in(state: &AppState, tab_id: &str) -> Result<Vec<issues::IssueRow>, String> {
+    issues::read_list(&tab_workspace(state, tab_id)?)
+}
+
+/// What can be previewed of listed issue `id` of tab `tab_id` (`issues::view_files`: the README
+/// and md · txt · image files, folder opened with `issues::resolve_listed`). Runs on a blocking
+/// thread.
+#[tauri::command]
+async fn issue_view_files(app: AppHandle, tab_id: String, id: String) -> Result<issues::ViewFiles, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.try_state::<AppState>().ok_or("앱 상태가 아직 준비되지 않았습니다")?;
+        issue_view_files_in(&state, &tab_id, &id)
+    })
+    .await
+    .map_err(|e| format!("이슈 파일 목록 작업이 중단되었습니다 — {e}"))?
+}
+
+pub(crate) fn issue_view_files_in(state: &AppState, tab_id: &str, id: &str) -> Result<issues::ViewFiles, String> {
+    issues::view_files(&tab_workspace(state, tab_id)?, id)
+}
+
 /// The document watcher thread: one `poll` per second; changed panes get `doc-changed`.
 fn start_doc_watcher(app: AppHandle) {
     let _ = std::thread::Builder::new().name("doc-watch".into()).spawn(move || loop {
@@ -1232,6 +1292,9 @@ pub fn run() {
             todo_list,
             todo_change,
             inbox_issue_files,
+            issue_counts,
+            issue_list,
+            issue_view_files,
             doc_read,
             doc_list,
             doc_complete,

@@ -9,10 +9,17 @@
 //! still be inside the workspace, so a junction planted there is refused. A clash gets `_2`,
 //! `_3`, … — claimed with `create_dir` (not `_all`), so two concurrent creations never share a
 //! folder.
+//!
+//! The sidebar reads the same table back ([`read_list`], cached by modification time and size):
+//! the issue count of a tab, its issue list, and the files of one listed issue ([`view_files`],
+//! folder opened with [`resolve_listed`], which also takes hand-made folder names).
 
 use chrono::NaiveDate;
+use serde::Serialize;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::SystemTime;
 
 /// Maximum summary length in characters.
 pub const SUMMARY_MAX: usize = 60;
@@ -286,6 +293,297 @@ pub fn add_to_readme(tab_workspace: &Path, id: &str, title: &str) -> Result<Path
     Ok(path)
 }
 
+// ───────── the issue list for the sidebar (plan 261206 사이드바 이슈 §I3·I5·I7·I8) ─────────
+//
+// `issues/README.md` is written by people as well as by [`add_to_readme`], so it is data: the
+// table is read (never run), and a folder named in it is opened only through [`resolve_listed`].
+
+/// Largest `issues/README.md` the list reads (bytes); a bigger one shows nothing.
+pub const LIST_README_MAX: u64 = 1024 * 1024;
+/// Most rows the list keeps.
+pub const LIST_ROWS_MAX: usize = 500;
+/// Most files [`view_files`] returns.
+pub const VIEW_FILES_MAX: usize = 50;
+/// Meeting notes: an issue sub-folder people make when needed (between output and input).
+pub const MEETING_DIR: &str = "02.회의";
+/// Longest folder name [`resolve_listed`] takes (characters).
+const LISTED_NAME_MAX: usize = 255;
+
+/// What the 「상태」 cell starts with: ⏳ open, ⏸ on hold, ✅ done, anything else other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IssueState {
+    Open,
+    Hold,
+    Done,
+    Other,
+}
+
+impl IssueState {
+    /// The state of a status cell (leading spaces and markdown `*` ignored).
+    pub fn of(status: &str) -> IssueState {
+        let s = status.trim_start_matches(|c: char| c.is_whitespace() || c == '*');
+        if s.starts_with('⏳') {
+            IssueState::Open
+        } else if s.starts_with('⏸') {
+            IssueState::Hold
+        } else if s.starts_with('✅') {
+            IssueState::Done
+        } else {
+            IssueState::Other
+        }
+    }
+}
+
+/// One row of the issue list: `id` = the folder name from the 「디렉토리」 cell, `title` = the
+/// 「이슈」 cell, `status` = the 「상태」 cell (all as written, trimmed).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IssueRow {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub state: IssueState,
+}
+
+/// `issue_counts` value of one tab: rows that are open (⏳) and on hold (⏸).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
+pub struct IssueCount {
+    pub open: usize,
+    pub hold: usize,
+}
+
+impl IssueCount {
+    pub fn of(rows: &[IssueRow]) -> IssueCount {
+        let n = |s: IssueState| rows.iter().filter(|r| r.state == s).count();
+        IssueCount { open: n(IssueState::Open), hold: n(IssueState::Hold) }
+    }
+}
+
+/// Cells of a table row: the leading `|` and a closing `|` dropped, `\|` read as a `|` inside
+/// the cell, every cell trimmed.
+fn split_cells(line: &str) -> Vec<String> {
+    let t = line.trim();
+    let t = t.strip_prefix('|').unwrap_or(t);
+    let mut cells = Vec::new();
+    let mut cur = String::new();
+    let mut chars = t.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek() == Some(&'|') => {
+                chars.next();
+                cur.push('|');
+            }
+            '|' => cells.push(std::mem::take(&mut cur).trim().to_string()),
+            _ => cur.push(c),
+        }
+    }
+    // text after the last `|` is one more cell (a row may leave out the closing `|`)
+    if !cur.trim().is_empty() {
+        cells.push(cur.trim().to_string());
+    }
+    cells
+}
+
+/// The `|---|:--:|` line under a table head.
+fn is_rule_row(cells: &[String]) -> bool {
+    !cells.is_empty()
+        && cells.iter().all(|c| c.chars().all(|ch| matches!(ch, '-' | ':' | ' ')))
+        && cells.iter().any(|c| c.contains('-'))
+}
+
+/// The folder name in a 「디렉토리」 cell: a markdown link `[text](target)` gives its text, then
+/// backticks and a trailing `/` (or `\`) are dropped.
+fn listed_id(cell: &str) -> String {
+    let mut s = cell.trim();
+    if let (Some(rest), true) = (s.strip_prefix('['), s.ends_with(')')) {
+        if let Some(close) = rest.find("](") {
+            s = &rest[..close];
+        }
+    }
+    s.trim().trim_matches('`').trim().trim_end_matches(['/', '\\']).trim().to_string()
+}
+
+/// The issue list of a README text (§I3): the first table whose head's first cell is
+/// `디렉토리`; the 「이슈」 and 「상태」 columns are found by their head names (else the 2nd and
+/// the last column). A BOM and CRLF are fine, the rule line is skipped, a row without a folder
+/// name is skipped, and the table ends at the first line that does not start with `|`. At most
+/// [`LIST_ROWS_MAX`] rows, in README order. No such table → empty.
+pub fn parse_list(text: &str) -> Vec<IssueRow> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut lines = text.lines();
+    let Some(head) = lines.by_ref().find(|l| is_list_head(l)) else { return Vec::new() };
+    let head = split_cells(head);
+    let col = |name: &str| head.iter().position(|c| c.trim_matches(|ch: char| ch == '*' || ch.is_whitespace()) == name);
+    let wide = head.len() >= 2;
+    let title_col = col("이슈").or(wide.then_some(1));
+    let status_col = col("상태").or(wide.then(|| head.len() - 1));
+    let mut rows = Vec::new();
+    for line in lines {
+        if !line.trim_start().starts_with('|') {
+            break;
+        }
+        let cells = split_cells(line);
+        if is_rule_row(&cells) {
+            continue;
+        }
+        let id = cells.first().map(|c| listed_id(c)).unwrap_or_default();
+        if id.is_empty() {
+            continue;
+        }
+        let get = |i: Option<usize>| i.and_then(|i| cells.get(i)).cloned().unwrap_or_default();
+        let status = get(status_col);
+        rows.push(IssueRow { id, title: get(title_col), state: IssueState::of(&status), status });
+        if rows.len() >= LIST_ROWS_MAX {
+            break;
+        }
+    }
+    rows
+}
+
+/// What the list cache keeps for one README: the metadata it was read with and the result.
+struct Cached {
+    mtime: SystemTime,
+    len: u64,
+    rows: Result<Vec<IssueRow>, String>,
+}
+
+/// README lists keyed by the README path, re-read only when its modification time or size
+/// changed (§I7). Every call still checks the `issues` folder and the README itself (link,
+/// size), so the cache never hides a change of those.
+pub struct ListCache {
+    map: Mutex<BTreeMap<PathBuf, Cached>>,
+}
+
+impl ListCache {
+    pub const fn new() -> ListCache {
+        ListCache { map: Mutex::new(BTreeMap::new()) }
+    }
+
+    /// The issue list of `<tab_workspace>/issues/README.md`. Error (Korean) when `issues` is
+    /// missing or leaves the workspace, or the README is missing, a link, not a file, larger than
+    /// [`LIST_README_MAX`] or not UTF-8 — the sidebar then shows nothing for the tab.
+    pub fn read(&self, tab_workspace: &Path) -> Result<Vec<IssueRow>, String> {
+        checked_issues_root(tab_workspace)?;
+        let path = tab_workspace.join("issues").join(README);
+        let meta = std::fs::symlink_metadata(&path).map_err(|_| format!("issues/{README}가 없습니다"))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!("issues/{README}가 링크입니다 — 읽지 않습니다"));
+        }
+        if !meta.is_file() {
+            return Err(format!("issues/{README}가 파일이 아닙니다"));
+        }
+        if meta.len() > LIST_README_MAX {
+            return Err(format!("issues/{README}가 1 MiB보다 커서 읽지 않습니다"));
+        }
+        let mtime = meta.modified().ok();
+        if let Some(mtime) = mtime {
+            let map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(c) = map.get(&path).filter(|c| c.mtime == mtime && c.len == meta.len()) {
+                return c.rows.clone();
+            }
+        }
+        // read with no lock held; keyed by the metadata taken before reading, so a change made
+        // meanwhile has a newer time and is read again next time
+        let rows = match std::fs::read(&path) {
+            Err(e) => return Err(format!("issues/{README}를 읽을 수 없습니다 — {e}")),
+            Ok(b) if b.len() as u64 > LIST_README_MAX => Err(format!("issues/{README}가 1 MiB보다 커서 읽지 않습니다")),
+            Ok(b) => std::str::from_utf8(&b).map(parse_list).map_err(|_| format!("issues/{README}가 UTF-8이 아닙니다")),
+        };
+        if let Some(mtime) = mtime {
+            let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+            map.insert(path, Cached { mtime, len: meta.len(), rows: rows.clone() });
+        }
+        rows
+    }
+}
+
+/// The app's one list cache (tabs that share a workspace share an entry).
+static LIST_CACHE: ListCache = ListCache::new();
+
+/// The issue list of a tab workspace's `issues/README.md` ([`ListCache::read`], cached).
+pub fn read_list(tab_workspace: &Path) -> Result<Vec<IssueRow>, String> {
+    LIST_CACHE.read(tab_workspace)
+}
+
+/// The folder of a listed issue (§I8): `name` comes from a README, so it is not required to be a
+/// valid id (hand-made folders such as `ABC-123` open too) but holds no path separator, no
+/// Windows-forbidden, control or format character and is not only dots and spaces; the folder
+/// must not be a link, and must resolve to a direct child of the workspace's `issues` (itself
+/// inside the workspace). Returns the plain path `<tab_workspace>/issues/<name>`.
+pub fn resolve_listed(tab_workspace: &Path, name: &str) -> Result<PathBuf, String> {
+    let bad = name.is_empty()
+        || name.chars().count() > LISTED_NAME_MAX
+        || name.chars().all(|c| c == '.' || c == ' ')
+        || name.chars().any(is_banned);
+    if bad {
+        return Err(format!("잘못된 이슈 폴더 이름입니다: {}", name.escape_debug()));
+    }
+    let (_, issues_real) = checked_issues_root(tab_workspace)?;
+    let dir = tab_workspace.join("issues").join(name);
+    let meta = std::fs::symlink_metadata(&dir).map_err(|_| format!("이슈 폴더를 찾을 수 없습니다: {name}"))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!("이슈 폴더가 링크입니다 — 사용하지 않습니다: {name}"));
+    }
+    let dir_real = std::fs::canonicalize(&dir).map_err(|_| format!("이슈 폴더를 찾을 수 없습니다: {name}"))?;
+    if dir_real.parent() != Some(issues_real.as_path()) {
+        return Err(format!("이슈 폴더가 issues 폴더 밖을 가리킵니다 — 사용하지 않습니다: {name}"));
+    }
+    if !dir_real.is_dir() {
+        return Err(format!("이슈 폴더가 아닙니다: {name}"));
+    }
+    Ok(dir)
+}
+
+/// One file `issue_view_files` offers: `sub` = the issue sub-folder it is in, `name` = its path
+/// under that sub-folder (`/` separators).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ViewFile {
+    pub path: PathBuf,
+    pub sub: String,
+    pub name: String,
+}
+
+/// `issue_view_files` result: the issue list itself (`issues/README.md`, the first line of the
+/// picker) and the files that can be shown in a preview pane.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ViewFiles {
+    pub readme: PathBuf,
+    pub files: Vec<ViewFile>,
+}
+
+/// What can be previewed of listed issue `name` (§I5): md · txt · image files of
+/// `03.산출물` (names in reverse = latest date first), then `02.회의`, then `01.입수자료` (both in
+/// name order); an old-layout folder has `output` (reverse) then `input`. Links are skipped and
+/// the walk has the same budget as [`crate::docs::issue_files`]; at most [`VIEW_FILES_MAX`]
+/// files. The folder is opened with [`resolve_listed`].
+pub fn view_files(tab_workspace: &Path, name: &str) -> Result<ViewFiles, String> {
+    let dir = resolve_listed(tab_workspace, name)?;
+    let real = std::fs::canonicalize(&dir).map_err(|_| format!("이슈 폴더를 찾을 수 없습니다: {name}"))?;
+    // (sub-folder, latest first)
+    let subs: &[(&str, bool)] = match Layout::of(&dir) {
+        Layout::Current => &[(OUTPUT_DIR, true), (MEETING_DIR, false), (INPUT_DIR, false)],
+        Layout::Old => &[(OLD_OUTPUT_DIR, true), (OLD_INPUT_DIR, false)],
+    };
+    let viewable = |p: &Path| crate::docs::view_kind(p).is_some();
+    let mut files = Vec::new();
+    for &(sub, latest_first) in subs {
+        let left = VIEW_FILES_MAX - files.len();
+        if left == 0 {
+            break;
+        }
+        let got = if latest_first {
+            let mut all = crate::docs::issue_sub_files(&dir, &real, sub, crate::docs::ISSUE_FILES_MAX, &viewable);
+            all.sort_by(|a, b| b.name.cmp(&a.name));
+            all.truncate(left);
+            all
+        } else {
+            crate::docs::issue_sub_files(&dir, &real, sub, left, &viewable)
+        };
+        files.extend(got.into_iter().map(|f| ViewFile { path: f.path, sub: sub.to_string(), name: f.name }));
+    }
+    Ok(ViewFiles { readme: tab_workspace.join("issues").join(README), files })
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -501,5 +799,324 @@ pub(crate) mod tests {
         assert!(!outside.join("261025_y").exists(), "nothing created outside");
         assert!(add_to_readme(&ws2, "261025_y", "y").unwrap_err().contains("밖"));
         assert!(!outside.join(README).exists(), "no README written outside");
+    }
+
+    // ───────── the issue list (plan 261206 사이드바 이슈 §3 Rust) ─────────
+
+    fn row(id: &str, title: &str, status: &str, state: IssueState) -> IssueRow {
+        IssueRow { id: id.into(), title: title.into(), status: status.into(), state }
+    }
+
+    fn ids(rows: &[IssueRow]) -> Vec<&str> {
+        rows.iter().map(|r| r.id.as_str()).collect()
+    }
+
+    /// Three columns, BOM + CRLF, backticks and a trailing slash, `\|` inside a cell, a status
+    /// without an emoji, a row without its closing `|`, a second table (not read).
+    #[test]
+    fn parse_list_three_columns_bom_crlf_and_first_table_only() {
+        let text = "\u{feff}# 이슈 목록\r\n규칙 = …\r\n\r\n| a | b |\r\n|---|---|\r\n| x | y |\r\n\r\n\
+            | 디렉토리 | 이슈 | 상태 |\r\n|----------|:-----|-----:|\r\n\
+            | `260608_카메라_해상도/` | 해상도 리스트 — A \\| B 대조 | ⏳ 업체 재질의 대기 |\r\n\
+            | `260626_듀얼카메라/` | 보광 부족 | ⏸ 보류 (시험 대기) |\r\n\
+            | `250910_환기_연동/` | 연동 실패 | ✅ **종료** |\r\n\
+            | `ABC-845/` | 손으로 만든 폴더 | 진행 중 |\r\n\
+            | `261001_닫는_칸_없음/` | 끝 칸 | ⏳ 진행\r\n\
+            |  | 폴더 칸 없음 | ⏳ |\r\n\
+            \r\n끝\r\n| 디렉토리 | 이슈 | 상태 |\r\n|---|---|---|\r\n| `999999_둘째_표/` | x | ⏳ |\r\n";
+        assert_eq!(
+            parse_list(text),
+            vec![
+                row("260608_카메라_해상도", "해상도 리스트 — A | B 대조", "⏳ 업체 재질의 대기", IssueState::Open),
+                row("260626_듀얼카메라", "보광 부족", "⏸ 보류 (시험 대기)", IssueState::Hold),
+                row("250910_환기_연동", "연동 실패", "✅ **종료**", IssueState::Done),
+                row("ABC-845", "손으로 만든 폴더", "진행 중", IssueState::Other),
+                row("261001_닫는_칸_없음", "끝 칸", "⏳ 진행", IssueState::Open),
+            ]
+        );
+        assert_eq!(IssueCount::of(&parse_list(text)), IssueCount { open: 2, hold: 1 });
+    }
+
+    /// Four columns (a Jira column before 「이슈」) and markdown-link folder cells: the columns are
+    /// found by their head names.
+    #[test]
+    fn parse_list_four_columns_and_link_cells() {
+        let four = "| 디렉토리 | Jira | 이슈 | 상태 |\n|---|---|---|---|\n\
+            | `260625_얼굴_오인식/` | ABC-902 | 오인식 | ⏳ 확인 대기 |\n\
+            | `261013_임계값_0/` | — | 임계값 0 보고 | ⏸️ 답변 대기 |\n";
+        assert_eq!(
+            parse_list(four),
+            vec![
+                row("260625_얼굴_오인식", "오인식", "⏳ 확인 대기", IssueState::Open),
+                row("261013_임계값_0", "임계값 0 보고", "⏸️ 답변 대기", IssueState::Hold),
+            ]
+        );
+        // columns in another order are still found by name
+        let swapped = "| 디렉토리 | 상태 | 비고 | 이슈 |\n|---|---|---|---|\n| `a/` | ✅ 끝 | - | 제목 |\n";
+        assert_eq!(parse_list(swapped), vec![row("a", "제목", "✅ 끝", IssueState::Done)]);
+        let links = "| 디렉토리 | 이슈 | 상태 |\n|---|---|---|\n\
+            | [`260826_배터리_급방전`](260826_배터리_급방전/) | 급방전 | ⏳ 원인 규명 |\n\
+            | [ABC-1397](ABC-1397/) | 손 폴더 | ⏸ 보류 |\n\
+            | `old-style\\` | 역슬래시 | ⏳ |\n";
+        assert_eq!(ids(&parse_list(links)), ["260826_배터리_급방전", "ABC-1397", "old-style"]);
+    }
+
+    /// No 「상태」 column → the last column; no 「이슈」 column → the 2nd; no issue table → empty;
+    /// at most LIST_ROWS_MAX rows.
+    #[test]
+    fn parse_list_fallback_columns_no_table_and_row_cap() {
+        let no_status = "| 디렉토리 | 이슈 | 비고 |\n|---|---|---|\n| `a/` | 제목 | ⏳ 진행 |\n";
+        assert_eq!(parse_list(no_status), vec![row("a", "제목", "⏳ 진행", IssueState::Open)]);
+        let no_names = "| 디렉토리 | 내용 | 메모 | 진행 |\n|---|---|---|---|\n| `a/` | 내용 | 메모 | ⏸ |\n";
+        assert_eq!(parse_list(no_names), vec![row("a", "내용", "⏸", IssueState::Hold)]);
+        // a one-column table has no title or status
+        assert_eq!(parse_list("| 디렉토리 |\n|---|\n| `a/` |\n"), vec![row("a", "", "", IssueState::Other)]);
+        for none in ["", "# 이슈\n\n없음\n", "| 폴더 | 이슈 | 상태 |\n|---|---|---|\n| `a/` | x | ⏳ |\n", "| 디렉토리 | 이슈 | 상태 |\n|---|---|---|\n"] {
+            assert!(parse_list(none).is_empty(), "{none:?}");
+        }
+        let mut many = String::from("| 디렉토리 | 이슈 | 상태 |\n|---|---|---|\n");
+        for i in 0..LIST_ROWS_MAX + 20 {
+            many.push_str(&format!("| `{i}/` | t | ⏳ |\n"));
+        }
+        let rows = parse_list(&many);
+        assert_eq!(rows.len(), LIST_ROWS_MAX);
+        assert_eq!(rows.last().unwrap().id, (LIST_ROWS_MAX - 1).to_string());
+    }
+
+    /// The JSON the front reads (spec: `{id, title, status, state}`, state lowercase;
+    /// `{open, hold}`; `{readme, files: [{path, sub, name}]}`).
+    #[test]
+    fn list_json_shapes() {
+        let r = row("a", "제목", "⏳ 진행", IssueState::Open);
+        assert_eq!(serde_json::to_value(&r).unwrap(), serde_json::json!({"id": "a", "title": "제목", "status": "⏳ 진행", "state": "open"}));
+        for (s, want) in [(IssueState::Hold, "hold"), (IssueState::Done, "done"), (IssueState::Other, "other")] {
+            assert_eq!(serde_json::to_value(s).unwrap(), want);
+        }
+        assert_eq!(serde_json::to_value(IssueCount { open: 28, hold: 2 }).unwrap(), serde_json::json!({"open": 28, "hold": 2}));
+        let v = ViewFiles { readme: PathBuf::from("r"), files: vec![ViewFile { path: PathBuf::from("p"), sub: OUTPUT_DIR.into(), name: "n.md".into() }] };
+        assert_eq!(serde_json::to_value(&v).unwrap(), serde_json::json!({"readme": "r", "files": [{"path": "p", "sub": "03.산출물", "name": "n.md"}]}));
+    }
+
+    /// Set a file's modification time (the cache key) explicitly.
+    fn set_mtime(p: &Path, t: SystemTime) {
+        std::fs::OpenOptions::new().write(true).open(p).unwrap().set_modified(t).unwrap();
+    }
+
+    /// §I7: the README is re-read only when its modification time or size changed.
+    #[test]
+    fn list_cache_rereads_when_the_modification_time_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("billing");
+        std::fs::create_dir_all(ws.join("issues")).unwrap();
+        let p = ws.join("issues").join(README);
+        let cache = ListCache::new();
+        let t0 = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+        std::fs::write(&p, "| 디렉토리 | 이슈 | 상태 |\n|---|---|---|\n| `a/` | A | ⏳ 진행 |\n").unwrap();
+        set_mtime(&p, t0);
+        assert_eq!(IssueCount::of(&cache.read(&ws).unwrap()), IssueCount { open: 1, hold: 0 });
+        // same size, same time: the cached list (the file is not read again)
+        std::fs::write(&p, "| 디렉토리 | 이슈 | 상태 |\n|---|---|---|\n| `a/` | A | ✅ 종료 |\n").unwrap();
+        set_mtime(&p, t0);
+        assert_eq!(cache.read(&ws).unwrap()[0].state, IssueState::Open, "served from the cache");
+        // a newer time: read again
+        set_mtime(&p, t0 + std::time::Duration::from_secs(5));
+        assert_eq!(cache.read(&ws).unwrap()[0].state, IssueState::Done);
+        // another size with the same time: read again
+        std::fs::write(&p, "| 디렉토리 | 이슈 | 상태 |\n|---|---|---|\n| `a/` | A | ⏸ 보류 |\n| `b/` | B | ⏳ |\n").unwrap();
+        set_mtime(&p, t0 + std::time::Duration::from_secs(5));
+        assert_eq!(IssueCount::of(&cache.read(&ws).unwrap()), IssueCount { open: 1, hold: 1 });
+        // removed: an error, not the cached list
+        std::fs::remove_file(&p).unwrap();
+        assert!(cache.read(&ws).unwrap_err().contains("없습니다"));
+        // the app-wide read_list reads the same way
+        std::fs::write(&p, "| 디렉토리 | 이슈 | 상태 |\n|---|---|---|\n| `c/` | C | ⏳ |\n").unwrap();
+        assert_eq!(ids(&read_list(&ws).unwrap()), ["c"]);
+    }
+
+    /// §I8: a README that is too big or not UTF-8, a missing README or issues folder, and an
+    /// issues folder pointing out of the workspace show nothing (error).
+    #[test]
+    fn list_refuses_big_non_utf8_missing_and_outside_readmes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("billing");
+        std::fs::create_dir(&ws).unwrap();
+        let cache = ListCache::new();
+        assert!(cache.read(&ws).unwrap_err().contains("issues"), "no issues folder");
+        std::fs::create_dir(ws.join("issues")).unwrap();
+        assert!(cache.read(&ws).unwrap_err().contains("없습니다"), "no README");
+        let p = ws.join("issues").join(README);
+        std::fs::write(&p, b"\xFF\xFE| \xEB\x94 |\n").unwrap();
+        assert!(cache.read(&ws).unwrap_err().contains("UTF-8"));
+        let mut big = String::from("| 디렉토리 | 이슈 | 상태 |\n|---|---|---|\n| `a/` | A | ⏳ |\n");
+        big.push_str(&"x".repeat(LIST_README_MAX as usize));
+        std::fs::write(&p, &big).unwrap();
+        assert!(cache.read(&ws).unwrap_err().contains("1 MiB"));
+        std::fs::remove_file(&p).unwrap();
+        std::fs::create_dir(&p).unwrap();
+        assert!(cache.read(&ws).unwrap_err().contains("파일이 아닙니다"));
+        // issues is a junction to a folder outside holding a README
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join(README), "| 디렉토리 | 이슈 | 상태 |\n|---|---|---|\n| `a/` | A | ⏳ |\n").unwrap();
+        let ws2 = tmp.path().join("api");
+        std::fs::create_dir(&ws2).unwrap();
+        if !link_dir(&ws2.join("issues"), &outside) {
+            eprintln!("junction/symlink creation refused by the OS — skipping");
+            return;
+        }
+        assert!(cache.read(&ws2).unwrap_err().contains("밖"));
+    }
+
+    /// §I8: hand-made names open; separators, `..`, forbidden / control characters and links
+    /// (junctions) are refused.
+    #[test]
+    fn resolve_listed_takes_hand_made_names_and_refuses_paths_and_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("ha");
+        let issues = ws.join("issues");
+        for d in ["ABC-845", "260608_카메라", "261025_결제_..x", "a"] {
+            std::fs::create_dir_all(issues.join(d)).unwrap();
+        }
+        assert!(!is_valid_id("ABC-845"), "not a valid id, yet listed folders open");
+        for ok in ["ABC-845", "260608_카메라", "261025_결제_..x"] {
+            assert_eq!(resolve_listed(&ws, ok).unwrap(), issues.join(ok), "{ok}");
+        }
+        for bad in ["", ".", "..", "...", ". .", "a/b", "a\\b", "..\\a", "../a", "C:a", "a\u{0007}", "a\u{202E}", "a\nb", "a*", "a?"] {
+            let err = resolve_listed(&ws, bad).unwrap_err();
+            assert!(err.contains("잘못된"), "{bad:?}: {err}");
+        }
+        assert!(resolve_listed(&ws, &"가".repeat(LISTED_NAME_MAX + 1)).unwrap_err().contains("잘못된"));
+        assert!(resolve_listed(&ws, "없는_폴더").unwrap_err().contains("찾을 수 없습니다"));
+        // a file named like an issue is not a folder
+        std::fs::write(issues.join("file.md"), "x").unwrap();
+        assert!(resolve_listed(&ws, "file.md").unwrap_err().contains("폴더가 아닙니다"));
+        assert!(resolve_listed(&tmp.path().join("nope"), "a").is_err());
+        // links: to a folder outside, and to another issue folder inside issues
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        if !link_dir(&issues.join("ABC-1"), &outside) {
+            eprintln!("junction/symlink creation refused by the OS — skipping");
+            return;
+        }
+        assert!(resolve_listed(&ws, "ABC-1").unwrap_err().contains("링크"));
+        assert!(link_dir(&issues.join("ABC-2"), &issues.join("a")));
+        assert!(resolve_listed(&ws, "ABC-2").unwrap_err().contains("링크"));
+        // issues itself pointing outside
+        let ws2 = tmp.path().join("api");
+        std::fs::create_dir(&ws2).unwrap();
+        std::fs::create_dir(outside.join("ABC-845")).unwrap();
+        assert!(link_dir(&ws2.join("issues"), &outside));
+        assert!(resolve_listed(&ws2, "ABC-845").unwrap_err().contains("밖"));
+    }
+
+    fn touch(p: &Path) {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, "x").unwrap();
+    }
+
+    fn view_names(v: &ViewFiles) -> Vec<String> {
+        v.files.iter().map(|f| format!("{}/{}", f.sub, f.name)).collect()
+    }
+
+    /// §I5 order: 03.산출물 names in reverse, then 02.회의, then 01.입수자료 (name order); md · txt ·
+    /// images only; links skipped; old layout output (reverse) then input; at most 50.
+    #[test]
+    fn view_files_order_kinds_and_cap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("billing");
+        let dir = ws.join("issues").join("ABC-845");
+        for f in [
+            "03.산출물/260801_분석.md", "03.산출물/261022_기록.md", "03.산출물/261101_확인표.txt", "03.산출물/그림.png", "03.산출물/빌드.bin",
+            "03.산출물/sub/261201_하위.md", "02.회의/260901_회의록.md", "02.회의/판서.jpg", "01.입수자료/a_원본.md", "01.입수자료/b_로그.zip",
+            "01.입수자료/c_사진.JPG", "01.입수자료/d/깊은.txt", "기타/밖.md",
+        ] {
+            touch(&dir.join(f));
+        }
+        let v = view_files(&ws, "ABC-845").unwrap();
+        assert_eq!(v.readme, ws.join("issues").join(README));
+        assert_eq!(
+            view_names(&v),
+            [
+                "03.산출물/그림.png", "03.산출물/sub/261201_하위.md", "03.산출물/261101_확인표.txt", "03.산출물/261022_기록.md",
+                "03.산출물/260801_분석.md", "02.회의/260901_회의록.md", "02.회의/판서.jpg", "01.입수자료/a_원본.md",
+                "01.입수자료/c_사진.JPG", "01.입수자료/d/깊은.txt",
+            ]
+        );
+        assert_eq!(v.files[0].path, dir.join("03.산출물").join("그림.png"));
+        assert!(v.files.iter().all(|f| f.path.starts_with(&dir)));
+        // a linked sub-folder (to outside) lists nothing, and a link inside a sub-folder is skipped
+        let outside = tmp.path().join("outside");
+        touch(&outside.join("비밀.md"));
+        std::fs::remove_dir_all(dir.join("02.회의")).unwrap();
+        if link_dir(&dir.join("02.회의"), &outside) && link_dir(&dir.join("01.입수자료").join("링크"), &outside) {
+            let v = view_files(&ws, "ABC-845").unwrap();
+            assert!(view_names(&v).iter().all(|n| !n.contains("비밀") && !n.starts_with("02.회의")), "{:?}", view_names(&v));
+        } else {
+            eprintln!("junction/symlink creation refused by the OS — link part skipped");
+        }
+        // old layout: output (reverse) then input
+        let old = ws.join("issues").join("20261025-old");
+        for f in ["output/1.md", "output/2.md", "input/a.md", "input/b.txt"] {
+            touch(&old.join(f));
+        }
+        assert_eq!(view_names(&view_files(&ws, "20261025-old").unwrap()), ["output/2.md", "output/1.md", "input/a.md", "input/b.txt"]);
+        // nothing viewable: no files, the README is still offered
+        let bare = ws.join("issues").join("261025_빈");
+        touch(&bare.join("01.입수자료").join("x.zip"));
+        let v = view_files(&ws, "261025_빈").unwrap();
+        assert!(v.files.is_empty() && v.readme.ends_with(README));
+        // cap: the newest outputs fill it first
+        let many = ws.join("issues").join("261025_많음");
+        for i in 0..40 {
+            touch(&many.join(OUTPUT_DIR).join(format!("{i:02}.md")));
+            touch(&many.join(INPUT_DIR).join(format!("{i:02}.md")));
+        }
+        let v = view_files(&ws, "261025_많음").unwrap();
+        assert_eq!(v.files.len(), VIEW_FILES_MAX);
+        assert_eq!((v.files[0].name.as_str(), v.files[39].name.as_str()), ("39.md", "00.md"));
+        assert_eq!((v.files[40].sub.as_str(), v.files[40].name.as_str(), v.files[49].name.as_str()), (INPUT_DIR, "00.md", "09.md"));
+        // refused names never reach the file system
+        assert!(view_files(&ws, "..").unwrap_err().contains("잘못된"));
+    }
+
+    /// Real issue lists, read only (plan §3): `AGENTBOARD_ISSUES_REAL_ROOT=<folder holding the
+    /// workspaces> cargo test real_issue_lists -- --ignored --nocapture`. Prints, for every
+    /// sub-folder with an `issues/README.md`, the counts per state and how many listed folders
+    /// open; the expected counts live in the plan, not here.
+    #[test]
+    #[ignore]
+    fn real_issue_lists() {
+        let Ok(root) = std::env::var("AGENTBOARD_ISSUES_REAL_ROOT") else {
+            eprintln!("AGENTBOARD_ISSUES_REAL_ROOT is not set — skipping");
+            return;
+        };
+        let mut dirs: Vec<PathBuf> = std::fs::read_dir(&root).unwrap().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+        dirs.sort();
+        for ws in dirs {
+            if !ws.join("issues").join(README).is_file() {
+                continue;
+            }
+            let name = ws.file_name().unwrap().to_string_lossy().into_owned();
+            match read_list(&ws) {
+                Ok(rows) => {
+                    let n = |s: IssueState| rows.iter().filter(|r| r.state == s).count();
+                    let opened = rows.iter().filter(|r| resolve_listed(&ws, &r.id).is_ok()).count();
+                    let viewable: usize = rows.iter().filter_map(|r| view_files(&ws, &r.id).ok()).map(|v| v.files.len()).sum();
+                    println!(
+                        "{name}: rows {} · ⏳ {} · ⏸ {} · ✅ {} · other {} · folders opened {opened}/{} · viewable files {viewable}",
+                        rows.len(),
+                        n(IssueState::Open),
+                        n(IssueState::Hold),
+                        n(IssueState::Done),
+                        n(IssueState::Other),
+                        rows.len()
+                    );
+                    for r in rows.iter().filter(|r| resolve_listed(&ws, &r.id).is_err()) {
+                        println!("  not opened: {} — {}", r.id, resolve_listed(&ws, &r.id).unwrap_err());
+                    }
+                }
+                Err(e) => println!("{name}: {e}"),
+            }
+        }
     }
 }
