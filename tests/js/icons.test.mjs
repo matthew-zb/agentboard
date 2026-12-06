@@ -138,6 +138,10 @@ test('style.css: the icon rules use theme colours; every state colour is in both
   };
   assert.match(block('.ico'), /stroke:\s*currentColor/);
   assert.match(block('.ico-alt'), /position:\s*absolute/);
+  // tap targets keep their size with icons (plan V6): a pane button never shrinks to its 12px icon
+  const paneBtn = block('.pane-btn');
+  assert.match(paneBtn, /flex-shrink:\s*0/);
+  assert.match(paneBtn, /width:\s*22px/);
   const dark = block(':root');
   const light = block(':root[data-theme="light"]');
   for (const v of ['--bg', '--chrome', '--line', '--text', '--muted', '--accent', '--st-attn', '--st-ask', '--st-off', '--st-busy', '--st-wait']) {

@@ -230,7 +230,7 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .pane-status.failed { color: var(--bad); }
 .pane-warn { display: inline-flex; color: var(--warn); cursor: help; }
 .spacer { flex: 1; }
-.pane-btn { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 20px; padding: 0; background: none; border: none; border-radius: var(--r-sm); color: var(--faint); font-size: var(--fs-l); cursor: pointer; }
+.pane-btn { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; width: 22px; height: 20px; padding: 0; background: none; border: none; border-radius: var(--r-sm); color: var(--faint); font-size: var(--fs-l); cursor: pointer; }
 .pane-btn:hover { color: var(--text); background: var(--chrome-2); }
 .pane-btn.close:hover { color: var(--bad); }
 /* Padding on the host; xterm lives in .term-inner so FitAddon measures the content box. */
@@ -592,8 +592,8 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
   .status-btn { min-width: 36px; font-size: 14px; }
   .status-btn .ico { width: 16px; height: 16px; }
   /* the phone: tighter tabs; a tab may shrink when its bar is full, and then the name is cut (…)
-     before the icon, ✓N and 「결정 N」, which stay */
-  .tab { padding: 0 var(--s2); gap: var(--s1); min-width: 0; }
+     before the icon, ✓N and 「결정 N」, which stay — never below a 36px tap target (plan 261206_UI시안 V6) */
+  .tab { padding: 0 var(--s2); gap: var(--s1); min-width: 36px; }
   .tab-icon, .tab-act { flex-shrink: 0; }
   .tab-name { min-width: 0; max-width: 9em; overflow: hidden; text-overflow: ellipsis; }
   /* the 「결정 N」 list under a finger: taller rows, a ✕ big enough to tap */

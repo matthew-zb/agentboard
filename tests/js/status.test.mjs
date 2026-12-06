@@ -628,7 +628,10 @@ test('style.css: 「결정 N」 has theme tokens and never shrinks; its list is 
   assert.match(rule('.dec-reason'), /overflow-wrap:\s*anywhere/);
   // the phone (≤600px): a full tab bar shrinks the tabs, the name gives way (…), the marks stay
   const phone = css.slice(css.indexOf('@media (max-width: 600px)'));
-  assert.match(rule('.tab', phone), /min-width:\s*0/);
+  // a set min-width (not auto) lets it shrink below its content — but never below a 36px tap
+  // target (plan 261206_UI시안 V6: the icons are narrower than the old characters were)
+  const tabMin = /min-width:\s*(\d+)px/.exec(rule('.tab', phone));
+  assert.ok(tabMin && Number(tabMin[1]) >= 36, `the phone tab min-width: ${tabMin && tabMin[0]}`);
   assert.match(rule('.tab-name', phone), /text-overflow:\s*ellipsis/);
   assert.match(phone, /\.tab-icon, \.tab-act\s*\{\s*flex-shrink:\s*0/);
   assert.match(rule('.dec-clear', phone), /width:\s*3\dpx/);
