@@ -554,8 +554,16 @@ mod tests {
         // 할일 칸에서 직접 바꾸기 (2026-12-02 todo-actions §11): the user changes todos in the
         // applet too — the dispatcher checks with todo_list instead of calling todo_* again
         has(Role::Dispatcher, &["할일 칸에서도", "같은 일로 todo_*를 다시 부르지 말고 todo_list로 확인한다"]);
-        has(Role::Manager, &["[AgentBoard] 할일", "inbox_note", "inbox_propose_close", "먼저·보류·재개·취소 알림", "할일 완료는 사용자가 정한다", "「할일 등록」"]);
+        has(Role::Manager, &["[AgentBoard] 할일", "inbox_note", "inbox_propose_close", "할일 완료는 사용자가 정한다", "「할일 등록」"]);
         has(Role::Manager, &["완료 알림이 오면 마무리 정리하고 항목 전체가 끝났으면 inbox_propose_close"]);
+        // 할일 쓰는 법 (plan 261202 보강 12-06): T3 only 시작·완료·취소·먼저 reach the Manager —
+        // 보류·재개 are the user's focus record, so the Manager keeps working; T2 a todo with no
+        // owner is 개인 (no inbox item, no notice); T1 when the 진행 todo ends the app resumes the
+        // latest 보류 one itself, so the dispatcher does not call todo_resume and tells the user
+        has(Role::Manager, &["시작·완료·취소·먼저 알림을 따른다", "보류·재개는 알림이 없다", "하던 일 계속"]);
+        assert!(!default_role_prompt(Role::Manager).contains("먼저·보류·재개·취소 알림"));
+        has(Role::Dispatcher, &["담당 없는 일은 owner를 비운다", "개인 — 인박스 항목·알림 없음"]);
+        has(Role::Dispatcher, &["가장 최근 보류를 다시 진행한다", "todo_resume 하지 말고 결과의 resumed를 사용자에게 알린다"]);
         // 결정 N (plan 261204 §11): a need_user question stays on the tab until cleared; a new
         // session looks at what is left
         for r in [Role::Manager, Role::Dispatcher] {
