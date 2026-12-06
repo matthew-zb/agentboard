@@ -12,6 +12,7 @@ pub mod hookcli;
 pub mod inbox;
 pub mod issues;
 pub mod launcher;
+pub mod manual;
 pub mod layout;
 pub mod mcp_tools;
 pub mod memo;
@@ -1413,6 +1414,20 @@ pub fn run() {
             bridge::start_worker(app.handle().clone());
             // document tabs: mtime polling (Task 14)
             start_doc_watcher(app.handle().clone());
+            // the user manual (plan 261206 설치판 사용설명서 M2·M5): the bundled copy to
+            // <workspaceRoot>/.agentboard/manual, once, off the UI thread; a failure is one log line
+            let manual_root = workspace_root(&app.state::<AppState>());
+            let manual_res = app.path().resource_dir().map(|d| d.join(manual::DIR));
+            let _ = std::thread::Builder::new().name("manual-sync".into()).spawn(move || {
+                let r = match manual_res {
+                    Ok(res) => manual::sync(&res, &manual_root),
+                    Err(_) => Ok(manual::Synced::NoResources),
+                };
+                match r {
+                    Ok(s) => eprintln!("[agentboard] 사용 설명서: {s:?}"),
+                    Err(e) => eprintln!("[agentboard] 사용 설명서 복사 실패: {e}"),
+                }
+            });
             // nightly refresh scheduler (Task 11); last run date in %APPDATA%/agentboard/nightly.json
             nightly::start(app.handle().clone(), appdata.join(nightly::FILE_NAME));
             board::start_session_poll(app.handle().clone()); // plain claude panes (dashboard D3b)
@@ -1505,6 +1520,22 @@ mod tests {
         for n in ["remote_get,", "remote_set,", "remote_token,", "remote_token_reset,", "remote_start_on_set,", "remote_input_log,"] {
             assert!(list.contains(n), "{n}");
         }
+    }
+
+    /// Plan 261206 설치판 사용설명서 M2·M5: the manual is copied once at start, after the app state
+    /// (workspaceRoot from the config) exists, on its own thread, and a failure only logs.
+    #[test]
+    fn manual_sync_runs_once_off_the_ui_thread_after_the_state() {
+        // line ends as LF: a Windows checkout with core.autocrlf=true (the CI runner) has CRLF
+        let lib = include_str!("lib.rs").replace("\r\n", "\n");
+        let code = &lib[..lib.find("#[cfg(test)]\nmod tests {").unwrap()];
+        assert_eq!(code.matches("manual::sync(").count(), 1);
+        let at = code.find("manual::sync(").unwrap();
+        assert!(code.find("app.manage(AppState::new(").unwrap() < at, "after the app state exists");
+        let spawn = code[..at].rfind("std::thread::Builder::new().name(\"manual-sync\".into()).spawn(").unwrap();
+        assert!(at - spawn < 400, "inside the manual-sync thread");
+        assert!(code.contains("eprintln!(\"[agentboard] 사용 설명서 복사 실패: {e}\")"));
+        assert!(code.contains("resource_dir().map(|d| d.join(manual::DIR))"));
     }
 
     /// The Slack login-QR notice (remote spec, `remote/slack.rs`): started by `remote_set` only
