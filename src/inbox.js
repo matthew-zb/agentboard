@@ -142,6 +142,18 @@ export function flatFiles(files) {
 }
 
 /**
+ * Real folder name of issue sub-folder `where` ('input' | 'output') from `inbox_issue_files`
+ * (`01.입수자료` / `03.산출물`, or `input` / `output` of an old issue); the new names until known.
+ */
+export function issueDirName(files, where) {
+  const name = files && (where === 'input' ? files.inputDir : files.outputDir);
+  return name || (where === 'input' ? '01.입수자료' : '03.산출물');
+}
+
+/** Folder holding saved file `path` (its parent's name), else `fallback`. */
+const savedFolder = (path, fallback) => (typeof path === 'string' && path.split(/[\\/]/).slice(-2, -1)[0]) || fallback;
+
+/**
  * The detail column for `item` (null → a hint): 제목·담당·출처·경로·확인할 것·리스크·타임라인·
  * 이슈 폴더 (with its input/output files when `files` is given: `.md` rows open a document tab;
  * `fileSel` = selected row index while `fileMode`), then the action buttons (`data-action`,
@@ -184,7 +196,7 @@ export function buildDetail(doc, item, { focused = false, files = null, fileSel 
     for (const where of ['input', 'output']) {
       const list = files[where] || [];
       const box = el(doc, 'div', 'inbox-files');
-      box.appendChild(el(doc, 'div', 'inbox-files-title', `${where}/ (${list.length})`));
+      box.appendChild(el(doc, 'div', 'inbox-files-title', `${issueDirName(files, where)}/ (${list.length})`));
       const ul = el(doc, 'ul', 'inbox-ul');
       if (!list.length) ul.appendChild(el(doc, 'li', 'inbox-none', '없음'));
       for (const f of list) {
@@ -540,22 +552,27 @@ export function mountInbox() {
             if (ok) await requestIssue(item);
             return;
           }
+          // the issue's real sub-folder names (an old issue keeps input/output), when listed
+          const known = fl.id === item.id ? fl.files : null;
+          const places = [
+            { label: `${issueDirName(known, 'input')} — 입력 자료`, value: 'input' },
+            { label: `${issueDirName(known, 'output')} — 산출물`, value: 'output' },
+          ];
           if (api.isRemote()) {
             // remote (spec §10.3): no paths on this PC to copy from — upload picked files instead
             const files = await deps.pickFiles();
             if (!files.length) return;
-            const target = await deps.choose(`저장 위치 — 파일 ${files.length}개`, [
-              { label: 'input — 입력 자료', value: 'input' },
-              { label: 'output — 산출물', value: 'output' },
-            ]);
+            const target = await deps.choose(`저장 위치 — 파일 ${files.length}개`, places);
             if (!target) return;
             let n = 0;
+            let last = null;
             for (const f of files) {
               const r = await api.inboxUpload(item.id, f, target);
               n += 1;
+              if (r && r.file) last = r.file;
               if (r && r.warning) deps.toast(r.warning);
             }
-            deps.toast(`${n}개 파일을 ${target}에 올렸습니다`, 'info');
+            deps.toast(`${n}개 파일을 ${savedFolder(last, issueDirName(known, target))}에 올렸습니다`, 'info');
             return;
           }
           const text = await deps.promptText(`자료 저장 — ${item.title}: 파일 경로를 한 줄에 하나씩`, {
@@ -564,14 +581,12 @@ export function mountInbox() {
           });
           const paths = parsePaths(text);
           if (!paths.length) return;
-          const target = await deps.choose(`저장 위치 — 파일 ${paths.length}개`, [
-            { label: 'input — 입력 자료', value: 'input' },
-            { label: 'output — 산출물', value: 'output' },
-          ]);
+          const target = await deps.choose(`저장 위치 — 파일 ${paths.length}개`, places);
           if (!target) return;
           const r = await api.inboxAddFiles(item.id, paths, target);
           const n = r && Array.isArray(r.files) ? r.files.length : 0;
-          deps.toast(`${n}개 파일을 ${target}에 저장했습니다`, 'info');
+          const where = savedFolder(n ? r.files[0] : null, issueDirName(known, target));
+          deps.toast(`${n}개 파일을 ${where}에 저장했습니다`, 'info');
           if (r && r.warning) deps.toast(r.warning);
         }),
       ),
