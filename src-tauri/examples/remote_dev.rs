@@ -690,7 +690,7 @@ mod demo {
             .get(&report)
             .and_then(|i| i.issue_path.clone())
             .unwrap_or_else(|| panic!("[demo] issue path: {issue}"));
-        write(std::path::PathBuf::from(idir).join("output").join("리포트-초안.md"), REPORT_MD);
+        write(std::path::PathBuf::from(idir).join(app_lib::issues::OUTPUT_DIR).join("리포트-초안.md"), REPORT_MD);
 
         // todos without an item (the app makes one): three waiting (title numbers 「3.」·「c12-1.」
         // and none), one done and one held — one 진행 at a time, so each is started in turn
@@ -799,6 +799,6 @@ mod demo {
     }
 
     const REPORT_MD: &str = "# 12월 정산 리포트 (초안)\n\n설명서용 예시 문서입니다.\n\n## 요약\n\n- 거래처 18곳, 합계 2,030,000원\n- 전월 대비 4% 증가 — B사 신규 계약\n\n## 흐름\n\n```mermaid\nflowchart LR\n    A[원장 추출] --> B[거래처별 표]\n    B --> C{합계 일치?}\n    C -- 예 --> D[요약·차트]\n    C -- 아니오 --> B\n    D --> E[리포트 초안]\n```\n\n## 남은 일\n\n1. 늦게 온 거래처 1곳 반영\n2. 차트 색 맞추기\n";
-    const BRIEF_MD: &str = "상태: 진행 중\n\n# 팀 batch — 12월 정산 리포트 초안\n\n- 맡긴 이: billing (Manager)\n- 목표: 거래처별 정산 표와 요약 문단·차트로 리포트 초안을 만든다.\n- 산출물: issues/ 의 12월 정산 리포트 output/\n- 완료 기준: 합계가 원장과 맞고, 전월 대비 증감 설명이 있다.\n";
+    const BRIEF_MD: &str = "상태: 진행 중\n\n# 팀 batch — 12월 정산 리포트 초안\n\n- 맡긴 이: billing (Manager)\n- 목표: 거래처별 정산 표와 요약 문단·차트로 리포트 초안을 만든다.\n- 산출물: issues/ 의 12월 정산 리포트 03.산출물/\n- 완료 기준: 합계가 원장과 맞고, 전월 대비 증감 설명이 있다.\n";
     const ROSTER_MD: &str = "# roster — 팀 batch\n\n- 리드: billing-batch-lead\n- m1: 거래처별 정산 표\n- m2: 요약 문단·차트\n";
 }
