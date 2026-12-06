@@ -265,6 +265,8 @@ const LABELS = {
   'pane.resizeRight': '창 크기 조절: 오른쪽',
   'pane.splitRight': '창 좌우 분할',
   'pane.splitDown': '창 상하 분할',
+  'pane.splitRightShell': '셸로 창 좌우 분할',
+  'pane.splitDownShell': '셸로 창 상하 분할',
   'pane.maximize': '창 최대화 토글',
   'pane.close': '창 닫기',
   'pane.restart': '창 재시작',
@@ -315,10 +317,24 @@ export function commandLabel(id) {
 }
 
 /** Ids not listed as plain commands (the palette itself; ids with a dedicated entry). */
-const NOT_LISTED = new Set(['app.palette', 'pane.breakToTab', 'app.openDoc']);
+const NOT_LISTED = new Set(['app.palette', 'pane.breakToTab', 'app.openDoc', 'pane.splitRightShell', 'pane.splitDownShell']);
 
 /**
- * Palette entries `{label, hint?, action}` for the workspace. `bindings` = id → key string (null =
+ * Palette-only commands with no default key (plan 261204 §5, H1/H3): listed while a pane is
+ * focused, found by the hidden words too (the user says 가로/세로; people read those directions
+ * either way, so the label keeps the app's 좌우/상하).
+ */
+const SHELL_SPLITS = ['pane.splitRightShell', 'pane.splitDownShell'];
+const SHELL_SPLIT_WORDS = '가로 세로 셸 shell 쉘';
+
+/** Text the palette matches a query against: the label, then an entry's hidden `keys` words. */
+export function paletteSearchText(entry) {
+  return entry.keys ? `${entry.label} ${entry.keys}` : entry.label;
+}
+
+/**
+ * Palette entries `{label, hint?, keys?, action}` for the workspace (`keys` = hidden search words,
+ * [`paletteSearchText`]). `bindings` = id → key string (null =
  * unbound); `has(id)` = a handler is registered. Actions:
  * `{type:'command', id}` | `{type:'ws', cmds}` | `{type:'rename', tab}` | `{type:'errors'}` |
  * `{type:'sidebar'}` | `{type:'openDoc'}` (「문서 열기」: pick a workspace md / txt file → OpenDoc) |
@@ -333,6 +349,12 @@ export function paletteItems(ws, { bindings = {}, has = () => true, autostart = 
 
   if (c && !c.tab.isDispatcher) out.push({ label: '탭 이름 바꾸기', action: { type: 'rename', tab: c.tab.id } });
   if (c && c.pane) out.push({ label: '현재 창을 새 탭으로 떼어내기', action: { type: 'ws', cmds: [{ type: 'breakPaneToTab', pane: c.pane }] } });
+  for (const id of SHELL_SPLITS) {
+    if (!c || !c.pane || !has(id)) continue;
+    const item = { label: commandLabel(id), keys: SHELL_SPLIT_WORDS, action: { type: 'command', id } };
+    if (bindings[id]) item.hint = bindings[id]; // a key the user bound in keybindings.json
+    out.push(item);
+  }
   // ④ RF1: closing a tab (Y/N). Manager / handover tabs too (R3 a: this is handover's only way out)
   if (c && !c.tab.isDispatcher) out.push({ label: '현재 탭 닫기', hint: 'Y/N 확인', action: { type: 'closeTab', tab: c.tab.id } });
   out.push({ label: '설정 오류 보기', action: { type: 'errors' } });

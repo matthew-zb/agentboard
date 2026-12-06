@@ -17,6 +17,7 @@ import {
   docPickerTitle,
   looksLikePath,
   pathText,
+  paletteSearchText,
 } from './overlay-logic.js';
 
 const cfg = {
@@ -297,11 +298,11 @@ function listOverlay({ title, placeholder = '', initial = '', compute, emptyText
 }
 
 /**
- * Command palette: input + fuzzy list over `entries` ({label, hint?, run}). Enter closes the
- * palette, then runs the entry.
+ * Command palette: input + fuzzy list over `entries` ({label, hint?, keys?, run}; `keys` = hidden
+ * search words, matched but not shown). Enter closes the palette, then runs the entry.
  */
 export async function palette(entries) {
-  const labels = entries.map((e) => e.label);
+  const labels = entries.map(paletteSearchText);
   const r = await listOverlay({
     title: '커맨드 팔레트',
     placeholder: '명령, 탭, 창, 그룹 이름 검색',

@@ -55,6 +55,8 @@ export const CORE_IDS = [
   'pane.resizeRight',
   'pane.splitRight',
   'pane.splitDown',
+  'pane.splitRightShell',
+  'pane.splitDownShell',
   'pane.maximize',
   'pane.close',
   'pane.restart',
@@ -171,6 +173,11 @@ export function planCommand(id, ws, geo = {}) {
       return [{ type: 'splitPane', pane, dir: 'horizontal' }];
     case 'pane.splitDown':
       return [{ type: 'splitPane', pane, dir: 'vertical' }];
+    // palette 「셸로 창 좌우/상하 분할」 (plan 261204 §5): a shell in the focused pane's folder
+    case 'pane.splitRightShell':
+      return [{ type: 'splitPane', pane, dir: 'horizontal', shell: true }];
+    case 'pane.splitDownShell':
+      return [{ type: 'splitPane', pane, dir: 'vertical', shell: true }];
     case 'pane.close':
       return [{ type: 'closePane', pane }];
     case 'pane.restart':
