@@ -595,7 +595,7 @@ const ITEMS = {
  * todo_list call (default: TODOS). Timers of 1 s or more (the minute timer) are recorded in
  * `t.timers` and never run by themselves; `t.cleared` holds what clearTimeout got.
  */
-function setupTodo({ todoList = async () => TODOS, inboxList = async () => ITEMS, todoChange = async () => null } = {}) {
+function setupTodo({ todoList = async () => TODOS, inboxList = async () => ITEMS, todoChange = async () => ({ warning: null, resumed: null }) } = {}) {
   // asked: [msg, opts] of each Y/N dialog; answer: its reply (or a function returning it / a promise)
   const t = { calls: [], listeners: {}, opened: [], urls: [], toasts: [], kinds: [], asked: [], answer: false, timers: [], cleared: [], storage: new Map() };
   globalThis.document = fakeDom();
@@ -1293,17 +1293,78 @@ test('check: nothing to act on — the card without a 진행 todo, an empty list
   assert.deepEqual(todoActionCheck([S.a], S.a, 'done', { card: true }), { ok: true, call: 'done' });
 });
 
-test('confirm texts: 시작 · 재개 · 보류 · 완료 (대기면 한 줄 더), number or title only', () => {
+test('confirm texts: 시작 · 재개 · 보류 · 완료 (대기면 한 줄 더), number or title only; 보류·재개 tell nobody', () => {
   assert.equal(todoConfirmText(S.w, 'start'), '6번 『Keep-alive 점검』 — 처리 시작할까요?\n담당 Manager(RTCmod)에게 보냅니다. 인박스 항목이 진행 중으로 바뀝니다.');
-  assert.equal(todoConfirmText(S.h, 'resume'), '7번 『보류 일』 — 다시 진행할까요?\n담당 Manager(ops)에게 알립니다.');
-  assert.equal(todoConfirmText(S.a, 'hold'), '23번 『정산 재실행』 — 보류할까요?\n담당 Manager(billing)에게 알립니다.');
+  assert.equal(todoConfirmText(S.h, 'resume'), '7번 『보류 일』 — 다시 진행할까요?\n알리지 않습니다 — 기록만 바꾸고 담당 Manager(ops)는 하던 일을 계속합니다.');
+  assert.equal(todoConfirmText(S.a, 'hold'), '23번 『정산 재실행』 — 보류할까요?\n알리지 않습니다 — 기록만 바꾸고 담당 Manager(billing)는 하던 일을 계속합니다.');
   const tail = '담당 Manager(billing)에게 알립니다. 인박스 항목은 그대로입니다(항목 종료는 인박스 c).';
   assert.equal(todoConfirmText(S.a, 'done'), `23번 『정산 재실행』 — 완료할까요?\n${tail}`);
   assert.equal(todoConfirmText(S.h, 'done'), '7번 『보류 일』 — 완료할까요?\n담당 Manager(ops)에게 알립니다. 인박스 항목은 그대로입니다(항목 종료는 인박스 c).');
   assert.equal(todoConfirmText(S.w, 'done'), '6번 『Keep-alive 점검』 — 완료할까요?\n시작 전인 할일입니다 — 그래도 완료합니다.\n담당 Manager(RTCmod)에게 알립니다. 인박스 항목은 그대로입니다(항목 종료는 인박스 c).');
   // no head number: the title alone
   assert.equal(todoConfirmText(S.w2, 'start'), '『OTA 정리』 — 처리 시작할까요?\n담당 Manager(ops)에게 보냅니다. 인박스 항목이 진행 중으로 바뀝니다.');
-  assert.equal(todoConfirmText(S.a2, 'hold'), '『배포 확인』 — 보류할까요?\n담당 Manager(ops)에게 알립니다.');
+  assert.equal(todoConfirmText(S.a2, 'hold'), '『배포 확인』 — 보류할까요?\n알리지 않습니다 — 기록만 바꾸고 담당 Manager(ops)는 하던 일을 계속합니다.');
+});
+
+// ---- 할일 쓰는 법 (plan 261202 보강 12-06): 개인 할일, 보류·재개 알림 없음, 자동 재개 알림 줄
+import { PERSONAL, PERSONAL_LINE, isPersonal, todoOwner, resumedToast, NO_ITEM_TOAST } from '../../src/todo-logic.js';
+
+const P = (extra = {}) => ({ ...S.w, id: 'p', title: '3. 치과 예약', owner: '', item: '', ...extra });
+
+test('personal: no owner (empty or blank) = 「개인」 in the owner spots', () => {
+  assert.equal(PERSONAL, '개인');
+  for (const owner of ['', '  ', null, undefined]) {
+    assert.equal(isPersonal({ owner }), true, String(owner));
+    assert.equal(todoOwner({ owner }), '개인', String(owner));
+  }
+  assert.equal(isPersonal(S.a), false);
+  assert.equal(todoOwner(S.a), 'billing');
+  assert.equal(isPersonal(null), true, 'nothing at all counts as personal (no owner to tell)');
+});
+
+test('personal confirm texts: every call says nobody is told (no inbox line); 대기 → 완료 keeps its line', () => {
+  assert.equal(PERSONAL_LINE, '개인 할일 — 알릴 곳이 없습니다.');
+  assert.equal(todoConfirmText(P(), 'start'), `3번 『치과 예약』 — 처리 시작할까요?\n${PERSONAL_LINE}`);
+  assert.equal(todoConfirmText(P({ state: 'held' }), 'resume'), `3번 『치과 예약』 — 다시 진행할까요?\n${PERSONAL_LINE}`);
+  assert.equal(todoConfirmText(P({ state: 'active' }), 'hold'), `3번 『치과 예약』 — 보류할까요?\n${PERSONAL_LINE}`);
+  assert.equal(todoConfirmText(P({ state: 'active' }), 'done'), `3번 『치과 예약』 — 완료할까요?\n${PERSONAL_LINE}`);
+  assert.equal(todoConfirmText(P(), 'done'), `3번 『치과 예약』 — 완료할까요?\n시작 전인 할일입니다 — 그래도 완료합니다.\n${PERSONAL_LINE}`);
+  assert.equal(todoConfirmText(P({ title: '서류 정리', owner: ' ' }), 'start'), `『서류 정리』 — 처리 시작할까요?\n${PERSONAL_LINE}`);
+});
+
+test('resumed toast: N번 / 『제목』 / not on screen', () => {
+  const list = [S.a, S.h, S.a2];
+  assert.equal(resumedToast(list, 'h'), '7번을 이어서 진행합니다');
+  assert.equal(resumedToast(list, 'a2'), '『배포 확인』을 이어서 진행합니다');
+  assert.equal(resumedToast(list, 'gone'), '보류했던 할일을 이어서 진행합니다');
+  assert.equal(resumedToast(null, 'h'), '보류했던 할일을 이어서 진행합니다');
+});
+
+test('personal detail: 담당 개인, 인박스 없음(개인 할일) — not 「삭제됨」, not 「읽는 중…」', () => {
+  for (const itemsReady of [true, false]) {
+    const d = todoDetail(P(), undefined, { today: '2026-12-02', itemsReady });
+    const byLabel = Object.fromEntries(d.lines.map((l) => [l.label, l.text]));
+    assert.equal(byLabel['담당'], '개인');
+    assert.equal(byLabel['인박스'], '없음(개인 할일)', `itemsReady ${itemsReady}`);
+    assert.equal(d.note, null);
+  }
+});
+
+test('personal view: the card head, the list line and its hover show 「개인」', () => {
+  const todos = [
+    { ...P({ id: 'p1', state: 'active', started: '2026-11-30T09:00:00+09:00' }) },
+    { ...P({ id: 'p2', title: '서류 정리', added: '2026-11-27T09:00:00+09:00' }) },
+  ];
+  const root = buildTodo(fakeDoc(), { todos, items: {}, selected: 'p2', focus: 'card', ...K5_AT });
+  assert.equal(byClass(byClass(root, 'todo-card')[0], 'todo-owner')[0].textContent, '개인');
+  const rows = rowsOf(root);
+  assert.equal(rows[0].textContent, '▶ 3번 치과 예약 · 개인');
+  assert.equal(rows[1].textContent, '○ 서류 정리 · 개인 · 등록 3일');
+  assert.ok(rows[1].title.includes(' · 개인 · '), rows[1].title);
+  const opened = buildTodo(fakeDoc(), { todos, items: {}, selected: 'p2', focus: 'list', ...K5_AT });
+  const box = byClass(rowsOf(opened)[1], 'todo-detail')[0];
+  assert.deepEqual(byClass(box, 'todo-dtext').map((e) => e.textContent).slice(1, 2), ['개인']);
+  assert.ok(byClass(box, 'todo-dtext').some((e) => e.textContent === '없음(개인 할일)'));
 });
 
 test('buttons: by state — 대기/보류 [진행 (s)] [완료 (c)], 진행 [보류 (b)] [완료 (c)], 완료 none', () => {
@@ -1446,7 +1507,7 @@ test('mounted s on 보류 → 다시 진행 dialog → the same todo_change star
     t.answer = true;
     press(v.el, 'KeyS'); // t2 selected first
     await settle();
-    assert.deepEqual(t.asked.map((a) => a[0]), ['『배포 확인』 — 다시 진행할까요?\n담당 Manager(ops)에게 알립니다.']);
+    assert.deepEqual(t.asked.map((a) => a[0]), ['『배포 확인』 — 다시 진행할까요?\n알리지 않습니다 — 기록만 바꾸고 담당 Manager(ops)는 하던 일을 계속합니다.']);
     assert.deepEqual(changes(t), [{ id: 't2', action: 'start' }]);
     assert.deepEqual(t.toasts, ['다시 진행합니다']);
   } finally {
@@ -1455,7 +1516,7 @@ test('mounted s on 보류 → 다시 진행 dialog → the same todo_change star
 });
 
 test('mounted b / c: the card 진행 → 보류; c with a warning → 완료했습니다 + the warning; a refusal is toasted as it comes', async () => {
-  let reply = async () => null;
+  let reply = async () => ({ warning: null, resumed: null });
   const t = setupTodo({ todoChange: (args) => reply(args) });
   const v = mountTodo('todo-pane');
   try {
@@ -1465,11 +1526,11 @@ test('mounted b / c: the card 진행 → 보류; c with a warning → 완료했�
     press(root, 'KeyH');
     press(root, 'KeyB');
     await settle();
-    assert.equal(t.asked[0][0], '『정산 재실행』 — 보류할까요?\n담당 Manager(billing)에게 알립니다.');
+    assert.equal(t.asked[0][0], '『정산 재실행』 — 보류할까요?\n알리지 않습니다 — 기록만 바꾸고 담당 Manager(billing)는 하던 일을 계속합니다.');
     assert.deepEqual(changes(t), [{ id: 't1', action: 'hold' }]);
     assert.deepEqual(t.toasts, ['보류했습니다']);
     // c on the card: the 진행 one; Manager not told → the warning toast too
-    reply = async () => '담당 Manager에게 알리지 못했습니다';
+    reply = async () => ({ warning: '담당 Manager에게 알리지 못했습니다', resumed: null });
     press(root, 'KeyC');
     await settle();
     assert.equal(t.asked[1][0], '『정산 재실행』 — 완료할까요?\n담당 Manager(billing)에게 알립니다. 인박스 항목은 그대로입니다(항목 종료는 인박스 c).');
@@ -1487,6 +1548,68 @@ test('mounted b / c: the card 진행 → 보류; c with a warning → 완료했�
     assert.equal(t.asked[2][0], '6번 『대기 일』 — 완료할까요?\n시작 전인 할일입니다 — 그래도 완료합니다.\n담당 Manager(ops)에게 알립니다. 인박스 항목은 그대로입니다(항목 종료는 인박스 c).');
     assert.deepEqual(changes(t).at(-1), { id: 't0', action: 'done' });
     assert.deepEqual(t.toasts.slice(3), ['담당 Manager 세션이 꺼져 있습니다']);
+  } finally {
+    teardownTodo(t, v);
+  }
+});
+
+test('mounted c on the 진행 one: resumed → 완료했습니다, then 「N번을 이어서 진행합니다」, then the warning', async () => {
+  // t1 진행 (정산 재실행), t2 보류 (배포 확인); a numbered held one for the 「N번」 form
+  const list = { version: 1, todos: [...TODOS.todos, { ...TODOS.todos[2], id: 't5', title: '5. 하던 일' }] };
+  let reply = async () => ({ warning: null, resumed: 't5' });
+  const t = setupTodo({ todoList: async () => list, todoChange: (args) => reply(args) });
+  const v = mountTodo('todo-pane');
+  try {
+    await settle();
+    t.answer = true;
+    press(v.el, 'KeyH');
+    press(v.el, 'KeyC');
+    await settle();
+    assert.deepEqual(changes(t), [{ id: 't1', action: 'done' }]);
+    assert.deepEqual([t.toasts, t.kinds], [['완료했습니다', '5번을 이어서 진행합니다'], ['info', 'info']]);
+    reply = async () => ({ warning: '담당 Manager에게 알리지 못했습니다', resumed: 't2' });
+    press(v.el, 'KeyC');
+    await settle();
+    assert.deepEqual(t.toasts.slice(2), ['완료했습니다', '『배포 확인』을 이어서 진행합니다', '담당 Manager에게 알리지 못했습니다']);
+    // an old-shaped or empty reply: just the success toast
+    reply = async () => null;
+    press(v.el, 'KeyC');
+    await settle();
+    assert.deepEqual(t.toasts.slice(5), ['완료했습니다']);
+  } finally {
+    teardownTodo(t, v);
+  }
+});
+
+test('mounted personal: 「개인」 on the card, o → 「개인 할일에는 인박스 항목이 없습니다」 (no jump); s → the no-notice dialog', async () => {
+  const personal = {
+    version: 1,
+    todos: [
+      { id: 'p1', title: '3. 치과 예약', text: '', owner: '', item: '', state: 'active', added: '2026-11-30T08:00:00+09:00', started: '2026-11-30T09:00:00+09:00', heldMs: 0, heldSince: null, ended: null },
+      { id: 'p2', title: '서류 정리', text: '', owner: '', item: '', state: 'waiting', added: '2026-11-30T08:00:00+09:00', started: null, heldMs: 0, heldSince: null, ended: null },
+    ],
+  };
+  const t = setupTodo({ todoList: async () => personal });
+  const v = mountTodo('todo-pane');
+  try {
+    await settle();
+    const root = v.el;
+    assert.equal(byClass(root, 'todo-owner')[0].textContent, '개인');
+    press(root, 'KeyH');
+    press(root, 'KeyO');
+    press(root, 'KeyL');
+    press(root, 'KeyJ'); // p2
+    press(root, 'KeyO');
+    await settle();
+    assert.deepEqual(t.opened, [], 'no inbox jump');
+    assert.deepEqual([t.toasts, t.kinds], [[NO_ITEM_TOAST, NO_ITEM_TOAST], ['info', 'info']]);
+    assert.equal(NO_ITEM_TOAST, '개인 할일에는 인박스 항목이 없습니다');
+    // b on the card: the personal line, no Manager named
+    t.answer = false;
+    press(root, 'KeyH');
+    press(root, 'KeyB');
+    await settle();
+    assert.equal(t.asked[0][0], `3번 『치과 예약』 — 보류할까요?\n${PERSONAL_LINE}`);
   } finally {
     teardownTodo(t, v);
   }
@@ -1581,7 +1704,7 @@ test('mounted buttons: mousedown picks that side / line and goes the same way (d
     assert.equal(document.activeElement, root);
     await settle();
     assert.deepEqual(sideFocus(root), ['card']);
-    assert.equal(t.asked[0][0], '『정산 재실행』 — 보류할까요?\n담당 Manager(billing)에게 알립니다.');
+    assert.equal(t.asked[0][0], '『정산 재실행』 — 보류할까요?\n알리지 않습니다 — 기록만 바꾸고 담당 Manager(billing)는 하던 일을 계속합니다.');
     assert.deepEqual(changes(t), [{ id: 't1', action: 'hold' }]);
     // the opened line's buttons: that line and the list side
     press(root, 'KeyL');

@@ -677,15 +677,25 @@ fn todo_list(state: State<'_, AppState>) -> todo::TodoList {
 
 /// The user starts (대기 → 진행, 보류 → 재개) / holds / finishes a todo from the 할일 applet
 /// (`action` = `start`|`hold`|`done`, 2026-12-02) — the dispatcher's todo_* rules and notices.
-/// Returns a Korean warning when the owner Manager could not be told (the change stands).
+/// Returns [`TodoChange`] (the remote client gets the same).
 #[tauri::command]
-fn todo_change(state: State<'_, AppState>, id: String, action: String) -> Result<Option<String>, String> {
+fn todo_change(state: State<'_, AppState>, id: String, action: String) -> Result<TodoChange, String> {
     todo_change_in(&state, &id, &action)
 }
 
-pub(crate) fn todo_change_in(state: &AppState, id: &str, action: &str) -> Result<Option<String>, String> {
+/// What `todo_change` hands back (2026-12-06): `warning` = a Korean reason the owner Manager could
+/// not be told (the change stands), `resumed` = the id of the 보류 todo that went 진행 again by
+/// itself because the 진행 one was finished (자동 재개). Both null when there is nothing to say.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct TodoChange {
+    pub warning: Option<String>,
+    pub resumed: Option<String>,
+}
+
+pub(crate) fn todo_change_in(state: &AppState, id: &str, action: &str) -> Result<TodoChange, String> {
     let v = todo_ops::user_change(state, id, action)?;
-    Ok(v["warning"].as_str().map(String::from))
+    let text = |k: &str| v[k].as_str().map(String::from);
+    Ok(TodoChange { warning: text("warning"), resumed: text("resumed") })
 }
 
 /// 인박스 「할일로 (i)」: record 「할일 추가 요청」 and ask the dispatcher to `todo_add`

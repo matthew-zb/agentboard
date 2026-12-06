@@ -3,6 +3,7 @@
 // (진행 → 보류 → 대기)와 카드의 진행 할일·머리줄·진행 메모·PR 줄이기·키(카드↔목록)·분 타이머·
 // Enter 대상·완료 확인 정책, 할일 칸에서 상태 바꾸기(s/b/c 거르기·확인 문구·버튼·키 안내).
 // 상태(2026-12-01 개편): 등록 = 대기. 진행·보류·완료는 dispatcher(사용자 말) 또는 할일 칸 s·b·c(12-02).
+// 할일 쓰는 법(12-06): 담당 없는 「개인」 할일, 보류·재개는 알리지 않음, 진행을 끝내면 마지막 보류가 자동 재개.
 // No DOM, no Tauri: unit-tested in Node. todo.js draws.
 import { stateLabel } from './inbox-logic.js';
 
@@ -153,6 +154,18 @@ export function prUrlOf(todo, item, since = todo && todo.started) {
   return link ? link.url : null;
 }
 
+/** The owner shown for a todo added without one (Rust `Todo::is_personal`). */
+export const PERSONAL = '개인';
+
+/** A todo with no owner (empty or blank) is the user's own: no inbox item, nobody told. */
+export const isPersonal = (todo) => !String((todo && todo.owner) ?? '').trim();
+
+/** What the owner spots show: the owner, or 「개인」. */
+export const todoOwner = (todo) => (isPersonal(todo) ? PERSONAL : String(todo.owner));
+
+/** The toast of o on a personal todo (it has no inbox item to go to). */
+export const NO_ITEM_TOAST = '개인 할일에는 인박스 항목이 없습니다';
+
 const TODO_STATE = { waiting: '대기', active: '진행', held: '보류', done: '완료' };
 /** Korean label of a todo state (any other state counts as 대기, as todoCards groups it). */
 export const todoStateLabel = (state) => TODO_STATE[state] || TODO_STATE.waiting;
@@ -161,21 +174,24 @@ export const DETAIL_NO_TEXT = '없음 — 인박스 항목을 보세요';
 
 /**
  * What the selected list line shows when it opens (K5): `지시` (the whole text, its lines kept),
- * `담당`, `상태`, `등록` (time only today), `시작` (once started), `인박스` (title · state; the item
- * gone → 찾을 수 없음(삭제됨), the inbox not read yet → 읽는 중…), and the item's newest progress
- * note at any time (since = null: also before the start — the same note whose PR `p` opens).
+ * `담당` (「개인」 without an owner), `상태`, `등록` (time only today), `시작` (once started), `인박스`
+ * (title · state; the item gone → 찾을 수 없음(삭제됨), the inbox not read yet → 읽는 중…, a personal
+ * todo → 없음(개인 할일)), and the item's newest progress note at any time (since = null: also
+ * before the start — the same note whose PR `p` opens).
  */
 export function todoDetail(todo, item, { today = '', itemsReady = true } = {}) {
   const text = String(todo.text ?? '').replace(/\s+$/, '');
   const lines = [
     { label: '지시', text: text.trim() ? text : DETAIL_NO_TEXT, wrap: true }, // the rest: one line each
-    { label: '담당', text: String(todo.owner ?? '') },
+    { label: '담당', text: todoOwner(todo) },
     { label: '상태', text: todoStateLabel(todo.state) },
     { label: '등록', text: clockText(todo.added, today) || '—' },
   ];
   const started = clockText(todo.started, today);
   if (started) lines.push({ label: '시작', text: started });
-  const where = item ? `${item.title ?? ''} · ${stateLabel(item.state)}` : itemsReady ? '찾을 수 없음(삭제됨)' : '읽는 중…';
+  const where = item
+    ? `${item.title ?? ''} · ${stateLabel(item.state)}`
+    : isPersonal(todo) ? '없음(개인 할일)' : itemsReady ? '찾을 수 없음(삭제됨)' : '읽는 중…';
   lines.push({ label: '인박스', text: where });
   return { lines, note: item ? latestNote(item, null) : null };
 }
@@ -234,15 +250,35 @@ export function todoActionCheck(todos, todo, action, { card = false } = {}) {
   return { ok: true, call: todo.state === 'held' ? 'resume' : 'start' };
 }
 
-/** The Y/N dialog of `call` (from {@link todoActionCheck}): `6번 『제목』 — …?` and what happens, one per line. */
+/** The second line of every dialog of a personal todo: nobody to tell, no inbox item. */
+export const PERSONAL_LINE = '개인 할일 — 알릴 곳이 없습니다.';
+
+/**
+ * The Y/N dialog of `call` (from {@link todoActionCheck}): `6번 『제목』 — …?` and what happens, one
+ * per line. Start and done tell the owner Manager; hold and resume tell nobody (2026-12-06 — the
+ * user's own record, the Manager keeps working); a personal todo has nobody to tell.
+ */
 export function todoConfirmText(todo, call) {
   const head = `${todoName(todo)} — `;
-  const tell = `담당 Manager(${todo.owner ?? ''})에게 알립니다.`;
-  if (call === 'start') return `${head}처리 시작할까요?\n담당 Manager(${todo.owner ?? ''})에게 보냅니다. 인박스 항목이 진행 중으로 바뀝니다.`;
-  if (call === 'resume') return `${head}다시 진행할까요?\n${tell}`;
-  if (call === 'hold') return `${head}보류할까요?\n${tell}`;
-  const early = todoStateLabel(todo.state) === '대기' ? '시작 전인 할일입니다 — 그래도 완료합니다.\n' : '';
-  return `${head}완료할까요?\n${early}${tell} 인박스 항목은 그대로입니다(항목 종료는 인박스 c).`;
+  const ask = { start: '처리 시작할까요?', resume: '다시 진행할까요?', hold: '보류할까요?' }[call] || '완료할까요?';
+  const early = call === 'done' && todoStateLabel(todo.state) === '대기' ? '시작 전인 할일입니다 — 그래도 완료합니다.\n' : '';
+  if (isPersonal(todo)) return `${head}${ask}\n${early}${PERSONAL_LINE}`;
+  const owner = `담당 Manager(${todo.owner ?? ''})`;
+  if (call === 'start') return `${head}${ask}\n${owner}에게 보냅니다. 인박스 항목이 진행 중으로 바뀝니다.`;
+  if (call === 'resume' || call === 'hold') return `${head}${ask}\n알리지 않습니다 — 기록만 바꾸고 ${owner}는 하던 일을 계속합니다.`;
+  return `${head}${ask}\n${early}${owner}에게 알립니다. 인박스 항목은 그대로입니다(항목 종료는 인박스 c).`;
+}
+
+/**
+ * The toast after c when the app brought a held todo back (`resumed` = its id, 자동 재개):
+ * `6번을 이어서 진행합니다` · `『제목』을 이어서 진행합니다` (no head number) · `보류했던 할일을 이어서
+ * 진행합니다` (not in `todos`, the list on screen).
+ */
+export function resumedToast(todos, id) {
+  const t = (todos || []).find((x) => x && x.id === id);
+  if (!t) return '보류했던 할일을 이어서 진행합니다';
+  const { no, rest } = titleNumber(t.title);
+  return `${no == null ? `『${rest}』` : `${no}번`}을 이어서 진행합니다`;
 }
 
 const BTN = { start: '진행 (s)', hold: '보류 (b)', done: '완료 (c)' };
