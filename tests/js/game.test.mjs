@@ -547,6 +547,18 @@ test('keys while the game is open: game keys and stray chords are consumed, app 
   assert.deepEqual(stack.handle(ev('KeyI', { ctrlKey: true, altKey: true })), { handled: false, consumed: false }, 'the app command runs');
 });
 
+test('game.js: opening drops the page selection, so IME / inserted text cannot reach a terminal underneath', () => {
+  // 12-07 check (headless Chromium, CDP Input.insertText): with DOM focus on the game box the
+  // selection stayed in xterm's helper area and the text went into its textarea (input event there)
+  // — the PTY got it. With the selection removed nothing was inserted anywhere.
+  const g = src('src/game.js');
+  const open = g.slice(g.indexOf('export function openGame('));
+  assert.ok(open.includes('    render();\n    box.focus({ preventScroll: true });\n    dropSelection();\n    return {'), 'the selection is dropped right after the box takes the focus');
+  const keep = open.slice(open.indexOf('const keepFocus = (e) => {'));
+  assert.ok(keep.slice(0, keep.indexOf('\n    };\n')).includes('dropSelection();'), 'and again whenever the focus is pulled back');
+  assert.match(g, /const dropSelection = \(\) => \{\n {2}const sel = globalThis\.getSelection && globalThis\.getSelection\(\);\n {2}if \(sel && sel\.rangeCount\) sel\.removeAllRanges\(\);\n\};/);
+});
+
 test('game.js: the overlays.js frame, the key map, a timer, and pausing by itself', () => {
   const g = src('src/game.js');
   assert.match(g, /import \{ openPanel \} from '\.\/overlays\.js';/);

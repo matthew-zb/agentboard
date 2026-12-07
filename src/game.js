@@ -42,6 +42,16 @@ export const GAME_HELP = '←→ 옮기기 · ↓ 내리기 · ↑ / x 돌리기
 const PAUSE_NOTE = { blur: '창을 떠나서 멈췄습니다', hidden: '창이 가려져서 멈췄습니다', alert: '새 일이 와서 멈췄습니다' };
 const NEXT_BOX = 4; // the next card's grid: the widest piece is 4 cells
 
+/**
+ * Drop the page selection. Focusing the game box does not move it: it stays in xterm's helper area,
+ * and text committed there (an IME, CDP Input.insertText) went into the terminal's textarea and the
+ * PTY (12-07 check). With no selection that text has nowhere to go.
+ */
+const dropSelection = () => {
+  const sel = globalThis.getSelection && globalThis.getSelection();
+  if (sel && sel.rangeCount) sel.removeAllRanges();
+};
+
 let session = null; // {close(), signals(next)} while the game is open
 
 export function gameOpen() {
@@ -232,7 +242,10 @@ export function openGame({ signals = null } = {}) {
     };
     // DOM focus stays in the game: no key or IME text can reach a terminal underneath
     const keepFocus = (e) => {
-      if (!box.contains(e.target)) box.focus({ preventScroll: true });
+      if (!box.contains(e.target)) {
+        box.focus({ preventScroll: true });
+        dropSelection();
+      }
     };
     window.addEventListener('blur', onBlur);
     document.addEventListener('visibilitychange', onVisible);
@@ -261,6 +274,7 @@ export function openGame({ signals = null } = {}) {
 
     render();
     box.focus({ preventScroll: true });
+    dropSelection();
     return {
       cancelValue: null,
       onKey(e) {
