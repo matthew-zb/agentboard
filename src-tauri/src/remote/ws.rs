@@ -59,7 +59,7 @@ pub async fn upgrade<H: StateHost>(
     if !session_ok(&ctx, &headers, &via) {
         return (StatusCode::UNAUTHORIZED, "세션이 없습니다").into_response();
     }
-    if !auth::origin_ok(&headers, &via, &ctx.settings) {
+    if !auth::origin_ok(&headers) {
         return (StatusCode::FORBIDDEN, "허용되지 않은 출처입니다").into_response();
     }
     if ctx.hub.client_count() >= MAX_CLIENTS {

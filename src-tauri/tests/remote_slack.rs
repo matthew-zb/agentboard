@@ -111,7 +111,7 @@ fn runner_passes_the_argument_list_untouched() {
     std::fs::write(&png, b"not really a png").unwrap();
     let png_s = png.to_str().unwrap();
     // characters a shell would act on, quotes, spaces, Hangul: all must arrive as given
-    let comment = r#"AgentBoard 원격 접속 켜짐 — https://pc.tn.ts.net · 12:34 & echo hi | more ^ "q" %PATH%"#;
+    let comment = r#"AgentBoard 원격 접속 켜짐 — http://127.0.0.1:47616 · 12:34 & echo hi | more ^ "q" %PATH%"#;
     let args = ["slack", "files", "upload", "--workspace", "fakeok", "--channel", "#me", "--file", png_s, "--title", "AgentBoard 원격 로그인 QR", "--comment", comment];
     let r = ProcessRunner.run(&me(), &os(&args), Duration::from_secs(20));
     assert_eq!(r, RunOutcome::Ok);
@@ -166,7 +166,7 @@ const TOKEN: &str = "5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5ee
 /// The plan for this executable as holla (a real absolute `.exe`: `check` passes).
 fn plan_for(workspace: &str) -> Plan {
     let s = RemoteSettings {
-        ts_host: "pc.tn.ts.net".into(),
+        tunnel_port: Some(47616),
         slack: Some(SlackSettings { enabled: true, holla: me().to_string_lossy().into_owned(), workspace: workspace.into(), channel: "D012AB".into() }),
         ..Default::default()
     };
@@ -193,10 +193,10 @@ fn notice_end_to_end_ok() {
     assert_eq!(seen[1..7], ["--workspace", "fakeok", "--channel", "D012AB", "--file", seen[6].as_str()]);
     assert!(!seen[6].contains('\\') && seen[6].rsplit('/').next().unwrap().starts_with(slack::TMP_PREFIX), "{}", seen[6]);
     assert_eq!(seen[7..9], ["--title", slack::TITLE]);
-    assert!(seen[10].starts_with("AgentBoard 원격 접속 켜짐 — https://pc.tn.ts.net · "), "{}", seen[10]);
+    assert!(seen[10].starts_with("AgentBoard 원격 접속 켜짐 — http://127.0.0.1:47616 · "), "{}", seen[10]);
     assert!(seen.iter().all(|a| !a.contains(TOKEN) && !a.contains("#t=")), "{seen:?}");
     let png = std::fs::read(d.path().join("seen.png")).unwrap();
-    assert_eq!(read_qr(&png), vec![format!("https://pc.tn.ts.net/#t={TOKEN}")]);
+    assert_eq!(read_qr(&png), vec![format!("http://127.0.0.1:47616/#t={TOKEN}")]);
     assert!(leftovers(d.path()).is_empty());
 }
 
@@ -205,7 +205,7 @@ fn notice_end_to_end_failure_hides_token_and_path() {
     let n = slack::send(&plan_for("fakefail"), &ProcessRunner, d.path(), slack::TIMEOUT).unwrap();
     assert!(!n.ok);
     assert!(n.text.starts_with("슬랙 알림 실패: holla 종료 코드 2 — upload failed: channel_not_found"), "{}", n.text);
-    assert!(n.text.contains("while sending https://pc.tn.ts.net/#t=<토큰>"), "the fake echoed the QR: {}", n.text);
+    assert!(n.text.contains("while sending http://127.0.0.1:47616/#t=<토큰>"), "the fake echoed the QR: {}", n.text);
     assert!(!n.text.contains(TOKEN), "{}", n.text);
     assert!(!n.text.contains(&d.path().to_string_lossy().into_owned()), "{}", n.text);
     assert!(leftovers(d.path()).is_empty());

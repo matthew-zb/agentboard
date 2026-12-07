@@ -40,8 +40,8 @@ test('reconnect refresh: every list re-reads, each document/memo pane reloads', 
 // ---- this PC (remote F6): palette, status bar flag, info lines
 import { remotePaletteItems, remoteFlags, remoteInfoLines } from '../../src/remote-logic.js';
 
-const off = { on: false, port: 47615, localUrl: 'http://127.0.0.1:47615', tsUrl: null, allowedLogins: [], clients: [], inputAt: null, error: null, settingsPath: 'C:\\a\\remote.json' };
-const on = { ...off, on: true, tsUrl: 'https://pc.tn.ts.net', allowedLogins: ['me@example.com'], clients: [{ id: 1, login: 'me@example.com', since: '2026-11-30T20:00:00+09:00' }, { id: 2, login: null, since: '2026-11-30T20:01:00+09:00' }], inputAt: '2026-11-30T20:02:00+09:00' };
+const off = { on: false, port: 47615, localUrl: 'http://127.0.0.1:47615', clients: [], inputAt: null, error: null, settingsPath: 'C:\\a\\remote.json' };
+const on = { ...off, on: true, clients: [{ id: 1, login: null, since: '2026-11-30T20:00:00+09:00', via: 'tunnel' }, { id: 2, login: null, since: '2026-11-30T20:01:00+09:00', via: 'local' }], inputAt: '2026-11-30T20:02:00+09:00' };
 
 test('palette: on/off by state, info and token reset always', () => {
   assert.deepEqual(remotePaletteItems(off).map((i) => [i.label, i.hint, i.action.op]), [
@@ -51,27 +51,29 @@ test('palette: on/off by state, info and token reset always', () => {
   assert.deepEqual(remotePaletteItems(null), [], 'unknown state (remote browser): nothing');
 });
 
-test('status bar: nothing when off; on, count, logins, input for 3 s', () => {
+test('status bar: nothing when off; on, count, clients, input for 3 s', () => {
   assert.equal(remoteFlags(off, Date.now()), null);
   const t = Date.parse(on.inputAt);
   assert.deepEqual(remoteFlags({ ...on, clients: [] }, t + 10_000), { text: '원격 켜짐', title: '접속 없음', input: false });
   const f = remoteFlags(on, t + 1000);
   assert.equal(f.text, '원격 2 · 원격 입력 중');
   assert.equal(f.input, true);
-  assert.match(f.title, /me@example\.com/);
+  assert.match(f.title, /SSH 터널/);
   assert.match(f.title, /이 PC\(127\.0\.0\.1\)/);
   assert.equal(remoteFlags(on, t + 3001).text, '원격 2');
 });
 
-test('info lines name what to fix when Tailscale access cannot work', () => {
-  const lines = remoteInfoLines({ ...off, tsUrl: null, allowedLogins: [] });
+test('info lines: state, this PC and tunnel addresses, settings file — no Tailscale lines (plan 261207)', () => {
+  const lines = remoteInfoLines({ ...off, tunnelUrl: null });
   assert.ok(lines.some((l) => l.includes('꺼짐')));
-  assert.ok(lines.some((l) => l.includes('tsHost') && l.includes('비어')));
-  assert.ok(lines.some((l) => l.includes('허용 계정') && l.includes('모두 거부')));
   assert.ok(lines.some((l) => l.includes('C:\\a\\remote.json')));
-  const l2 = remoteInfoLines(on);
-  assert.ok(l2.some((l) => l.includes('https://pc.tn.ts.net')));
+  const l2 = remoteInfoLines({ ...on, tunnelUrl: 'http://127.0.0.1:47616' });
   assert.ok(l2.some((l) => l.includes('http://127.0.0.1:47615')));
+  assert.ok(l2.some((l) => l.includes('http://127.0.0.1:47616')));
+  for (const l of [...lines, ...l2]) assert.ok(!/tailscale|tsHost|허용 계정/i.test(l), l);
+  // fields an older backend sent are not shown either
+  const old = remoteInfoLines({ ...on, tsUrl: 'https://pc.tn.ts.net', allowedLogins: ['me@example.com'] });
+  assert.ok(!/ts\.net|me@example\.com|tailscale/i.test(old.join('\n')), old.join('\n'));
   assert.ok(!l2.join('\n').match(/[0-9a-f]{64}/), 'the token is never in these lines');
   assert.ok(remoteInfoLines({ ...off, error: '포트 47615를 열 수 없습니다 — x' }).some((l) => l.includes('포트 47615')));
 });
@@ -183,27 +185,27 @@ test('remoteStartOnToast: says what happens at the next app start', () => {
 // ---- 터널 전용 포트 — 출처 표시 (plan/261204 §4.4): ClientInfo.via, tunnelUrl, inputFrom
 import { clientName } from '../../src/remote-logic.js';
 
-test('clientName: by where the client came in; older backends (no via) keep the login rule', () => {
+test('clientName: by where the client came in; a source this build does not know (an old "tailnet") as written', () => {
   assert.equal(clientName({ via: 'tunnel', login: null }), 'SSH 터널');
   assert.equal(clientName({ via: 'tunnel', login: 'x@example.com' }), 'SSH 터널');
   assert.equal(clientName({ via: 'local', login: null }), '이 PC(127.0.0.1)');
-  assert.equal(clientName({ via: 'tailnet', login: 'me@example.com' }), 'me@example.com');
-  assert.equal(clientName({ via: 'tailnet', login: null }), '이 PC(127.0.0.1)', 'no login: the rule as before');
-  assert.equal(clientName({ login: 'me@example.com' }), 'me@example.com');
+  assert.equal(clientName({ via: 'tailnet', login: 'me@example.com' }), 'tailnet', 'Tailscale was removed (plan 261207)');
+  assert.equal(clientName({ via: 'tailnet', login: null }), 'tailnet');
+  assert.equal(clientName({ login: 'me@example.com' }), '이 PC(127.0.0.1)', 'no via: this PC (a login came only from Tailscale)');
   assert.equal(clientName({ login: null }), '이 PC(127.0.0.1)');
+  assert.equal(clientName(null), '이 PC(127.0.0.1)');
 });
 
 const viaClients = [
   { id: 1, login: null, since: '2026-12-04T07:40:00+09:00', via: 'tunnel' },
   { id: 2, login: null, since: '2026-12-04T07:41:00+09:00', via: 'local' },
-  { id: 3, login: 'me@example.com', since: '2026-12-04T07:42:00+09:00', via: 'tailnet' },
 ];
 
 test('status bar title and info lines name each client the same way', () => {
   const st = { ...on, clients: viaClients };
-  assert.equal(remoteFlags(st, Date.parse(on.inputAt) + 10_000).title, 'SSH 터널 · 07:40\n이 PC(127.0.0.1) · 07:41\nme@example.com · 07:42');
+  assert.equal(remoteFlags(st, Date.parse(on.inputAt) + 10_000).title, 'SSH 터널 · 07:40\n이 PC(127.0.0.1) · 07:41');
   assert.deepEqual(remoteInfoLines(st).filter((l) => l.startsWith('접속:')), [
-    '접속: SSH 터널 · 2026-12-04T07:40:00+09:00', '접속: 이 PC(127.0.0.1) · 2026-12-04T07:41:00+09:00', '접속: me@example.com · 2026-12-04T07:42:00+09:00',
+    '접속: SSH 터널 · 2026-12-04T07:40:00+09:00', '접속: 이 PC(127.0.0.1) · 2026-12-04T07:41:00+09:00',
   ]);
 });
 
@@ -219,7 +221,6 @@ test('info lines: tunnel-only address right after this PC address; none from an 
 test('status bar: 「원격 입력 중」 names where the last remote input came from', () => {
   const t = Date.parse(on.inputAt);
   assert.equal(remoteFlags({ ...on, inputFrom: { via: 'tunnel', login: null } }, t + 1000).text, '원격 2 · 원격 입력 중 · SSH 터널');
-  assert.equal(remoteFlags({ ...on, inputFrom: { via: 'tailnet', login: 'me@example.com' } }, t + 1000).text, '원격 2 · 원격 입력 중 · me@example.com');
   assert.equal(remoteFlags({ ...on, inputFrom: { via: 'local', login: null }, tunnel: { state: 'error', message: 'x' } }, t + 1000).text, '원격 2 · 터널 오류 · 원격 입력 중 · 이 PC(127.0.0.1)');
   assert.equal(remoteFlags({ ...on, inputFrom: null }, t + 1000).text, '원격 2 · 원격 입력 중');
   assert.equal(remoteFlags({ ...on, inputFrom: { via: 'tunnel', login: null } }, t + 3001).text, '원격 2', 'after 3 s: no input words, no source');
@@ -237,16 +238,21 @@ test('inputLogLines: head line, then one line per entry (time span, source, pane
   const lines = inputLogLines([
     entry({ last: '2026-12-04T07:43:10+09:00', source: 'tunnel', pane: 'p3', paneName: '작업 1/manager', count: 12 }),
     entry({ first: '2026-12-04T07:44:00+09:00', last: '2026-12-04T07:44:00+09:00', source: 'local', pane: 'p9', paneName: '인박스', kind: 'command', command: 'inbox_confirm_done' }),
-    entry({ source: 'tailnet', login: 'me@example.com', pane: 'p7', kind: 'command', command: 'todo_set', count: 3 }),
+    entry({ source: 'tunnel', pane: 'p7', kind: 'command', command: 'todo_set', count: 3 }),
     entry({ first: '2026-12-04T07:45:05+09:00', last: '2026-12-04T07:45:50+09:00', source: 'app', count: 2 }),
   ]);
   assert.deepEqual(lines, [
     '최근 입력',
     '07:41~07:43 · SSH 터널 · 작업 1/manager · 입력 12회',
     '07:44 · 이 PC(127.0.0.1) · 인박스 · 명령:inbox_confirm_done',
-    '07:41 · me@example.com · p7 · 명령:todo_set 3회',
+    '07:41 · SSH 터널 · p7 · 명령:todo_set 3회',
     '07:45 · 앱 창 · 입력 2회',
   ]);
+});
+
+test('inputLogLines: an old "tailnet" source (Tailscale removed, plan 261207 §4.3) shows as written, no error', () => {
+  const lines = inputLogLines([entry({ source: 'tailnet', login: 'me@example.com', pane: 'p7', kind: 'command', command: 'todo_set', count: 3 })]);
+  assert.deepEqual(lines, ['최근 입력', '07:41 · tailnet · p7 · 명령:todo_set 3회']);
 });
 
 test('inputLogLines: empty → one line; at most n entries (default 20), in the given order', () => {
@@ -271,11 +277,13 @@ test('inputLogLines: only the known fields reach the lines (no input text, no ar
 // ---- phone login QR (remote F7)
 import { qrPayload } from '../../src/remote-logic.js';
 
-test('QR payload: Tailscale URL + token fragment, none without tsUrl', () => {
+test('QR payload: SSH tunnel address + token fragment (plan 261207 B1), none without tunnelUrl', () => {
   const t = 'b'.repeat(64);
-  assert.equal(qrPayload({ tsUrl: 'https://pc.tn.ts.net' }, t), `https://pc.tn.ts.net/#t=${t}`);
-  assert.equal(qrPayload({ tsUrl: null }, t), null, 'a phone cannot reach 127.0.0.1');
-  assert.equal(qrPayload({ tsUrl: 'https://pc.tn.ts.net' }, ''), null);
+  assert.equal(qrPayload({ tunnelUrl: 'http://127.0.0.1:47616' }, t), `http://127.0.0.1:47616/#t=${t}`);
+  assert.equal(qrPayload({ tunnelUrl: null }, t), null, 'no tunnel port: no QR');
+  assert.equal(qrPayload({ localUrl: 'http://127.0.0.1:47615' }, t), null, "never this PC's own port");
+  assert.equal(qrPayload({ tsUrl: 'https://pc.tn.ts.net' }, t), null, 'never the old Tailscale address');
+  assert.equal(qrPayload({ tunnelUrl: 'http://127.0.0.1:47616' }, ''), null);
   assert.equal(qrPayload(null, t), null);
 });
 
@@ -283,7 +291,7 @@ test('QR payload matches the shared login-URL cases (same file as the Rust Slack
   const { readFileSync } = await import('node:fs');
   const v = JSON.parse(readFileSync(new URL('../fixtures/remote-login-url.json', import.meta.url), 'utf8'));
   assert.ok(v.cases.length >= 2);
-  for (const c of v.cases) assert.equal(qrPayload({ tsUrl: c.tsUrl }, c.token), c.url, c.tsHost);
+  for (const c of v.cases) assert.equal(qrPayload({ tunnelUrl: c.tunnelUrl }, c.token), c.url, String(c.tunnelPort));
 });
 
 import { remoteNoticeToast } from '../../src/remote-logic.js';

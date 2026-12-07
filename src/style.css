@@ -1,5 +1,5 @@
 /* B 「차분한 IDE」 (plan 261206_UI시안 §5): graphite (dark) / off-white (light) neutrals, line icons
-   (icons.js), one focus cue (the pane header's 2px underline), the A tidy-up (spacing 4·8·12,
+   (icons.js), one focus cue (the pane header's 2px underline, in --focus magenta), the A tidy-up (spacing 4·8·12,
    radius 6 / small 4, text 11·12·13, one badge shape, key hints in the UI font). Every colour is a
    token here: the dark values in :root, the light ones in :root[data-theme="light"]. */
 :root {
@@ -13,6 +13,9 @@
   --faint: #5c616b;
   --accent: #78a0f0;
   --accent-soft: rgba(120, 160, 240, 0.14);
+  /* the focus cues (plan 261207_포커스표시_마젠타): tab / pane-header underline, sidebar current tab */
+  --focus: #e070e0;
+  --focus-soft: rgba(224, 112, 224, 0.14);
   --warn: #e3b25a;
   --bad: #e07070;
   --ok: #73c391;
@@ -62,6 +65,10 @@
   --find-cur: #f5c542;
   --find-cur-text: #000000;
   --qr-bg: #ffffff;
+  /* the full-screen figure viewer's backdrop (plan 261207_문서미리보기 §2 B): b flips between the
+     two, the same in both themes (transparent pictures, black or white lines) */
+  --fig-bg-dark: #101114;
+  --fig-bg-light: #ffffff;
   /* sidebar clock (plan 261206_사이드바시계 K9·K11): a card one step lighter than the sidebar; the
      date a little lighter than --muted so it keeps 4.5:1 on the card (lead decision); only the
      weekend weekday is coloured */
@@ -74,6 +81,19 @@
   --scroll-thumb: #474b54;
   --scroll-track: transparent;
   --scroll-thumb-dark: #474b54;
+  /* 쉬는 시간 게임 「백로그」 (plan 261207_블록낙하퍼즐 §1): the board, its empty cells and the four
+     card tones (green · orange · blue · gray — the app's state colours), a strip and a soft fill each */
+  --game-board: #141518;
+  --game-empty: #1e1f23;
+  --game-ok: #73c391;
+  --game-ok-fill: rgba(115, 195, 145, 0.3);
+  --game-warn: #e8a256;
+  --game-warn-fill: rgba(232, 162, 86, 0.3);
+  --game-info: #78a0f0;
+  --game-info-fill: rgba(120, 160, 240, 0.3);
+  --game-idle: #9a9fa8;
+  --game-idle-fill: rgba(154, 159, 168, 0.26);
+  --game-veil: rgba(20, 21, 24, 0.82);
   /* terminal area: follows <html data-term-theme>, not data-theme (the dark terminal here) —
      the same graphite as the panes (ui-prefs-logic TERM.dark) */
   --term-bg: #18191c;
@@ -91,6 +111,8 @@
   --faint: #9a9da3;
   --accent: #3565c9;
   --accent-soft: rgba(53, 101, 201, 0.1);
+  --focus: #b02a9e;
+  --focus-soft: rgba(176, 42, 158, 0.1);
   --warn: #8a5a00;
   --bad: #c0392b;
   --ok: #2f7d4a;
@@ -136,6 +158,8 @@
   --find-cur: #f5c542;
   --find-cur-text: #000000;
   --qr-bg: #ffffff;
+  --fig-bg-dark: #101114;
+  --fig-bg-light: #ffffff;
   --clock-card: var(--bg);
   --clock-date: var(--muted);
   --dow-sat: var(--accent);
@@ -143,6 +167,17 @@
   --scroll-thumb: #c4c5c0;
   --scroll-track: transparent;
   --scroll-thumb-dark: #474b54;
+  --game-board: #eeeeeb;
+  --game-empty: #f9f9f7;
+  --game-ok: #2f7d4a;
+  --game-ok-fill: rgba(47, 125, 74, 0.2);
+  --game-warn: #b8610a;
+  --game-warn-fill: rgba(184, 97, 10, 0.2);
+  --game-info: #3565c9;
+  --game-info-fill: rgba(53, 101, 201, 0.2);
+  --game-idle: #80848b;
+  --game-idle-fill: rgba(128, 132, 139, 0.22);
+  --game-veil: rgba(251, 251, 250, 0.88);
 }
 
 /* data-term-theme="light" (TERMINAL_FOLLOWS_THEME, ui-prefs-logic.js): the terminal area goes light too */
@@ -208,7 +243,7 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .tab { display: flex; align-items: center; gap: 6px; padding: 0 var(--s3); cursor: pointer; color: var(--muted); white-space: nowrap; }
 .tab:hover { color: var(--text); }
 .tab.active { color: var(--text); box-shadow: inset 0 -2px 0 var(--line-strong); }
-.tabbar.focused .tab.active { box-shadow: inset 0 -2px 0 var(--accent); }
+.tabbar.focused .tab.active { box-shadow: inset 0 -2px 0 var(--focus); }
 /* a group without the focus: only the names dim — its ⚠, ✓N and 「결정 N」 stay as they are */
 .tabbar.dim .tab-name { opacity: 0.65; }
 .tab-icon { display: inline-flex; color: var(--accent); font-size: 10px; }
@@ -244,7 +279,7 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 /* 300ms location highlight after a tab/group switch (focus.js flash) */
 .pane.flash { box-shadow: inset 0 0 0 2px var(--flash), inset 0 0 0 4px var(--flash-glow); }
 .pane-header { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; height: 26px; box-sizing: border-box; padding: 0 var(--s1) 0 10px; background: var(--bg); border-bottom: 1px solid var(--line); font-size: var(--fs); user-select: none; white-space: nowrap; overflow: hidden; }
-.pane.focused .pane-header { box-shadow: inset 0 -2px 0 var(--accent); }
+.pane.focused .pane-header { box-shadow: inset 0 -2px 0 var(--focus); }
 .pane-name { font-weight: 600; color: var(--muted); }
 .pane.focused .pane-name { color: var(--text); }
 .pane-profile { color: var(--faint); font-size: var(--fs-s); }
@@ -254,6 +289,8 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .pane-status.starting { color: var(--accent); }
 .pane-status.failed { color: var(--bad); }
 .pane-warn { display: inline-flex; color: var(--warn); cursor: help; }
+/* ◐: its Claude started with the other theme (plan 261207 A); the tooltip says ⟳ fixes it */
+.pane-theme-mark { flex-shrink: 0; color: var(--warn); font-size: var(--fs-s); cursor: help; }
 .spacer { flex: 1; }
 .pane-btn { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; width: 22px; height: 20px; padding: 0; background: none; border: none; border-radius: var(--r-sm); color: var(--faint); font-size: var(--fs-l); cursor: pointer; }
 .pane-btn:hover { color: var(--text); background: var(--chrome-2); }
@@ -280,6 +317,7 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .flag.focus-mode { color: var(--warn); font-weight: 600; cursor: help; }
 .flag.sync { color: var(--accent); background: var(--accent-soft); font-weight: 600; }
 .flag.errors { color: var(--warn); cursor: pointer; }
+.flag.claude-theme { color: var(--warn); cursor: pointer; } /* click: restart the idle ones (plan 261207 A) */
 .flag.env { color: var(--muted); cursor: help; }
 .flag.env.env-error { color: var(--env-error); font-weight: 600; }
 .flag.remote-conn { color: var(--bad); font-weight: 600; cursor: help; }
@@ -307,7 +345,7 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .tree-group.mark { color: var(--muted); }
 .tree-tab, .tree-pane { cursor: pointer; }
 .tree-tab { color: var(--muted); font-weight: 600; }
-.tree-tab.mark { color: var(--text); background: var(--accent-soft); }
+.tree-tab.mark { color: var(--text); background: var(--focus-soft); }
 .tree-pane { color: var(--text); }
 .tree-tab:hover, .tree-pane:hover { background: var(--chrome-2); }
 /* 「하는 일」 under an agent pane's name: dim, indented, one line cut with 「…」 (title = all) */
@@ -353,6 +391,35 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .pick-target { position: absolute; box-sizing: border-box; border: 2px dashed var(--accent); background: var(--pick-bg); display: flex; align-items: center; justify-content: center; }
 .pick-label { min-width: 72px; padding: 0 22px; text-align: center; font-size: 56px; font-weight: 700; line-height: 1.35; color: var(--pick-label); background: var(--pick-label-bg); border-radius: 10px; box-shadow: 0 6px 20px var(--pick-shadow); }
 .pick-help { position: absolute; left: 50%; bottom: 34px; transform: translateX(-50%); padding: var(--s1) var(--s3); background: var(--chrome-2); border: 1px solid var(--line); border-radius: var(--r); color: var(--muted); font-size: var(--fs); white-space: nowrap; }
+
+/* 쉬는 시간 게임 「백로그」 (game.js, plan 261207_블록낙하퍼즐): the board of rounded to-do cards (a
+   tone strip on the left like .todo-card, a soft fill), the next card and the numbers beside it,
+   one key line under it. Text only — no logo, no sound. */
+.ov-box.game-box { --game-cell: clamp(12px, calc((76vh - 120px) / 18), 28px); width: auto; max-width: 96vw; max-height: 86vh; padding: 0 var(--s3) var(--s3); }
+.game-head { display: flex; align-items: baseline; gap: var(--s3); padding: 10px 0 var(--s2); min-width: 0; }
+.game-title { flex: none; color: var(--text); font-weight: 600; }
+.game-alert { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--st-attn); font-size: var(--fs); }
+.game-alert[hidden] { display: none; }
+.game-main { display: flex; gap: var(--s3); align-items: flex-start; }
+.game-well { position: relative; flex: none; padding: 3px; background: var(--game-board); border: 1px solid var(--line-strong); border-radius: var(--r); }
+.game-grid { display: grid; grid-template-columns: repeat(12, var(--game-cell)); grid-auto-rows: var(--game-cell); gap: 2px; }
+.game-next { display: grid; grid-template-columns: repeat(4, calc(var(--game-cell) * 0.75)); grid-auto-rows: calc(var(--game-cell) * 0.75); gap: 2px; margin: var(--s1) 0 var(--s3); padding: 3px; background: var(--game-board); border: 1px solid var(--line); border-radius: var(--r); }
+.game-cell { box-sizing: border-box; border-radius: var(--r-sm); background: var(--game-empty); }
+.game-cell.t-ok { background: var(--game-ok-fill); box-shadow: inset 3px 0 0 var(--game-ok), inset 0 0 0 1px var(--game-ok); }
+.game-cell.t-warn { background: var(--game-warn-fill); box-shadow: inset 3px 0 0 var(--game-warn), inset 0 0 0 1px var(--game-warn); }
+.game-cell.t-info { background: var(--game-info-fill); box-shadow: inset 3px 0 0 var(--game-info), inset 0 0 0 1px var(--game-info); }
+.game-cell.t-idle { background: var(--game-idle-fill); box-shadow: inset 3px 0 0 var(--game-idle), inset 0 0 0 1px var(--game-idle); }
+.game-side { display: flex; flex-direction: column; min-width: 96px; }
+.game-stat { display: flex; justify-content: space-between; gap: var(--s2); padding: 2px 0; }
+.game-stat-label { color: var(--muted); font-size: var(--fs); }
+.game-stat-value { color: var(--text); font-variant-numeric: tabular-nums; }
+.game-veil { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--s2); padding: var(--s3); background: var(--game-veil); border-radius: var(--r); text-align: center; }
+.game-veil[hidden] { display: none; }
+.game-veil-title { color: var(--text); font-size: var(--fs-l); font-weight: 600; }
+.game-veil-note { color: var(--muted); font-size: var(--fs); }
+.game-scores { margin: 0; padding-left: 1.6em; color: var(--text); font-size: var(--fs); text-align: left; font-variant-numeric: tabular-nums; }
+.game-scores li.mine { color: var(--accent); font-weight: 600; }
+.game-help { padding-top: var(--s2); color: var(--muted); font-size: var(--fs-s); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* toasts: above the status bar */
 #toasts { position: fixed; right: var(--s3); bottom: 30px; z-index: 60; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; max-width: min(640px, 80vw); pointer-events: none; }
@@ -507,6 +574,8 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .memo-body { flex: 1; min-height: 0; overflow: auto; contain: layout paint; position: relative; }
 .memo.editing .memo-body { overflow: hidden; }
 .memo .markdown-body { max-width: none; padding: var(--s2) var(--s3) 16px; font-size: var(--fs-l); }
+/* the memo keeps its own sizes: the document text size (--doc-font) is the document panes' only */
+.memo .markdown-body pre code { font-size: 12.5px; }
 .memo-edit { display: block; box-sizing: border-box; width: 100%; height: 100%; margin: 0; padding: var(--s2) var(--s3); resize: none; border: 0; outline: none; background: var(--bg); color: var(--text); font: 13px/1.5 Consolas, "Malgun Gothic", monospace; }
 .memo-empty { padding: var(--s3); color: var(--muted); }
 .memo-error { padding: var(--s3) var(--s3) 0; color: var(--bad); }
@@ -576,7 +645,12 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .doc-bar { display: flex; gap: 10px; align-items: center; min-height: 26px; box-sizing: border-box; padding: 0 10px; background: var(--bg); border-bottom: 1px solid var(--line); font-size: var(--fs-s); color: var(--muted); white-space: nowrap; overflow: hidden; }
 .doc-path { font-family: Consolas, "Malgun Gothic", monospace; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .doc-find { color: var(--warn); }
-.doc-hint { margin-left: auto; font-family: var(--hint-font); color: var(--faint); }
+.doc-hint { margin-left: auto; font-family: var(--hint-font); color: var(--faint); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* A− 14 A+ at the right end (plan 261207_문서미리보기 §2 A): the hint is cut first, never these */
+.doc-font { flex: none; display: inline-flex; align-items: center; gap: 0; }
+.doc-font-btn { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 20px; padding: 0 var(--s1); background: none; color: var(--muted); border: 0; border-radius: var(--r-sm); font: inherit; line-height: 16px; cursor: pointer; }
+.doc-font-btn:hover { color: var(--text); background: var(--chrome-2); }
+.doc-font-btn.num { min-width: 22px; font-variant-numeric: tabular-nums; }
 /* contain: paint keeps any positioned content (even fixed) inside the document area */
 .doc-body { flex: 1; min-height: 0; overflow: auto; contain: layout paint; position: relative; }
 .doc-missing { padding: 24px; color: var(--muted); }
@@ -587,7 +661,7 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .doc-image-mode img.doc-image { display: block; min-width: 0; min-height: 0; max-width: 100%; max-height: 100%; object-fit: contain; }
 .doc-error { color: var(--bad); font-size: var(--fs); }
 
-.markdown-body { max-width: 980px; margin: 0 auto; padding: 16px 28px 48px; font-size: 14px; line-height: 1.6; color: var(--text); user-select: text; word-wrap: break-word; }
+.markdown-body { max-width: 980px; margin: 0 auto; padding: 16px 28px 48px; font-size: var(--doc-font, 14px); line-height: 1.6; color: var(--text); user-select: text; word-wrap: break-word; }
 .markdown-body h1, .markdown-body h2 { border-bottom: 1px solid var(--line); padding-bottom: .3em; }
 .markdown-body h1 { font-size: 1.8em; } .markdown-body h2 { font-size: 1.45em; } .markdown-body h3 { font-size: 1.2em; }
 .markdown-body h1, .markdown-body h2, .markdown-body h3, .markdown-body h4, .markdown-body h5, .markdown-body h6 { margin: 1.2em 0 .5em; line-height: 1.3; }
@@ -597,10 +671,10 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .markdown-body code { font-family: Consolas, "Cascadia Mono", "Malgun Gothic", monospace; font-size: .9em; background: var(--code-bg); padding: .1em .35em; border-radius: var(--r-sm); }
 .markdown-body pre { background: var(--pre-bg); border: 1px solid var(--line); border-radius: var(--r); padding: 10px var(--s3); overflow: auto; line-height: 1.45; }
 .markdown-body pre:has(> code.hljs) { background: var(--hljs-pre-bg); color-scheme: dark; scrollbar-color: var(--scroll-thumb-dark) var(--scroll-track); }
-.markdown-body pre code { background: none; padding: 0; font-size: 12.5px; }
+.markdown-body pre code { background: none; padding: 0; font-size: .9em; }
 .markdown-body pre.mermaid-src { color: var(--muted); }
 /* a .txt document: shown as is, long log lines wrap */
-.markdown-body pre.doc-txt { white-space: pre-wrap; overflow-wrap: anywhere; font-family: Consolas, "Malgun Gothic", monospace; font-size: 12.5px; }
+.markdown-body pre.doc-txt { white-space: pre-wrap; overflow-wrap: anywhere; font-family: Consolas, "Malgun Gothic", monospace; font-size: .9em; }
 .markdown-body blockquote { margin: 0; padding: 0 1em; color: var(--quote); border-left: 3px solid var(--line-strong); }
 .markdown-body table { border-collapse: collapse; margin: .8em 0; display: block; overflow: auto; }
 .markdown-body th, .markdown-body td { border: 1px solid var(--line); padding: var(--s1) 10px; }
@@ -613,8 +687,38 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .markdown-body li > input[type="checkbox"] { margin-right: .4em; }
 .markdown-body .mermaid { margin: .8em 0; text-align: center; }
 .markdown-body .katex-display { overflow-x: auto; overflow-y: hidden; }
+/* ⛶ over the picture / diagram under the mouse (docview.js): a click or v opens the viewer */
+.doc-fig-btn { position: absolute; z-index: 2; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 24px; padding: 0; background: var(--chrome); color: var(--muted); border: 1px solid var(--line-strong); border-radius: var(--r-sm); box-shadow: 0 2px 6px var(--shadow); cursor: pointer; }
+.doc-fig-btn:hover { color: var(--text); background: var(--chrome-2); }
 ::highlight(doc-find) { background-color: var(--find); }
 ::highlight(doc-find-cur) { background-color: var(--find-cur); color: var(--find-cur-text); }
+
+/* ---- 그림·다이어그램 전체 화면 (figview.js, plan 261207_문서미리보기 §2 B): over the whole window,
+   the tab bar and the status bar too (B1 a); the figure drawn at its zoomed size (an SVG stays sharp) ---- */
+.fig-view { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; background: var(--bg); color: var(--text); outline: none; }
+.fig-bar { flex: 0 0 auto; display: flex; align-items: center; gap: var(--s2); min-height: 32px; box-sizing: border-box; padding: 0 var(--s1) 0 var(--s3); background: var(--chrome); border-bottom: 1px solid var(--line); font-size: var(--fs); white-space: nowrap; overflow: hidden; user-select: none; }
+.fig-name { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.fig-zoom { flex: none; min-width: 3.5em; color: var(--muted); font-variant-numeric: tabular-nums; }
+.fig-nav, .fig-tools { flex: none; display: inline-flex; align-items: center; gap: 2px; }
+.fig-count { padding: 0 var(--s1); color: var(--muted); font-variant-numeric: tabular-nums; }
+.fig-hint { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: right; color: var(--faint); font-family: var(--hint-font); }
+.fig-btn { flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 28px; height: 24px; padding: 0 var(--s1); background: none; color: var(--muted); border: 1px solid transparent; border-radius: var(--r-sm); font: inherit; cursor: pointer; }
+.fig-btn:hover { color: var(--text); background: var(--chrome-2); }
+.fig-btn.close { margin-left: var(--s1); }
+.fig-stage { flex: 1; min-height: 0; position: relative; overflow: hidden; cursor: grab; touch-action: pinch-zoom; }
+.fig-stage.dragging { cursor: grabbing; }
+.fig-stage[data-bg="light"] { background: var(--fig-bg-light); }
+.fig-stage[data-bg="dark"] { background: var(--fig-bg-dark); }
+.fig-item { position: absolute; left: 0; top: 0; }
+.fig-item > img, .fig-item > svg { display: block; width: 100%; height: 100%; user-select: none; -webkit-user-drag: none; }
+.fig-msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: var(--s3); color: var(--muted); pointer-events: none; white-space: pre-wrap; text-align: center; }
+@media (max-width: 600px) {
+  /* the phone (B4 a): bigger buttons under a finger, no key hints */
+  .fig-bar { min-height: 40px; gap: var(--s1); }
+  .fig-btn { min-width: 36px; height: 32px; }
+  .fig-hint { display: none; }
+  .fig-btn.close { margin-left: auto; }
+}
 
 /* ---- status bar buttons (plan 261202 상태바버튼): cells at the right end ---- */
 .status-path, .status-attn, .status-flags { min-width: 0; overflow: hidden; text-overflow: ellipsis; }

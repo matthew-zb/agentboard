@@ -44,6 +44,32 @@ test('the dark values of the ten base tokens are the B graphite (plan 261206_UI�
   for (const [k, v] of Object.entries(was)) assert.equal(value(root, k), v, k);
 });
 
+// plan 261207_포커스표시_마젠타 (M1 a · M2 a): the "where you are" cues — the focused group's active tab
+// underline (F1), the focused pane's header underline (F2), the sidebar's current tab (F3) — use their
+// own magenta token; --accent (buttons, links, badges, rows picked inside an applet) stays blue.
+test('the focus cues are magenta (--focus), the accent stays blue', () => {
+  const want = {
+    ':root': { '--focus': '#e070e0', '--focus-soft': 'rgba(224, 112, 224, 0.14)' },
+    ':root[data-theme="light"]': { '--focus': '#b02a9e', '--focus-soft': 'rgba(176, 42, 158, 0.1)' },
+  };
+  for (const [sel, toks] of Object.entries(want)) {
+    const b = block(sel);
+    for (const [k, v] of Object.entries(toks)) assert.equal(value(b, k), v, `${sel} ${k}`);
+    assert.notEqual(value(b, '--focus'), value(b, '--accent'), `${sel} --focus is not --accent`);
+  }
+  assert.match(block('.tabbar.focused .tab.active'), /box-shadow:\s*inset 0 -2px 0 var\(--focus\)/, 'F1');
+  assert.match(block('.pane.focused .pane-header'), /box-shadow:\s*inset 0 -2px 0 var\(--focus\)/, 'F2');
+  assert.match(block('.tree-tab.mark'), /background:\s*var\(--focus-soft\)/, 'F3');
+  // not focus cues: they keep the accent
+  assert.match(block('.dash-row.sel'), /var\(--accent\)/);
+  assert.match(block('.inbox-detail.active'), /var\(--accent\)/);
+  assert.match(block('.todo-side.focus'), /var\(--accent\)/);
+  assert.match(block('.ov-item.sel'), /var\(--accent-soft\)/);
+  assert.match(block('.tab-icon'), /var\(--accent\)/);
+  // a group without focus keeps the grey underline
+  assert.match(css, /^\.tab\.active \{[^}]*inset 0 -2px 0 var\(--line-strong\)/m);
+});
+
 test('the terminal area paints --term-bg: dark in :root, light only through data-term-theme', () => {
   assert.equal(value(block(':root'), '--term-bg'), value(block(':root'), '--bg'), 'the dark terminal is the UI graphite (no band under the header)');
   assert.match(block('.term-host'), /background:\s*var\(--term-bg\)/);

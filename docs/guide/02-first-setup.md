@@ -15,7 +15,7 @@ AgentBoard의 파일은 두 곳에 나뉩니다.
   - `settings.json`: [작업 루트](README.md#용어) 한 줄.
   - `workspace.json`: 앱이 저장하는 그룹·탭·창 배치(탭마다 남은 질문 `결정 N`도). 직접 고치지 않습니다.
   - `nightly.json`: [야간 정리](README.md#용어)를 마지막으로 돈 날짜.
-  - `remote.json`·`remote-token`: 원격 접속 설정·토큰([05. 원격 접속 — Tailscale](05-remote-tailscale.md)).
+  - `remote.json`·`remote-token`: 원격 접속 설정·토큰([05. 원격 접속 — SSH 터널](05-remote-ssh-tunnel.md)).
   - `run\`: [역할 창](README.md#용어)을 띄울 때 앱이 만드는 실행 파일(토큰 포함).
 - **`<작업 루트>\.agentboard`** — 업무 설정. 직접 고치는 곳입니다.
   - `config.json`: 탭·그룹·역할 설정.

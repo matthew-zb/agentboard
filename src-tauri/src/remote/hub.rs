@@ -32,19 +32,19 @@ const INPUT_EMIT_EVERY: Duration = Duration::from_secs(1);
 pub type ClientId = u64;
 pub type StatusFn = Arc<dyn Fn() + Send + Sync>;
 
-/// Where a client or an input came from (JSON `"app"` | `"local"` | `"tunnel"` | `"tailnet"`):
-/// this PC's app window, a browser on this PC (127.0.0.1), the tunnel port (「SSH 터널」, plan
-/// 261204 §4.4) or Tailscale.
+/// Where a client or an input came from (JSON `"app"` | `"local"` | `"tunnel"`): this PC's app
+/// window, a browser on this PC (127.0.0.1) or the tunnel port (「SSH 터널」, plan 261204 §4.4).
+/// Tailscale (`"tailnet"`) was removed (plan 261207); nothing here reads an old value back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Source {
     App,
     Local,
     Tunnel,
-    Tailnet,
 }
 
-/// A client's or an input's origin as this PC shows it: the path and, over Tailscale, the login.
+/// A client's or an input's origin as this PC shows it. `login` came only from Tailscale and is
+/// always `None` now (kept so the JSON keeps its shape).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Who {
     pub via: Source,
@@ -57,9 +57,6 @@ impl Who {
     }
     pub fn tunnel() -> Self {
         Who { via: Source::Tunnel, login: None }
-    }
-    pub fn tailnet(login: &str) -> Self {
-        Who { via: Source::Tailnet, login: Some(login.to_string()) }
     }
 }
 
@@ -380,16 +377,18 @@ mod tests {
     fn hello_first_then_events_to_every_client() {
         let hub = RemoteHub::new();
         let mut a = hub.register(Who::local()).unwrap();
-        let mut b = hub.register(Who::tailnet("me@example.com")).unwrap();
+        let mut b = hub.register(Who::tunnel()).unwrap();
         hub.event("inbox-changed", &serde_json::json!({"version": 3}));
         let ta = texts(&mut a.rx);
         assert!(ta[0].contains("\"t\":\"hello\"") && ta[0].contains(hub.instance()), "{ta:?}");
         assert_eq!(ta[1], r#"{"t":"event","name":"inbox-changed","payload":{"version":3}}"#);
         let tb = texts(&mut b.rx);
-        assert!(tb[0].contains("\"login\":\"me@example.com\""));
+        assert!(tb[0].contains("\"login\":null"), "{tb:?}");
         let vias: Vec<(Source, Option<String>)> = hub.clients().into_iter().map(|c| (c.via, c.login)).collect();
-        assert!(vias.contains(&(Source::Local, None)) && vias.contains(&(Source::Tailnet, Some("me@example.com".into()))), "{vias:?}");
+        assert!(vias.contains(&(Source::Local, None)) && vias.contains(&(Source::Tunnel, None)), "{vias:?}");
         assert_eq!(serde_json::to_value(Source::Tunnel).unwrap(), "tunnel");
+        assert_eq!(serde_json::to_value(Source::Local).unwrap(), "local");
+        assert_eq!(serde_json::to_value(Source::App).unwrap(), "app");
         assert_eq!(tb[1], ta[1]);
     }
 

@@ -50,10 +50,11 @@ impl SlackSettings {
     }
 }
 
-/// The phone-login address `<tsUrl>/#t=<token>` — the same string as the frontend's
-/// `qrPayload` (shared cases: `tests/fixtures/remote-login-url.json`). Goes only into the QR.
-pub fn login_url(ts_url: &str, token: &str) -> String {
-    format!("{ts_url}/#t={token}")
+/// The phone-login address `<tunnelUrl>/#t=<token>` (plan 261207 B1: the SSH tunnel address
+/// `http://127.0.0.1:<tunnelPort>`) — the same string as the frontend's `qrPayload` (shared
+/// cases: `tests/fixtures/remote-login-url.json`). Goes only into the QR.
+pub fn login_url(base: &str, token: &str) -> String {
+    format!("{base}/#t={token}")
 }
 
 /// Pixels per QR module and the quiet zone (modules) around the code.
@@ -194,7 +195,7 @@ pub const SENT: &str = "슬랙으로 로그인 QR 을 보냈습니다";
 /// What to do after remote access turned on (`RemoteServer::login_notice_plan`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Plan {
-    /// Off, no `tsHost`, no `slack` block or `enabled: false`.
+    /// Off, no usable `tunnelPort`, no `slack` block or `enabled: false`.
     Skip,
     /// `enabled` but a bad value (`SlackSettings::check`).
     ConfigError(String),
@@ -207,8 +208,8 @@ pub struct Job {
     pub holla: PathBuf,
     pub workspace: String,
     pub channel: String,
-    /// `https://<tsHost>` (`RemoteSettings::ts_url`).
-    pub ts_url: String,
+    /// `http://127.0.0.1:<tunnelPort>` (`RemoteSettings::tunnel_url`).
+    pub url: String,
     pub token: String,
 }
 
@@ -218,7 +219,7 @@ impl std::fmt::Debug for Job {
             .field("holla", &self.holla)
             .field("workspace", &self.workspace)
             .field("channel", &self.channel)
-            .field("ts_url", &self.ts_url)
+            .field("url", &self.url)
             .field("token", &"<토큰>")
             .finish()
     }
@@ -228,7 +229,7 @@ impl std::fmt::Debug for Job {
 /// server's; off = no plan at all).
 pub fn plan(s: &RemoteSettings, token: &str) -> Plan {
     let Some(k) = s.slack.as_ref().filter(|k| k.enabled) else { return Plan::Skip };
-    let Some(ts_url) = s.ts_url() else { return Plan::Skip };
+    let Some(url) = s.tunnel_url() else { return Plan::Skip };
     if let Err(e) = k.check() {
         return Plan::ConfigError(e);
     }
@@ -236,7 +237,7 @@ pub fn plan(s: &RemoteSettings, token: &str) -> Plan {
         holla: PathBuf::from(&k.holla),
         workspace: k.workspace.clone(),
         channel: k.channel.clone(),
-        ts_url,
+        url,
         token: token.to_string(),
     })
 }
@@ -266,9 +267,9 @@ fn failed(why: &str) -> Notice {
 
 /// QR PNG → temp file → holla. The `Err` text is already redacted.
 fn upload(job: &Job, runner: &dyn Runner, dir: &Path, timeout: Duration) -> Result<(), String> {
-    let png = qr_png(&login_url(&job.ts_url, &job.token))?;
+    let png = qr_png(&login_url(&job.url, &job.token))?;
     let tmp = TempPng::create(dir, &png)?;
-    let comment = format!("AgentBoard 원격 접속 켜짐 — {} · {}", job.ts_url, chrono::Local::now().format("%H:%M"));
+    let comment = format!("AgentBoard 원격 접속 켜짐 — {} · {}", job.url, chrono::Local::now().format("%H:%M"));
     let args: Vec<OsString> = vec![
         "slack".into(),
         "files".into(),
@@ -413,10 +414,11 @@ mod tests {
         let cases = v["cases"].as_array().unwrap();
         assert!(cases.len() >= 2);
         for c in cases {
-            let s = crate::remote::settings::RemoteSettings { ts_host: c["tsHost"].as_str().unwrap().into(), ..Default::default() };
-            let ts_url = s.ts_url().unwrap();
-            assert_eq!(ts_url, c["tsUrl"].as_str().unwrap());
-            assert_eq!(login_url(&ts_url, c["token"].as_str().unwrap()), c["url"].as_str().unwrap());
+            let port = u16::try_from(c["tunnelPort"].as_u64().unwrap()).unwrap();
+            let s = crate::remote::settings::RemoteSettings { tunnel_port: Some(port), ..Default::default() };
+            let base = s.tunnel_url().unwrap();
+            assert_eq!(base, c["tunnelUrl"].as_str().unwrap());
+            assert_eq!(login_url(&base, c["token"].as_str().unwrap()), c["url"].as_str().unwrap());
         }
     }
 
@@ -434,7 +436,7 @@ mod tests {
 
     #[test]
     fn qr_png_decodes_back_to_the_login_url() {
-        let url = login_url("https://my-pc.tail0a1b.ts.net", &"ab".repeat(32));
+        let url = login_url("http://127.0.0.1:47616", &"ab".repeat(32));
         let png = qr_png(&url).unwrap();
         assert_eq!(&png[..8], &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
         assert_eq!(read_qr(&png), vec![url]);
@@ -488,10 +490,10 @@ mod notice_tests {
     use std::sync::Mutex;
 
     const TOKEN: &str = "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00";
-    const TS: &str = "https://pc.tn.ts.net";
+    const URL: &str = "http://127.0.0.1:50000";
 
     fn job() -> Job {
-        Job { holla: r"C:\tools\holla\holla.exe".into(), workspace: "myteam".into(), channel: "D012".into(), ts_url: TS.into(), token: TOKEN.into() }
+        Job { holla: r"C:\tools\holla\holla.exe".into(), workspace: "myteam".into(), channel: "D012".into(), url: URL.into(), token: TOKEN.into() }
     }
 
     /// One recorded call: program, arguments, timeout, and the `--file` bytes at call time.
@@ -535,25 +537,27 @@ mod notice_tests {
         img.detect_grids().iter().map(|g| g.decode().unwrap().1).collect()
     }
 
-    fn settings(ts_host: &str, slack: Option<SlackSettings>) -> RemoteSettings {
-        RemoteSettings { ts_host: ts_host.into(), slack, ..Default::default() }
+    fn settings(tunnel_port: Option<u16>, slack: Option<SlackSettings>) -> RemoteSettings {
+        RemoteSettings { tunnel_port, slack, ..Default::default() }
     }
     fn slack(enabled: bool, holla: &str) -> SlackSettings {
         SlackSettings { enabled, holla: holla.into(), workspace: "myteam".into(), channel: "D012".into() }
     }
 
     #[test]
-    fn plan_skips_unless_enabled_with_a_ts_host() {
+    /// plan 261207 B1: the QR carries the SSH tunnel address — no usable `tunnelPort`, no notice.
+    fn plan_skips_unless_enabled_with_a_tunnel_port() {
         let h = r"C:\tools\holla\holla.exe";
-        assert_eq!(plan(&settings("pc.tn.ts.net", None), TOKEN), Plan::Skip);
-        assert_eq!(plan(&settings("pc.tn.ts.net", Some(slack(false, h))), TOKEN), Plan::Skip);
-        assert_eq!(plan(&settings("", Some(slack(true, h))), TOKEN), Plan::Skip, "no tsHost: nothing to log in to");
-        assert_eq!(plan(&settings("", Some(slack(true, "bad.cmd"))), TOKEN), Plan::Skip);
-        match plan(&settings("pc.tn.ts.net", Some(slack(true, "holla.cmd"))), TOKEN) {
+        assert_eq!(plan(&settings(Some(50000), None), TOKEN), Plan::Skip);
+        assert_eq!(plan(&settings(Some(50000), Some(slack(false, h))), TOKEN), Plan::Skip);
+        assert_eq!(plan(&settings(None, Some(slack(true, h))), TOKEN), Plan::Skip, "no tunnelPort: nothing to log in to");
+        assert_eq!(plan(&settings(Some(1023), Some(slack(true, h))), TOKEN), Plan::Skip, "an unusable tunnelPort: no QR");
+        assert_eq!(plan(&settings(None, Some(slack(true, "bad.cmd"))), TOKEN), Plan::Skip);
+        match plan(&settings(Some(50000), Some(slack(true, "holla.cmd"))), TOKEN) {
             Plan::ConfigError(e) => assert!(e.contains("holla"), "{e}"),
             p => panic!("{p:?}"),
         }
-        assert_eq!(plan(&settings("https://PC.tn.ts.net/", Some(slack(true, h))), TOKEN), Plan::Send(job()));
+        assert_eq!(plan(&settings(Some(50000), Some(slack(true, h))), TOKEN), Plan::Send(job()));
     }
 
     #[test]
@@ -598,9 +602,9 @@ mod notice_tests {
             .map(|s| s.to_string())
             .collect();
         assert_eq!(a, &want);
-        let re = regex::Regex::new(r"^AgentBoard 원격 접속 켜짐 — https://pc\.tn\.ts\.net · \d\d:\d\d$").unwrap();
+        let re = regex::Regex::new(r"^AgentBoard 원격 접속 켜짐 — http://127\.0\.0\.1:50000 · \d\d:\d\d$").unwrap();
         assert!(re.is_match(&comment), "{comment}");
-        assert_eq!(read_qr(png.as_ref().unwrap()), vec![login_url(TS, TOKEN)], "the token is in the QR picture");
+        assert_eq!(read_qr(png.as_ref().unwrap()), vec![login_url(URL, TOKEN)], "the token is in the QR picture");
         for x in a {
             assert!(!x.contains(TOKEN) && !x.contains("#t="), "only the picture carries the token: {x}");
             // only plain space quoting on the command line (no `"`, no trailing `\`), which
@@ -633,7 +637,7 @@ mod notice_tests {
             move |a: &[String]| RunOutcome::Exit {
                 code: Some(1),
                 out: format!(
-                    "error: not_in_channel\nfile {} url {TS}/#t={TOKEN} raw {TOKEN} other {other_hex} next #t=shortsecret\n{}",
+                    "error: not_in_channel\nfile {} url {URL}/#t={TOKEN} raw {TOKEN} other {other_hex} next #t=shortsecret\n{}",
                     arg(a, "--file"),
                     "y".repeat(1000)
                 ),

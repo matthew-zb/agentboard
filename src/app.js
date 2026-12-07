@@ -68,12 +68,14 @@ import {
 import { mountInbox, configureInbox, setInboxFocus, revealInboxItem } from './inbox.js';
 import { mountTodo, configureTodo } from './todo.js';
 import { inboxJumpCommand } from './todo-logic.js';
-import { mountDoc, configureDocView, renderMarkdown, loadImages } from './docview.js';
+import { mountDoc, configureDocView, renderMarkdown, loadImages, setDocFont, openDocFigures } from './docview.js';
 import { openManual } from './manual-logic.js';
 import { screenPaths } from './pathlink.js';
 import { mountMemo, configureMemo } from './memo.js';
 import { mountDashboard, configureDashboard, updateDashboard, setDashboardFocus } from './dashboard.js';
 import { configureCopyMode, toggleCopyMode, copyActive, pruneCopySessions } from './copy-ui.js';
+import { configureGame, openGame, gameOpen, gameSignals, closeGame } from './game.js';
+import { alertSignals, focusBlocked, FOCUS_BLOCK_TEXT, FOCUS_CLOSED_TEXT } from './game-logic.js';
 import { pickCommands, paletteItems, missingDirsFlow, closeFlow, envStatusFlag, reloadFlow, closeTabInfo, closeTabFlow, appletTarget, focusCommands } from './overlay-logic.js';
 import { hiddenAttentionTabs, statusEntryText, attentionGroups } from './attention-logic.js';
 import { focusFlag, makeFocusSync } from './focus-logic.js';
@@ -83,6 +85,8 @@ import {
 import {
   THEME_KEY,
   FONT_KEY,
+  DOC_FONT_KEY,
+  DOC_FONT,
   readPrefs,
   writePref,
   nextTheme,
@@ -90,7 +94,9 @@ import {
   focusMenuOptions,
   statusButtons,
   termThemeOf,
-  claudeThemeNotice,
+  mismatchedClaude,
+  claudeThemeFlag,
+  claudeRestartFlow,
 } from './ui-prefs-logic.js';
 import { applyTheme } from './theme.js';
 import { startClock } from './clock.js';
@@ -278,7 +284,7 @@ async function showRemoteInfo() {
   return remoteInfo(Array.isArray(log) ? [...lines, ...inputLogLines(log)] : lines, {
     reveal: () => api.remoteToken(),
     copy: (t) => api.writeClipboardText(t),
-    // phone-login QR (spec §5.2): only with a Tailscale address; the encoder loads on first use
+    // phone-login QR (spec §5.2): only with the SSH tunnel port (plan 261207 B1); the encoder loads on first use
     qr: async (token) => {
       const text = qrPayload(st, token);
       if (!text) return null;
@@ -458,6 +464,21 @@ registerCommand('app.palette', () => openPalette());
 registerCommand('app.openDoc', () => openDocPicker().catch(showError));
 // 「사용 설명서 열기」 (plan 261206 설치판 사용설명서 M4·M5): the app-managed copy, or a notice
 registerCommand('app.manual', () => openManual({ read: api.docRead, open: openDoc, notify: (t) => toast(t, 'info') }));
+// 「쉬는 시간: 백로그」 (plan 261207_블록낙하퍼즐 §3·§4): palette only, this PC only (a phone has no
+// keys — the remote palette never lists it), not under 집중근무 (M3 a)
+if (!api.isRemote()) registerCommand('app.game', () => openBreakGame());
+function openBreakGame() {
+  if (!current || overlayOpen()) return;
+  if (focusBlocked(focusSync.state)) {
+    toast(FOCUS_BLOCK_TEXT, 'info');
+    return;
+  }
+  openGame({ signals: workSignals(current.workspace) }).catch(showError);
+}
+/** What the open game watches (alertSignals): attention panes, decisions, new inbox items. */
+function workSignals(ws) {
+  return alertSignals(ws, inboxItems, focusSync.state);
+}
 // 「작업 상태」 tab (dashboard): opened or focused by the backend (OpenDashboard), a user action
 registerCommand('app.dashboard', () => enqueue(() => execute([{ type: 'openDashboard' }])));
 // Ctrl+Alt+i / o / e: straight to the inbox / todo / memo applet from any tab (keyboard audit A6)
@@ -558,6 +579,7 @@ let fullscreen = false;
 applyTheme(prefs.theme); // theme-boot.js already set data-theme before the first paint
 tellTermTheme(prefs.theme);
 setTermFontSize(prefs.termFont); // before the first snapshot: new terminals start at this size
+setDocFont(prefs.docFont); // every document pane (plan 261207_문서미리보기 §2 A), apart from the terminal
 
 function setFont(px) {
   if (px === prefs.termFont) return;
@@ -565,6 +587,16 @@ function setFont(px) {
   writePref(safeStorage(), FONT_KEY, px);
   setTermFontSize(px);
   if (current) renderStatus(current);
+}
+
+/** One step of the document text size ('bigger' | 'smaller' | 'reset'): keys = - 0 and A− n A+ in a
+ * document pane, the palette. Per device (localStorage) like the terminal font, saved apart from it. */
+function stepDocFont(op) {
+  const px = stepFont(prefs.docFont, op, DOC_FONT);
+  if (px === prefs.docFont) return;
+  prefs.docFont = px;
+  writePref(safeStorage(), DOC_FONT_KEY, px);
+  setDocFont(px);
 }
 
 /** Claude panes the app starts from now on take this PC's terminal theme (plan §5). This PC only:
@@ -579,10 +611,9 @@ function setTheme(t) {
   writePref(safeStorage(), THEME_KEY, t);
   applyTheme(t);
   tellTermTheme(t);
-  if (!api.isRemote()) {
-    const notice = claudeThemeNotice(board && board.claudeThemes, termThemeOf(t));
-    if (notice) toast(notice, 'info');
-  }
+  // Claude panes started with the other theme: ◐ in their headers and the status bar flag
+  // (plan 261207 A) — they stay until the panes are started again, unlike a toast
+  renderMarks();
   if (current) renderStatus(current);
 }
 
@@ -681,6 +712,13 @@ registerCommand('ui.fontReset', () => setFont(stepFont(prefs.termFont, 'reset'))
 registerCommand('ui.theme', () => setTheme(nextTheme(prefs.theme)));
 registerCommand('ui.focusMode', () => openFocusMenu());
 registerCommand('ui.fullscreen', () => toggleFullscreen());
+registerCommand('doc.fontBigger', () => stepDocFont('bigger'));
+registerCommand('doc.fontSmaller', () => stepDocFont('smaller'));
+registerCommand('doc.fontReset', () => stepDocFont('reset'));
+// 「그림 전체 화면」 (plan 261207_문서미리보기 §2 B): the focused document pane's v
+registerCommand('doc.figure', () => {
+  if (!openDocFigures(current ? focusedPaneId(current.workspace) : null)) toast('문서 창에서 쓰는 명령입니다 (그림·다이어그램 전체 화면)', 'info');
+});
 
 refreshFullscreen();
 if (api.isRemote()) document.addEventListener('fullscreenchange', refreshFullscreen);
@@ -789,6 +827,8 @@ function renderChrome(ws) {
   });
   refreshDecisionPop(decisions);
   renderSidebar($('sidebar-tree'), ws, { board, todos, issues: issueCounts, onSelect: (g, t, p) => setFocus(g, t, p), onIssues: openIssueList });
+  // every workspace / board / inbox / focus refresh redraws here: the open game sees new work
+  if (gameOpen()) gameSignals(workSignals(ws));
 }
 
 /**
@@ -921,6 +961,8 @@ function refreshBoard() {
       board = b && typeof b === 'object' ? b : null;
       setClaudeThemes(board && board.claudeThemes);
       renderMarks();
+      // a restarted pane starts with this PC's theme: the status bar flag counts one less
+      if (current && claudeMismatchKey() !== mismatchShown) renderStatus(current);
     })
     .catch(() => {}) // keep the last board (an older backend without it: none, role panes stay ◌)
     .finally(() => {
@@ -933,6 +975,29 @@ function renderMarks() {
   const ws = current.workspace;
   for (const id of Object.keys(ws.panes)) refreshHeader(id, boardEntryOf(id));
   renderChrome(ws);
+}
+
+// Claude panes whose theme is not this PC's terminal theme (plan 261207 밝은테마_diff배경 A): a
+// running Claude keeps the theme it started with (gate 12-07), so the status bar keeps a flag with
+// their count until they are started again; a click restarts the idle ones after a confirm.
+/** This PC only: a remote browser's theme is its own, and ⟳ would still start this PC's theme. */
+function mismatchedIds() {
+  if (api.isRemote() || !current) return [];
+  return mismatchedClaude(board && board.claudeThemes, termThemeOf(prefs.theme), current.workspace.panes);
+}
+let mismatchShown = ''; // the ids the status bar flag was drawn for
+const claudeMismatchKey = () => mismatchedIds().join(' ');
+function restartMismatched() {
+  return claudeRestartFlow({
+    ids: mismatchedIds(),
+    panes: current ? current.workspace.panes : {},
+    board,
+    termTheme: termThemeOf(prefs.theme),
+    nowMs: Date.now(),
+    confirm,
+    restart: (ids) => execute(ids.map((pane) => ({ type: 'restartPane', pane }))),
+    toast,
+  }).catch(showError);
 }
 
 // ✓N close proposals (plan 261202 탭상태아이콘 ③): open inbox items cached here — re-read on
@@ -1011,6 +1076,17 @@ function renderStatus(snap) {
   }
   const env = envStatusFlag(envItems);
   if (env) flags.appendChild(flag(env.text, env.highlight ? 'env env-error' : 'env', env.title));
+  const mismatched = mismatchedIds();
+  mismatchShown = mismatched.join(' ');
+  const ct = claudeThemeFlag(mismatched.length);
+  if (ct) {
+    const f = flag(ct.text, 'claude-theme', ct.title);
+    f.addEventListener('mousedown', (e) => {
+      e.preventDefault(); // like [설정 오류]: the terminal keeps DOM focus
+      if (!overlayOpen()) restartMismatched();
+    });
+    flags.appendChild(f);
+  }
   renderStatusButtons();
 }
 
@@ -1021,6 +1097,11 @@ const focusSync = makeFocusSync({
   apply: (state) => {
     setInboxFocus(state);
     setDashboardFocus(state);
+    // 쉬는 시간 게임 (plan 261207_블록낙하퍼즐 M3 a): 집중근무 stops and closes it
+    if (focusBlocked(state) && gameOpen()) {
+      closeGame();
+      toast(FOCUS_CLOSED_TEXT, 'info');
+    }
     if (current) {
       renderStatus(current);
       renderChrome(current.workspace); // ✓N and 「결정 N」 follow the inbox list's focus rule
@@ -1141,6 +1222,7 @@ configureCopyMode({
   prompt,
   toast,
 });
+configureGame({ isAppKey: (e) => router.isAppKey(e) });
 configurePanes({
   syncTargets: (id) => (current ? syncTargets(current.workspace, id) : null),
   send: sendCmd,
@@ -1164,7 +1246,7 @@ configurePanes({
           : kind === 'dashboard' ? mountDashboard(paneId) : kind === 'todo' ? mountTodo(paneId) : null,
 });
 configureInbox({ toast, confirm, promptText, choose, onOpenFile: openDoc, pickFiles });
-configureDocView({ toast, prompt, choose });
+configureDocView({ toast, prompt, choose, docFont: stepDocFont });
 configureMemo({ render: renderMarkdown, loadImages, confirm, toast, choose });
 // Enter / double-click on a dashboard row focuses that pane (a user action, queued like keys)
 configureDashboard({ jump: (cmd) => enqueue(() => execute([cmd])), toast });

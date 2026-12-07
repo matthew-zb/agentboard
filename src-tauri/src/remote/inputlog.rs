@@ -242,21 +242,41 @@ mod tests {
         let log = InputLog::new();
         log.set_file(f.clone());
         let t0 = Instant::now();
-        input(&log, t0, Source::Tailnet, "p1");
-        input(&log, t0 + Duration::from_secs(1), Source::Tailnet, "p1"); // merged: no new file line
-        log.record_at(t0, Source::Tailnet, Some("me@example.com"), None, Kind::Command, Some("memo_save"), || None);
+        input(&log, t0, Source::Tunnel, "p1");
+        input(&log, t0 + Duration::from_secs(1), Source::Tunnel, "p1"); // merged: no new file line
+        log.record_at(t0, Source::Local, None, None, Kind::Command, Some("memo_save"), || None);
         let text = std::fs::read_to_string(&f).unwrap();
         let lines: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0]["source"], "tailnet");
+        assert_eq!(lines[0]["source"], "tunnel");
         assert_eq!(lines[0]["paneName"], "tab/p1");
         assert_eq!(lines[1]["command"], "memo_save");
-        assert_eq!(lines[1]["login"], "me@example.com");
+        assert_eq!(lines[1]["source"], "local");
+        assert!(lines[1]["login"].is_null());
         assert!(lines[0].get("count").is_none(), "the count lives in memory only");
         std::fs::write(&f, vec![b'x'; FILE_MAX as usize + 1]).unwrap();
         input(&log, t0, Source::Local, "p9");
         assert_eq!(std::fs::metadata(d.path().join(OLD_FILE)).unwrap().len(), FILE_MAX + 1);
         assert_eq!(std::fs::read_to_string(&f).unwrap().lines().count(), 1, "a new file after the rotation");
+    }
+
+    /// plan 261207 §4.3: an input-log.jsonl from before has `"source":"tailnet"` lines. The record
+    /// never reads its file back (「최근 입력」 is memory only), so such a line stays as written,
+    /// new lines append after it, and nothing fails.
+    #[test]
+    fn an_old_tailnet_line_in_the_file_stays_as_written() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join(FILE);
+        let old = r#"{"first":"2026-12-04T07:41:00+09:00","source":"tailnet","login":"me@example.com","pane":"p1","paneName":"tab/p1","kind":"input","command":null}"#;
+        std::fs::write(&f, format!("{old}\n")).unwrap();
+        let log = InputLog::new();
+        log.set_file(f.clone());
+        input(&log, Instant::now(), Source::Tunnel, "p2");
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert_eq!(text.lines().collect::<Vec<_>>().len(), 2);
+        assert_eq!(text.lines().next(), Some(old));
+        let r = log.recent();
+        assert_eq!((r.len(), r[0].source), (1, Source::Tunnel), "memory only: the old line is not read back");
     }
 
     #[test]
