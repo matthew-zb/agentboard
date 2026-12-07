@@ -188,3 +188,110 @@ test('app.js: the doc font is read with the prefs, saved under its key and appli
   assert.match(dv, /export function setDocFont\(px\)/);
   assert.match(dv, /setProperty\('--doc-font', `\$\{px\}px`\)/);
 });
+
+// ---------------------------------------------------------------- 그림 고르기 (§2 B: v)
+
+import { mermaidKindLabel, figureNames, figureChoices } from '../../src/docview-logic.js';
+
+test('mermaidKindLabel: the diagram kind from its first keyword (comments, init and front matter skipped)', () => {
+  assert.equal(mermaidKindLabel('sequenceDiagram\n  A->>B: hi'), '시퀀스 다이어그램');
+  assert.equal(mermaidKindLabel('flowchart LR\n a-->b'), '흐름도');
+  assert.equal(mermaidKindLabel('graph TD\n a-->b'), '흐름도');
+  assert.equal(mermaidKindLabel('stateDiagram-v2\n [*] --> A'), '상태 다이어그램');
+  assert.equal(mermaidKindLabel('classDiagram\n A <|-- B'), '클래스 다이어그램');
+  assert.equal(mermaidKindLabel('erDiagram'), 'ER 다이어그램');
+  assert.equal(mermaidKindLabel('gantt\n title x'), '간트 차트');
+  assert.equal(mermaidKindLabel('pie title x'), '파이 차트');
+  assert.equal(mermaidKindLabel('%% a comment\n\n  %%{init: {"theme":"dark"}}%%\nsequenceDiagram'), '시퀀스 다이어그램');
+  assert.equal(mermaidKindLabel('---\ntitle: 흐름\n---\nflowchart TD'), '흐름도');
+  assert.equal(mermaidKindLabel('somethingNew\n x'), '다이어그램');
+  assert.equal(mermaidKindLabel(''), '다이어그램');
+  assert.equal(mermaidKindLabel(null), '다이어그램');
+});
+
+test('figureNames: diagrams = kind + number per kind; pictures = alt text, else 그림 N', () => {
+  const figs = [
+    { kind: 'diagram', source: 'sequenceDiagram\nA->>B: x' },
+    { kind: 'image', alt: '  구성   도 ' },
+    { kind: 'diagram', source: 'flowchart TD' },
+    { kind: 'image', alt: '' },
+    { kind: 'diagram', source: 'sequenceDiagram' },
+    { kind: 'image' },
+  ];
+  assert.deepEqual(figureNames(figs), ['시퀀스 다이어그램 1', '구성 도', '흐름도 1', '그림 2', '시퀀스 다이어그램 2', '그림 3']);
+  assert.deepEqual(figureNames([]), []);
+  assert.deepEqual(figureNames(null), []);
+});
+
+test('figureChoices: what is on screen first, then the rest, each in document order; value = the figure index', () => {
+  const figs = [
+    { kind: 'image', alt: '첫 그림', visible: false },
+    { kind: 'diagram', source: 'sequenceDiagram', visible: true },
+    { kind: 'image', alt: '', visible: false },
+    { kind: 'diagram', source: 'flowchart LR', visible: true },
+  ];
+  assert.deepEqual(figureChoices(figs), [
+    { label: '시퀀스 다이어그램 1', hint: '화면에 보임', value: 1 },
+    { label: '흐름도 1', hint: '화면에 보임', value: 3 },
+    { label: '첫 그림', hint: '그림', value: 0 },
+    { label: '그림 2', hint: '그림', value: 2 },
+  ]);
+  assert.deepEqual(figureChoices([]), []);
+});
+
+// ---------------------------------------------------------------- the viewer (§2 B, §3 보안)
+
+test('doc.figure: registered by app.js for the focused document pane', () => {
+  const app = src('src/app.js');
+  assert.match(app, /registerCommand\('doc\.figure', /);
+  assert.match(app, /openDocFigures\(/);
+  assert.match(src('src/docview.js'), /export function openDocFigures\(paneId\)/);
+});
+
+test('figview.js: an overlays.js overlay (open → openOverlay) on document.body, never HTML strings', () => {
+  const fv = src('src/figview.js');
+  assert.match(fv, /import \{[^}]*openOverlay[^}]*\} from '\.\/overlays\.js'/);
+  assert.match(fv, /document\.body\.appendChild\(/);
+  assert.doesNotMatch(fv, /innerHTML|outerHTML|insertAdjacentHTML|createContextualFragment|DOMParser/);
+  assert.match(src('src/overlays.js'), /export \{ open as openOverlay \}/);
+});
+
+test('figview.js: a picture is the data: URL it already had, only ever in an <img>', () => {
+  const fv = src('src/figview.js');
+  assert.match(fv, /h\('img'/);
+  assert.ok(fv.includes(String.raw`/^data:image\//`), 'only a data:image/ URL is shown');
+  assert.doesNotMatch(fv, /api\.|invoke\(/, 'no new read: no backend call from the viewer');
+});
+
+test('docview.js: the viewer\'s diagram is drawn again from its source under a new render id and cleaned', () => {
+  const dv = src('src/docview.js');
+  const i = dv.indexOf('async function drawDiagram(');
+  assert.ok(i > 0, 'drawDiagram');
+  const body = dv.slice(i, dv.indexOf('\n}\n', i));
+  assert.match(body, /const rid = `mermaid-svg-\$\{\+\+mermaidSeq\}`;/);
+  assert.match(body, /await m\.render\(rid, source\)/);
+  assert.match(body, /return cleanMermaidSvg\(svg, rid\);/);
+  assert.match(dv, /mermaidSource\.set\(div, /, 'each rendered block keeps its source');
+});
+
+test('figview.js loads in Node (no top-level DOM access)', async () => {
+  const m = await import('../../src/figview.js');
+  assert.equal(typeof m.openFigureViewer, 'function');
+});
+
+test('style.css: the viewer covers the whole window above the panes; its two backgrounds are tokens', () => {
+  const v = rule('.fig-view');
+  assert.match(v, /position: fixed/);
+  assert.match(v, /inset: 0/);
+  assert.match(v, /z-index: 50/);
+  assert.match(rule('.fig-stage[data-bg="light"]'), /background: var\(--fig-bg-light\)/);
+  assert.match(rule('.fig-stage[data-bg="dark"]'), /background: var\(--fig-bg-dark\)/);
+  assert.match(rule('.fig-stage'), /touch-action: pinch-zoom/, 'one finger drags; the browser keeps its own pinch (B4 a)');
+  const root = css.slice(css.indexOf(':root {'), css.indexOf('}', css.indexOf(':root {')));
+  const light = css.slice(css.indexOf(':root[data-theme="light"] {'), css.indexOf('}', css.indexOf(':root[data-theme="light"] {')));
+  for (const t of ['--fig-bg-light', '--fig-bg-dark']) {
+    assert.ok(root.includes(`${t}:`), `${t} dark`);
+    assert.ok(light.includes(`${t}:`), `${t} light`);
+  }
+  assert.match(rule('.doc-fig-btn'), /position: absolute/);
+});

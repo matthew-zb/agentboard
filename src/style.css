@@ -62,6 +62,10 @@
   --find-cur: #f5c542;
   --find-cur-text: #000000;
   --qr-bg: #ffffff;
+  /* the full-screen figure viewer's backdrop (plan 261207_문서미리보기 §2 B): b flips between the
+     two, the same in both themes (transparent pictures, black or white lines) */
+  --fig-bg-dark: #101114;
+  --fig-bg-light: #ffffff;
   /* sidebar clock (plan 261206_사이드바시계 K9·K11): a card one step lighter than the sidebar; the
      date a little lighter than --muted so it keeps 4.5:1 on the card (lead decision); only the
      weekend weekday is coloured */
@@ -136,6 +140,8 @@
   --find-cur: #f5c542;
   --find-cur-text: #000000;
   --qr-bg: #ffffff;
+  --fig-bg-dark: #101114;
+  --fig-bg-light: #ffffff;
   --clock-card: var(--bg);
   --clock-date: var(--muted);
   --dow-sat: var(--accent);
@@ -620,8 +626,38 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .markdown-body li > input[type="checkbox"] { margin-right: .4em; }
 .markdown-body .mermaid { margin: .8em 0; text-align: center; }
 .markdown-body .katex-display { overflow-x: auto; overflow-y: hidden; }
+/* ⛶ over the picture / diagram under the mouse (docview.js): a click or v opens the viewer */
+.doc-fig-btn { position: absolute; z-index: 2; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 24px; padding: 0; background: var(--chrome); color: var(--muted); border: 1px solid var(--line-strong); border-radius: var(--r-sm); box-shadow: 0 2px 6px var(--shadow); cursor: pointer; }
+.doc-fig-btn:hover { color: var(--text); background: var(--chrome-2); }
 ::highlight(doc-find) { background-color: var(--find); }
 ::highlight(doc-find-cur) { background-color: var(--find-cur); color: var(--find-cur-text); }
+
+/* ---- 그림·다이어그램 전체 화면 (figview.js, plan 261207_문서미리보기 §2 B): over the whole window,
+   the tab bar and the status bar too (B1 a); the figure drawn at its zoomed size (an SVG stays sharp) ---- */
+.fig-view { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; background: var(--bg); color: var(--text); outline: none; }
+.fig-bar { flex: 0 0 auto; display: flex; align-items: center; gap: var(--s2); min-height: 32px; box-sizing: border-box; padding: 0 var(--s1) 0 var(--s3); background: var(--chrome); border-bottom: 1px solid var(--line); font-size: var(--fs); white-space: nowrap; overflow: hidden; user-select: none; }
+.fig-name { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.fig-zoom { flex: none; min-width: 3.5em; color: var(--muted); font-variant-numeric: tabular-nums; }
+.fig-nav, .fig-tools { flex: none; display: inline-flex; align-items: center; gap: 2px; }
+.fig-count { padding: 0 var(--s1); color: var(--muted); font-variant-numeric: tabular-nums; }
+.fig-hint { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: right; color: var(--faint); font-family: var(--hint-font); }
+.fig-btn { flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 28px; height: 24px; padding: 0 var(--s1); background: none; color: var(--muted); border: 1px solid transparent; border-radius: var(--r-sm); font: inherit; cursor: pointer; }
+.fig-btn:hover { color: var(--text); background: var(--chrome-2); }
+.fig-btn.close { margin-left: var(--s1); }
+.fig-stage { flex: 1; min-height: 0; position: relative; overflow: hidden; cursor: grab; touch-action: pinch-zoom; }
+.fig-stage.dragging { cursor: grabbing; }
+.fig-stage[data-bg="light"] { background: var(--fig-bg-light); }
+.fig-stage[data-bg="dark"] { background: var(--fig-bg-dark); }
+.fig-item { position: absolute; left: 0; top: 0; }
+.fig-item > img, .fig-item > svg { display: block; width: 100%; height: 100%; user-select: none; -webkit-user-drag: none; }
+.fig-msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: var(--s3); color: var(--muted); pointer-events: none; white-space: pre-wrap; text-align: center; }
+@media (max-width: 600px) {
+  /* the phone (B4 a): bigger buttons under a finger, no key hints */
+  .fig-bar { min-height: 40px; gap: var(--s1); }
+  .fig-btn { min-width: 36px; height: 32px; }
+  .fig-hint { display: none; }
+  .fig-btn.close { margin-left: auto; }
+}
 
 /* ---- status bar buttons (plan 261202 상태바버튼): cells at the right end ---- */
 .status-path, .status-attn, .status-flags { min-width: 0; overflow: hidden; text-overflow: ellipsis; }

@@ -527,6 +527,84 @@ export function docFontButtons(px, def = 14) {
   ];
 }
 
+// ---------------------------------------------------------------- 그림 고르기 (plan 261207_문서미리보기 §2 B)
+
+const MERMAID_KINDS = [
+  [/^sequenceDiagram\b/, '시퀀스 다이어그램'],
+  [/^(?:flowchart|graph)\b/, '흐름도'],
+  [/^classDiagram\b/, '클래스 다이어그램'],
+  [/^stateDiagram\b/, '상태 다이어그램'],
+  [/^erDiagram\b/, 'ER 다이어그램'],
+  [/^gantt\b/, '간트 차트'],
+  [/^pie\b/, '파이 차트'],
+  [/^journey\b/, '사용자 여정'],
+  [/^gitGraph\b/, 'Git 그래프'],
+  [/^mindmap\b/, '마인드맵'],
+  [/^timeline\b/, '타임라인'],
+  [/^quadrantChart\b/, '사분면 차트'],
+  [/^xychart\b/, 'XY 차트'],
+  [/^requirementDiagram\b/, '요구사항 다이어그램'],
+  [/^C4\w*\b/, 'C4 다이어그램'],
+  [/^block\b/, '블록 다이어그램'],
+  [/^sankey\b/, '생키 다이어그램'],
+  [/^architecture\b/, '아키텍처 다이어그램'],
+  [/^packet\b/, '패킷 다이어그램'],
+  [/^kanban\b/, '칸반'],
+];
+
+/**
+ * The kind of a Mermaid diagram from its source's first keyword (`%%` comment and `%%{init}%%`
+ * lines and a `---` front matter skipped): 「시퀀스 다이어그램」, 「흐름도」, …; else 「다이어그램」.
+ */
+export function mermaidKindLabel(source) {
+  const lines = String(source ?? '').split(/\r?\n/);
+  let i = 0;
+  const skipBlank = () => {
+    while (i < lines.length && (!lines[i].trim() || lines[i].trim().startsWith('%%'))) i++;
+  };
+  skipBlank();
+  if (i < lines.length && lines[i].trim() === '---') {
+    for (i++; i < lines.length && lines[i].trim() !== '---'; i++);
+    i++;
+    skipBlank();
+  }
+  const first = i < lines.length ? lines[i].trim() : '';
+  for (const [re, label] of MERMAID_KINDS) if (re.test(first)) return label;
+  return '다이어그램';
+}
+
+/**
+ * The name of each figure of a document (`[{kind: 'image'|'diagram', alt?, source?}]`, document
+ * order), for the 「그림 고르기」 list and the viewer's head bar: a diagram = its kind and number
+ * among that kind (「시퀀스 다이어그램 2」); a picture = its alt text (whitespace folded), else
+ * 「그림 N」 (N among the pictures).
+ */
+export function figureNames(figs) {
+  const counts = new Map();
+  let pictures = 0;
+  return (Array.isArray(figs) ? figs : []).map((f) => {
+    if (f && f.kind === 'diagram') {
+      const k = mermaidKindLabel(f.source);
+      counts.set(k, (counts.get(k) || 0) + 1);
+      return `${k} ${counts.get(k)}`;
+    }
+    pictures++;
+    const alt = String((f && f.alt) ?? '').replace(/\s+/g, ' ').trim();
+    return alt || `그림 ${pictures}`;
+  });
+}
+
+/**
+ * The 「그림 고르기」 list (`choose` options) of `figs` (as {@link figureNames}, with `visible`):
+ * the ones on screen first, then the rest, each part in document order; value = the figure's index.
+ */
+export function figureChoices(figs) {
+  const list = Array.isArray(figs) ? figs : [];
+  const names = figureNames(list);
+  const rows = list.map((f, i) => ({ label: names[i], hint: f && f.visible ? '화면에 보임' : f && f.kind === 'diagram' ? '다이어그램' : '그림', value: i }));
+  return [...rows.filter((r) => list[r.value] && list[r.value].visible), ...rows.filter((r) => !(list[r.value] && list[r.value].visible))];
+}
+
 /** Start offsets of non-overlapping, case-insensitive matches of `query` in `text`. */
 export function findMatches(text, query) {
   const q = String(query ?? '').trim().toLowerCase();
