@@ -1,5 +1,5 @@
 /* B 「차분한 IDE」 (plan 261206_UI시안 §5): graphite (dark) / off-white (light) neutrals, line icons
-   (icons.js), one focus cue (the pane header's 2px underline), the A tidy-up (spacing 4·8·12,
+   (icons.js), one focus cue (the pane header's 2px underline, in --focus magenta), the A tidy-up (spacing 4·8·12,
    radius 6 / small 4, text 11·12·13, one badge shape, key hints in the UI font). Every colour is a
    token here: the dark values in :root, the light ones in :root[data-theme="light"]. */
 :root {
@@ -13,6 +13,9 @@
   --faint: #5c616b;
   --accent: #78a0f0;
   --accent-soft: rgba(120, 160, 240, 0.14);
+  /* the focus cues (plan 261207_포커스표시_마젠타): tab / pane-header underline, sidebar current tab */
+  --focus: #e070e0;
+  --focus-soft: rgba(224, 112, 224, 0.14);
   --warn: #e3b25a;
   --bad: #e07070;
   --ok: #73c391;
@@ -91,6 +94,8 @@
   --faint: #9a9da3;
   --accent: #3565c9;
   --accent-soft: rgba(53, 101, 201, 0.1);
+  --focus: #b02a9e;
+  --focus-soft: rgba(176, 42, 158, 0.1);
   --warn: #8a5a00;
   --bad: #c0392b;
   --ok: #2f7d4a;
@@ -208,7 +213,7 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .tab { display: flex; align-items: center; gap: 6px; padding: 0 var(--s3); cursor: pointer; color: var(--muted); white-space: nowrap; }
 .tab:hover { color: var(--text); }
 .tab.active { color: var(--text); box-shadow: inset 0 -2px 0 var(--line-strong); }
-.tabbar.focused .tab.active { box-shadow: inset 0 -2px 0 var(--accent); }
+.tabbar.focused .tab.active { box-shadow: inset 0 -2px 0 var(--focus); }
 /* a group without the focus: only the names dim — its ⚠, ✓N and 「결정 N」 stay as they are */
 .tabbar.dim .tab-name { opacity: 0.65; }
 .tab-icon { display: inline-flex; color: var(--accent); font-size: 10px; }
@@ -244,7 +249,7 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 /* 300ms location highlight after a tab/group switch (focus.js flash) */
 .pane.flash { box-shadow: inset 0 0 0 2px var(--flash), inset 0 0 0 4px var(--flash-glow); }
 .pane-header { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; height: 26px; box-sizing: border-box; padding: 0 var(--s1) 0 10px; background: var(--bg); border-bottom: 1px solid var(--line); font-size: var(--fs); user-select: none; white-space: nowrap; overflow: hidden; }
-.pane.focused .pane-header { box-shadow: inset 0 -2px 0 var(--accent); }
+.pane.focused .pane-header { box-shadow: inset 0 -2px 0 var(--focus); }
 .pane-name { font-weight: 600; color: var(--muted); }
 .pane.focused .pane-name { color: var(--text); }
 .pane-profile { color: var(--faint); font-size: var(--fs-s); }
@@ -307,7 +312,7 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .tree-group.mark { color: var(--muted); }
 .tree-tab, .tree-pane { cursor: pointer; }
 .tree-tab { color: var(--muted); font-weight: 600; }
-.tree-tab.mark { color: var(--text); background: var(--accent-soft); }
+.tree-tab.mark { color: var(--text); background: var(--focus-soft); }
 .tree-pane { color: var(--text); }
 .tree-tab:hover, .tree-pane:hover { background: var(--chrome-2); }
 /* 「하는 일」 under an agent pane's name: dim, indented, one line cut with 「…」 (title = all) */
