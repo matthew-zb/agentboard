@@ -65,6 +65,10 @@
   --find-cur: #f5c542;
   --find-cur-text: #000000;
   --qr-bg: #ffffff;
+  /* the full-screen figure viewer's backdrop (plan 261207_문서미리보기 §2 B): b flips between the
+     two, the same in both themes (transparent pictures, black or white lines) */
+  --fig-bg-dark: #101114;
+  --fig-bg-light: #ffffff;
   /* sidebar clock (plan 261206_사이드바시계 K9·K11): a card one step lighter than the sidebar; the
      date a little lighter than --muted so it keeps 4.5:1 on the card (lead decision); only the
      weekend weekday is coloured */
@@ -154,6 +158,8 @@
   --find-cur: #f5c542;
   --find-cur-text: #000000;
   --qr-bg: #ffffff;
+  --fig-bg-dark: #101114;
+  --fig-bg-light: #ffffff;
   --clock-card: var(--bg);
   --clock-date: var(--muted);
   --dow-sat: var(--accent);
@@ -568,6 +574,8 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .memo-body { flex: 1; min-height: 0; overflow: auto; contain: layout paint; position: relative; }
 .memo.editing .memo-body { overflow: hidden; }
 .memo .markdown-body { max-width: none; padding: var(--s2) var(--s3) 16px; font-size: var(--fs-l); }
+/* the memo keeps its own sizes: the document text size (--doc-font) is the document panes' only */
+.memo .markdown-body pre code { font-size: 12.5px; }
 .memo-edit { display: block; box-sizing: border-box; width: 100%; height: 100%; margin: 0; padding: var(--s2) var(--s3); resize: none; border: 0; outline: none; background: var(--bg); color: var(--text); font: 13px/1.5 Consolas, "Malgun Gothic", monospace; }
 .memo-empty { padding: var(--s3); color: var(--muted); }
 .memo-error { padding: var(--s3) var(--s3) 0; color: var(--bad); }
@@ -637,7 +645,12 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .doc-bar { display: flex; gap: 10px; align-items: center; min-height: 26px; box-sizing: border-box; padding: 0 10px; background: var(--bg); border-bottom: 1px solid var(--line); font-size: var(--fs-s); color: var(--muted); white-space: nowrap; overflow: hidden; }
 .doc-path { font-family: Consolas, "Malgun Gothic", monospace; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .doc-find { color: var(--warn); }
-.doc-hint { margin-left: auto; font-family: var(--hint-font); color: var(--faint); }
+.doc-hint { margin-left: auto; font-family: var(--hint-font); color: var(--faint); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* A− 14 A+ at the right end (plan 261207_문서미리보기 §2 A): the hint is cut first, never these */
+.doc-font { flex: none; display: inline-flex; align-items: center; gap: 0; }
+.doc-font-btn { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 20px; padding: 0 var(--s1); background: none; color: var(--muted); border: 0; border-radius: var(--r-sm); font: inherit; line-height: 16px; cursor: pointer; }
+.doc-font-btn:hover { color: var(--text); background: var(--chrome-2); }
+.doc-font-btn.num { min-width: 22px; font-variant-numeric: tabular-nums; }
 /* contain: paint keeps any positioned content (even fixed) inside the document area */
 .doc-body { flex: 1; min-height: 0; overflow: auto; contain: layout paint; position: relative; }
 .doc-missing { padding: 24px; color: var(--muted); }
@@ -648,7 +661,7 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .doc-image-mode img.doc-image { display: block; min-width: 0; min-height: 0; max-width: 100%; max-height: 100%; object-fit: contain; }
 .doc-error { color: var(--bad); font-size: var(--fs); }
 
-.markdown-body { max-width: 980px; margin: 0 auto; padding: 16px 28px 48px; font-size: 14px; line-height: 1.6; color: var(--text); user-select: text; word-wrap: break-word; }
+.markdown-body { max-width: 980px; margin: 0 auto; padding: 16px 28px 48px; font-size: var(--doc-font, 14px); line-height: 1.6; color: var(--text); user-select: text; word-wrap: break-word; }
 .markdown-body h1, .markdown-body h2 { border-bottom: 1px solid var(--line); padding-bottom: .3em; }
 .markdown-body h1 { font-size: 1.8em; } .markdown-body h2 { font-size: 1.45em; } .markdown-body h3 { font-size: 1.2em; }
 .markdown-body h1, .markdown-body h2, .markdown-body h3, .markdown-body h4, .markdown-body h5, .markdown-body h6 { margin: 1.2em 0 .5em; line-height: 1.3; }
@@ -658,10 +671,10 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .markdown-body code { font-family: Consolas, "Cascadia Mono", "Malgun Gothic", monospace; font-size: .9em; background: var(--code-bg); padding: .1em .35em; border-radius: var(--r-sm); }
 .markdown-body pre { background: var(--pre-bg); border: 1px solid var(--line); border-radius: var(--r); padding: 10px var(--s3); overflow: auto; line-height: 1.45; }
 .markdown-body pre:has(> code.hljs) { background: var(--hljs-pre-bg); color-scheme: dark; scrollbar-color: var(--scroll-thumb-dark) var(--scroll-track); }
-.markdown-body pre code { background: none; padding: 0; font-size: 12.5px; }
+.markdown-body pre code { background: none; padding: 0; font-size: .9em; }
 .markdown-body pre.mermaid-src { color: var(--muted); }
 /* a .txt document: shown as is, long log lines wrap */
-.markdown-body pre.doc-txt { white-space: pre-wrap; overflow-wrap: anywhere; font-family: Consolas, "Malgun Gothic", monospace; font-size: 12.5px; }
+.markdown-body pre.doc-txt { white-space: pre-wrap; overflow-wrap: anywhere; font-family: Consolas, "Malgun Gothic", monospace; font-size: .9em; }
 .markdown-body blockquote { margin: 0; padding: 0 1em; color: var(--quote); border-left: 3px solid var(--line-strong); }
 .markdown-body table { border-collapse: collapse; margin: .8em 0; display: block; overflow: auto; }
 .markdown-body th, .markdown-body td { border: 1px solid var(--line); padding: var(--s1) 10px; }
@@ -674,8 +687,38 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .markdown-body li > input[type="checkbox"] { margin-right: .4em; }
 .markdown-body .mermaid { margin: .8em 0; text-align: center; }
 .markdown-body .katex-display { overflow-x: auto; overflow-y: hidden; }
+/* ⛶ over the picture / diagram under the mouse (docview.js): a click or v opens the viewer */
+.doc-fig-btn { position: absolute; z-index: 2; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 24px; padding: 0; background: var(--chrome); color: var(--muted); border: 1px solid var(--line-strong); border-radius: var(--r-sm); box-shadow: 0 2px 6px var(--shadow); cursor: pointer; }
+.doc-fig-btn:hover { color: var(--text); background: var(--chrome-2); }
 ::highlight(doc-find) { background-color: var(--find); }
 ::highlight(doc-find-cur) { background-color: var(--find-cur); color: var(--find-cur-text); }
+
+/* ---- 그림·다이어그램 전체 화면 (figview.js, plan 261207_문서미리보기 §2 B): over the whole window,
+   the tab bar and the status bar too (B1 a); the figure drawn at its zoomed size (an SVG stays sharp) ---- */
+.fig-view { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; background: var(--bg); color: var(--text); outline: none; }
+.fig-bar { flex: 0 0 auto; display: flex; align-items: center; gap: var(--s2); min-height: 32px; box-sizing: border-box; padding: 0 var(--s1) 0 var(--s3); background: var(--chrome); border-bottom: 1px solid var(--line); font-size: var(--fs); white-space: nowrap; overflow: hidden; user-select: none; }
+.fig-name { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.fig-zoom { flex: none; min-width: 3.5em; color: var(--muted); font-variant-numeric: tabular-nums; }
+.fig-nav, .fig-tools { flex: none; display: inline-flex; align-items: center; gap: 2px; }
+.fig-count { padding: 0 var(--s1); color: var(--muted); font-variant-numeric: tabular-nums; }
+.fig-hint { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: right; color: var(--faint); font-family: var(--hint-font); }
+.fig-btn { flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 28px; height: 24px; padding: 0 var(--s1); background: none; color: var(--muted); border: 1px solid transparent; border-radius: var(--r-sm); font: inherit; cursor: pointer; }
+.fig-btn:hover { color: var(--text); background: var(--chrome-2); }
+.fig-btn.close { margin-left: var(--s1); }
+.fig-stage { flex: 1; min-height: 0; position: relative; overflow: hidden; cursor: grab; touch-action: pinch-zoom; }
+.fig-stage.dragging { cursor: grabbing; }
+.fig-stage[data-bg="light"] { background: var(--fig-bg-light); }
+.fig-stage[data-bg="dark"] { background: var(--fig-bg-dark); }
+.fig-item { position: absolute; left: 0; top: 0; }
+.fig-item > img, .fig-item > svg { display: block; width: 100%; height: 100%; user-select: none; -webkit-user-drag: none; }
+.fig-msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: var(--s3); color: var(--muted); pointer-events: none; white-space: pre-wrap; text-align: center; }
+@media (max-width: 600px) {
+  /* the phone (B4 a): bigger buttons under a finger, no key hints */
+  .fig-bar { min-height: 40px; gap: var(--s1); }
+  .fig-btn { min-width: 36px; height: 32px; }
+  .fig-hint { display: none; }
+  .fig-btn.close { margin-left: auto; }
+}
 
 /* ---- status bar buttons (plan 261202 상태바버튼): cells at the right end ---- */
 .status-path, .status-attn, .status-flags { min-width: 0; overflow: hidden; text-overflow: ellipsis; }

@@ -45,6 +45,11 @@ export const PENDING_IDS = [
   'ui.fullscreen',
   // 「이슈 목록 보기」 (plan 261206 사이드바이슈표시 §I6): palette only, app.js registers it
   'issues.list',
+  // 문서 글자 크기 · 그림 전체 화면 (plan 261207_문서미리보기 §3): palette only, app.js registers them
+  'doc.fontBigger',
+  'doc.fontSmaller',
+  'doc.fontReset',
+  'doc.figure',
 ];
 
 const nine = (prefix) => Array.from({ length: 9 }, (_, i) => `${prefix}${i + 1}`);

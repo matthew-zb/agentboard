@@ -310,6 +310,10 @@ const LABELS = {
   'ui.theme': '밝은/어두운 화면 전환',
   'ui.focusMode': '집중 모드 고르기',
   'ui.fullscreen': '전체화면 전환',
+  'doc.fontBigger': '문서 글자 크게',
+  'doc.fontSmaller': '문서 글자 작게',
+  'doc.fontReset': '문서 글자 기본 크기',
+  'doc.figure': '그림 전체 화면',
 };
 
 /** Korean label of a command id (falls back to the id). */
@@ -323,7 +327,7 @@ export function commandLabel(id) {
 }
 
 /** Ids not listed as plain commands (the palette itself; ids with a dedicated entry). */
-const NOT_LISTED = new Set(['app.palette', 'pane.breakToTab', 'app.openDoc', 'pane.splitRightShell', 'pane.splitDownShell', 'issues.list']);
+const NOT_LISTED = new Set(['app.palette', 'pane.breakToTab', 'app.openDoc', 'pane.splitRightShell', 'pane.splitDownShell', 'issues.list', 'doc.figure']);
 
 /**
  * Palette-only commands with no default key (plan 261204 §5, H1/H3): listed while a pane is
@@ -341,7 +345,17 @@ export const GAME_WORDS = '게임 쉬는시간 휴식 퍼즐 블록 game break';
  * and their hidden search words: one entry each while a handler is registered, never again in
  * the bindings list (a key the user bound shows as its hint).
  */
-const PALETTE_ONLY = { 'app.manual': MANUAL_WORDS, 'app.game': GAME_WORDS };
+const DOC_FONT_WORDS = '폰트 글씨 크기 font zoom';
+const PALETTE_ONLY = {
+  'app.manual': MANUAL_WORDS,
+  'app.game': GAME_WORDS,
+  // 문서 글자 크기 (plan 261207_문서미리보기 §3): every document pane at once, so always listed
+  'doc.fontBigger': DOC_FONT_WORDS,
+  'doc.fontSmaller': DOC_FONT_WORDS,
+  'doc.fontReset': DOC_FONT_WORDS,
+};
+/** 「그림 전체 화면」: listed while a document pane is focused (the pictures of that document). */
+const FIGURE_WORDS = '그림 이미지 다이어그램 도식 전체화면 확대 image diagram figure';
 
 /** Text the palette matches a query against: the label, then an entry's hidden `keys` words. */
 export function paletteSearchText(entry) {
@@ -387,6 +401,12 @@ export function paletteItems(ws, { bindings = {}, has = () => true, autostart = 
   if (has('issues.list')) {
     const item = { label: commandLabel('issues.list'), keys: ISSUE_WORDS, action: { type: 'command', id: 'issues.list' } };
     if (bindings['issues.list']) item.hint = bindings['issues.list'];
+    out.push(item);
+  }
+  const focused = c && c.pane ? ws.panes[c.pane] : null;
+  if (focused && focused.kind && focused.kind.kind === 'doc' && has('doc.figure')) {
+    const item = { label: commandLabel('doc.figure'), keys: FIGURE_WORDS, action: { type: 'command', id: 'doc.figure' } };
+    if (bindings['doc.figure']) item.hint = bindings['doc.figure'];
     out.push(item);
   }
   if (autostart === true) out.push({ label: '로그인 시 자동 실행 끄기', hint: '현재: 켜짐', action: { type: 'autostart', on: false } });

@@ -7,10 +7,19 @@ export const FONT_KEY = 'agentboard.ui.termFont';
 export const FONT_DEFAULT = 14;
 export const FONT_MIN = 8;
 export const FONT_MAX = 28;
+// The document panes' text size (plan 261207_문서미리보기 §2 A, A1 a): one size for every document
+// pane (tab and preview), per device like the terminal font but saved apart from it.
+export const DOC_FONT_KEY = 'agentboard.ui.docFont';
+export const DOC_FONT_DEFAULT = 14;
+export const DOC_FONT_MIN = 10;
+export const DOC_FONT_MAX = 32;
+/** A font range for {@link stepFont}: the terminal's (the default) and the documents'. */
+export const TERM_FONT = Object.freeze({ def: FONT_DEFAULT, min: FONT_MIN, max: FONT_MAX });
+export const DOC_FONT = Object.freeze({ def: DOC_FONT_DEFAULT, min: DOC_FONT_MIN, max: DOC_FONT_MAX });
 /** The terminal follows the theme too (plan §5 — decision ① was 「UI only」, changed 12-04). */
 export const TERMINAL_FOLLOWS_THEME = true;
 
-const clampFont = (n) => Math.min(FONT_MAX, Math.max(FONT_MIN, Math.round(n)));
+const clampFont = (n, r = TERM_FONT) => Math.min(r.max, Math.max(r.min, Math.round(n)));
 const get = (s, k) => {
   try {
     return s ? s.getItem(k) : null;
@@ -19,12 +28,17 @@ const get = (s, k) => {
   }
 };
 
+/** A saved size of range `r`, clamped; the range's default when missing, junk or unreadable. */
+const readFont = (storage, key, r) => {
+  const raw = get(storage, key);
+  const f = raw === null || String(raw).trim() === '' ? NaN : Number(raw);
+  return Number.isFinite(f) ? clampFont(f, r) : r.def;
+};
+
 /** Saved prefs, each field falling back to its default when missing, junk or unreadable. */
 export function readPrefs(storage) {
   const t = get(storage, THEME_KEY);
-  const raw = get(storage, FONT_KEY);
-  const f = raw === null || String(raw).trim() === '' ? NaN : Number(raw);
-  return { theme: t === 'light' ? 'light' : 'dark', termFont: Number.isFinite(f) ? clampFont(f) : FONT_DEFAULT };
+  return { theme: t === 'light' ? 'light' : 'dark', termFont: readFont(storage, FONT_KEY, TERM_FONT), docFont: readFont(storage, DOC_FONT_KEY, DOC_FONT) };
 }
 
 /** true when saved; false when the storage is missing or refuses (private window, blocked site data). */
@@ -40,11 +54,14 @@ export function writePref(storage, key, value) {
 
 export const nextTheme = (theme) => (theme === 'light' ? 'dark' : 'light');
 
-/** One step of the terminal font: ±1px within FONT_MIN..FONT_MAX, 'reset' = FONT_DEFAULT. */
-export function stepFont(size, op) {
-  if (op === 'reset') return FONT_DEFAULT;
-  const cur = Number.isFinite(size) ? size : FONT_DEFAULT;
-  return clampFont(cur + (op === 'bigger' ? 1 : op === 'smaller' ? -1 : 0));
+/**
+ * One step of a font size: ±1px within the range, 'reset' = its default. `r` = {@link TERM_FONT}
+ * (the terminal, FONT_MIN..FONT_MAX) unless given ({@link DOC_FONT} for the document panes).
+ */
+export function stepFont(size, op, r = TERM_FONT) {
+  if (op === 'reset') return r.def;
+  const cur = Number.isFinite(size) ? size : r.def;
+  return clampFont(cur + (op === 'bigger' ? 1 : op === 'smaller' ? -1 : 0), r);
 }
 
 export const termThemeOf = (theme) => (TERMINAL_FOLLOWS_THEME && theme === 'light' ? 'light' : 'dark');

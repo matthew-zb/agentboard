@@ -68,5 +68,9 @@
   "pane.breakToTab": null,
   "pane.splitRightShell": null,
   "pane.splitDownShell": null,
-  "issues.list": null
+  "issues.list": null,
+  "doc.fontBigger": null,
+  "doc.fontSmaller": null,
+  "doc.fontReset": null,
+  "doc.figure": null
 }

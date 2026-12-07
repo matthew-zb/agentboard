@@ -68,7 +68,7 @@ import {
 import { mountInbox, configureInbox, setInboxFocus, revealInboxItem } from './inbox.js';
 import { mountTodo, configureTodo } from './todo.js';
 import { inboxJumpCommand } from './todo-logic.js';
-import { mountDoc, configureDocView, renderMarkdown, loadImages } from './docview.js';
+import { mountDoc, configureDocView, renderMarkdown, loadImages, setDocFont, openDocFigures } from './docview.js';
 import { openManual } from './manual-logic.js';
 import { screenPaths } from './pathlink.js';
 import { mountMemo, configureMemo } from './memo.js';
@@ -85,6 +85,8 @@ import {
 import {
   THEME_KEY,
   FONT_KEY,
+  DOC_FONT_KEY,
+  DOC_FONT,
   readPrefs,
   writePref,
   nextTheme,
@@ -577,6 +579,7 @@ let fullscreen = false;
 applyTheme(prefs.theme); // theme-boot.js already set data-theme before the first paint
 tellTermTheme(prefs.theme);
 setTermFontSize(prefs.termFont); // before the first snapshot: new terminals start at this size
+setDocFont(prefs.docFont); // every document pane (plan 261207_문서미리보기 §2 A), apart from the terminal
 
 function setFont(px) {
   if (px === prefs.termFont) return;
@@ -584,6 +587,16 @@ function setFont(px) {
   writePref(safeStorage(), FONT_KEY, px);
   setTermFontSize(px);
   if (current) renderStatus(current);
+}
+
+/** One step of the document text size ('bigger' | 'smaller' | 'reset'): keys = - 0 and A− n A+ in a
+ * document pane, the palette. Per device (localStorage) like the terminal font, saved apart from it. */
+function stepDocFont(op) {
+  const px = stepFont(prefs.docFont, op, DOC_FONT);
+  if (px === prefs.docFont) return;
+  prefs.docFont = px;
+  writePref(safeStorage(), DOC_FONT_KEY, px);
+  setDocFont(px);
 }
 
 /** Claude panes the app starts from now on take this PC's terminal theme (plan §5). This PC only:
@@ -699,6 +712,13 @@ registerCommand('ui.fontReset', () => setFont(stepFont(prefs.termFont, 'reset'))
 registerCommand('ui.theme', () => setTheme(nextTheme(prefs.theme)));
 registerCommand('ui.focusMode', () => openFocusMenu());
 registerCommand('ui.fullscreen', () => toggleFullscreen());
+registerCommand('doc.fontBigger', () => stepDocFont('bigger'));
+registerCommand('doc.fontSmaller', () => stepDocFont('smaller'));
+registerCommand('doc.fontReset', () => stepDocFont('reset'));
+// 「그림 전체 화면」 (plan 261207_문서미리보기 §2 B): the focused document pane's v
+registerCommand('doc.figure', () => {
+  if (!openDocFigures(current ? focusedPaneId(current.workspace) : null)) toast('문서 창에서 쓰는 명령입니다 (그림·다이어그램 전체 화면)', 'info');
+});
 
 refreshFullscreen();
 if (api.isRemote()) document.addEventListener('fullscreenchange', refreshFullscreen);
@@ -1226,7 +1246,7 @@ configurePanes({
           : kind === 'dashboard' ? mountDashboard(paneId) : kind === 'todo' ? mountTodo(paneId) : null,
 });
 configureInbox({ toast, confirm, promptText, choose, onOpenFile: openDoc, pickFiles });
-configureDocView({ toast, prompt, choose });
+configureDocView({ toast, prompt, choose, docFont: stepDocFont });
 configureMemo({ render: renderMarkdown, loadImages, confirm, toast, choose });
 // Enter / double-click on a dashboard row focuses that pane (a user action, queued like keys)
 configureDashboard({ jump: (cmd) => enqueue(() => execute([cmd])), toast });

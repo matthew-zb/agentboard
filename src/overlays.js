@@ -107,6 +107,9 @@ function open(build) {
   });
 }
 
+/** `open` for an overlay built in another module (figview.js: the full-screen figure viewer). */
+export { open as openOverlay };
+
 /** Backdrop + centred box. A mousedown on the backdrop cancels. */
 function dialog(cls, onOutside) {
   const back = h('div', 'ov-backdrop');

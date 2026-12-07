@@ -17,7 +17,11 @@
 //
 // Keys (document pane focused; app shortcuts are handled first by the key router): j/k line,
 // Space/Shift+Space page, g/G top/bottom, / search (n/N), o table of contents, f pick a link (the
-// same path as a click), [ ] back/forward, r reload. The file is polled by the backend (1 s); a change reloads keeping the scroll position.
+// same path as a click), [ ] back/forward, r reload, = (+) / - / 0 text size (every document pane at
+// once: `setDocFont`, plan 261207_문서미리보기 §2 A; also A− n A+ at the right of the head bar),
+// v full screen (§2 B, figview.js: one figure → at once, several → 「그림 고르기」; a picture preview:
+// v or Enter). The mouse: ⛶ at the top right of a picture or diagram under it, or a double click.
+// The file is polled by the backend (1 s); a change reloads keeping the scroll position.
 // No top-level DOM access (Node-importable); the engine is imported on first use.
 import * as api from './api.js';
 import {
@@ -47,7 +51,13 @@ import {
   previewChanged,
   imageView,
   failedLoad,
+  docFontButtons,
+  figureNames,
+  figureChoices,
 } from './docview-logic.js';
+import { DOC_FONT_DEFAULT } from './ui-prefs-logic.js';
+import { setIcon } from './icons.js';
+import { openFigureViewer } from './figview.js';
 import { isFocusTrapKey, focusLost } from './inbox-logic.js';
 import { viewKindOf } from './pathlink-logic.js';
 
@@ -282,6 +292,8 @@ export function loadImages(rel, images, alive) {
 }
 
 let mermaidSeq = 0;
+/** A rendered `div.mermaid` → its Mermaid source (the full-screen viewer draws it again). */
+const mermaidSource = new WeakMap();
 
 /**
  * Mermaid SVG (string) of render `rid` → sanitized fragment: no images, links, scripts, foreign
@@ -353,12 +365,36 @@ async function renderMermaidIn(el, alive) {
       const div = document.createElement('div');
       div.className = 'mermaid';
       div.appendChild(await cleanMermaidSvg(svg, rid));
+      mermaidSource.set(div, pre.textContent);
       pre.replaceWith(div);
     } catch (err) {
       pre.before(errorLine(err));
     }
   }
 }
+
+/**
+ * A diagram for the full-screen viewer: its source drawn again (the document's SVG is not copied —
+ * its ids would clash) under a new render id, then cleaned like the document's.
+ */
+async function drawDiagram(source) {
+  const m = await loadMermaid();
+  const rid = `mermaid-svg-${++mermaidSeq}`;
+  const { svg } = await m.render(rid, source);
+  return cleanMermaidSvg(svg, rid);
+}
+
+const themeListeners = new Set(); // open viewers: the theme changed
+
+/** What the full-screen viewer gets from here (figview.js). */
+const viewerDeps = {
+  drawDiagram,
+  onTheme: (cb) => {
+    themeListeners.add(cb);
+    return () => themeListeners.delete(cb);
+  },
+  theme: () => (document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'),
+};
 
 function errorLine(err) {
   const msg = document.createElement('div');
@@ -408,14 +444,28 @@ const deps = {
   toast: (m) => console.error('[agentboard]', m),
   prompt: async () => null,
   choose: async () => null,
+  /** A step of the document text size ('bigger' | 'smaller' | 'reset'): app.js saves it and calls setDocFont. */
+  docFont: () => {},
 };
 
-/** `{toast(msg, kind?), prompt(title, initial), choose(title, options)}` (app.js). */
+/** `{toast(msg, kind?), prompt(title, initial), choose(title, options), docFont(op)}` (app.js). */
 export function configureDocView(d) {
   Object.assign(deps, d);
 }
 
 const views = new Map(); // paneId → view
+let docFontPx = DOC_FONT_DEFAULT;
+
+/**
+ * The document text size of every document pane (plan 261207_문서미리보기 §2 A, A1 a): the CSS
+ * variable `--doc-font` (style.css `.markdown-body`; the memo keeps its own size) and the number in
+ * each head bar. app.js calls it at start and after each step.
+ */
+export function setDocFont(px) {
+  docFontPx = px;
+  if (globalThis.document) document.documentElement.style.setProperty('--doc-font', `${px}px`);
+  for (const v of views.values()) v.fontChanged();
+}
 let unlisten = null;
 let themeWatch = null;
 
@@ -426,6 +476,7 @@ function listen() {
     themeWatch = watchMermaidTheme(document.documentElement, () => {
       mermaidPromise = null;
       for (const v of views.values()) v.changed();
+      for (const f of [...themeListeners]) f(); // an open full-screen viewer draws its diagram again
     });
   }
   if (unlisten) return;
@@ -452,6 +503,17 @@ function el(tag, cls, text) {
 }
 
 /**
+ * 「그림 전체 화면」 (palette `doc.figure`) in document pane `paneId`: as its `v`. false when the
+ * pane is not a document pane.
+ */
+export function openDocFigures(paneId) {
+  const v = paneId != null ? views.get(paneId) : null;
+  if (!v) return false;
+  v.figures();
+  return true;
+}
+
+/**
  * Mount a document view for pane `paneId` showing `model.docPath`; returns `{el, focus(),
  * dispose()}` (pane.js mounts it once per pane id and disposes it with the pane).
  */
@@ -462,11 +524,50 @@ export function mountDoc(paneId, model) {
   const pathEl = el('span', 'doc-path', (model && model.name) || '');
   const stateEl = el('span', 'doc-state');
   const findEl = el('span', 'doc-find hidden');
-  const hint = el('span', 'doc-hint', '/ 검색 · o 목차 · f 링크 · [ ] 뒤/앞 · r 새로고침');
-  bar.append(pathEl, stateEl, findEl, hint);
+  const hint = el('span', 'doc-hint', '/ 검색 · o 목차 · f 링크 · v 그림 · [ ] 뒤/앞 · r 새로고침');
+  const fontBox = el('span', 'doc-font');
+  const fontBtns = new Map(); // step → button (built once; paintFont changes text and title)
+  for (const b of docFontButtons(docFontPx, DOC_FONT_DEFAULT)) {
+    const btn = el('button', b.id === 'reset' ? 'doc-font-btn num' : 'doc-font-btn');
+    btn.type = 'button';
+    btn.tabIndex = -1;
+    btn.dataset.step = b.id;
+    btn.addEventListener('mousedown', (e) => e.preventDefault()); // the document keeps the keys
+    btn.addEventListener('click', () => deps.docFont(b.id));
+    fontBox.appendChild(btn);
+    fontBtns.set(b.id, btn);
+  }
+  const paintFont = () => {
+    for (const b of docFontButtons(docFontPx, DOC_FONT_DEFAULT)) {
+      const btn = fontBtns.get(b.id);
+      if (btn.dataset.text !== b.text) {
+        if (b.id === 'reset') btn.textContent = b.text;
+        else setIcon(btn, b.text);
+        btn.dataset.text = b.text;
+      }
+      btn.title = b.title;
+      btn.setAttribute('aria-label', b.title);
+    }
+  };
+  paintFont();
+  bar.append(pathEl, stateEl, findEl, hint, fontBox);
   const body = el('div', 'doc-body');
   const content = el('div', 'doc-content markdown-body');
   body.appendChild(content);
+  // ⛶ over the picture / diagram under the mouse (one button, moved to it; outside the content, so
+  // a render never removes it and search never sees it)
+  const figBtn = el('button', 'doc-fig-btn hidden');
+  figBtn.type = 'button';
+  figBtn.tabIndex = -1;
+  setIcon(figBtn, '⛶');
+  figBtn.title = '전체 화면으로 보기 (v · 두 번 누르기)';
+  figBtn.setAttribute('aria-label', figBtn.title);
+  body.appendChild(figBtn);
+  let hovered = null; // the figure ⛶ stands on
+  const hideFigBtn = () => {
+    hovered = null;
+    figBtn.classList.add('hidden');
+  };
   root.append(bar, body);
 
   const st = {
@@ -482,9 +583,12 @@ export function mountDoc(paneId, model) {
     busy: false, // a prompt / choose flow is open
     reloadQueued: false,
     loading: 0, // loads in flight
+    image: false, // a picture preview is shown (v and Enter open it full screen)
   };
 
   const showMessage = (title, detail) => {
+    st.image = false;
+    hideFigBtn();
     content.classList.remove('doc-image-mode');
     content.replaceChildren();
     const box = el('div', 'doc-missing');
@@ -542,6 +646,8 @@ export function mountDoc(paneId, model) {
     if (moved || mode === 'init') api.docWatch(paneId, doc.rel).catch((e) => deps.toast(e));
 
     const hadFocus = root.contains(document.activeElement);
+    st.image = false;
+    hideFigBtn();
     content.classList.remove('doc-image-mode');
     content.replaceChildren(rendered.frag);
     const alive = () => gen === st.gen && !st.disposed;
@@ -600,6 +706,8 @@ export function mountDoc(paneId, model) {
       if (gen === st.gen && !st.disposed) showMessage('그림을 표시할 수 없습니다', `그림 파일을 풀 수 없습니다: ${img.rel}`);
     });
     pic.src = img.url;
+    st.image = true;
+    hideFigBtn();
     content.classList.add('doc-image-mode');
     content.replaceChildren(pic);
     body.scrollTop = mode === 'history' ? scroll : 0;
@@ -738,6 +846,10 @@ export function mountDoc(paneId, model) {
       if (e) load(e.rel, { mode: 'history', scroll: e.scroll }).then((ok) => ok || st.hist.back(0));
     },
     reload: () => reload(),
+    fontBigger: () => deps.docFont('bigger'),
+    fontSmaller: () => deps.docFont('smaller'),
+    fontReset: () => deps.docFont('reset'),
+    figure: () => openFigures(null),
   };
 
   function reload() {
@@ -755,8 +867,8 @@ export function mountDoc(paneId, model) {
       e.preventDefault(); // focus never wanders into a neighbouring terminal
       return;
     }
-    const a = docKeyAction(e);
-    if (!a) return;
+    const a = docKeyAction(e, { image: st.image });
+    if (!a || !actions[a]) return;
     e.preventDefault();
     e.stopPropagation();
     actions[a]();
@@ -781,15 +893,103 @@ export function mountDoc(paneId, model) {
   }
   const onDrag = (e) => e.preventDefault(); // no dragging links/images out of (or into) the view
 
+  // ---- 그림·다이어그램 전체 화면 (plan 261207_문서미리보기 §2 B, figview.js)
+
+  const FIG_SEL = 'img.doc-img, img.doc-image, div.mermaid';
+  /** A picture that has its data: URL (not loading, not failed), or a diagram whose source is kept. */
+  const usable = (f) =>
+    f.tagName === 'IMG' ? !f.classList.contains('loading') && /^data:image\//.test(f.getAttribute('src') || '') : mermaidSource.has(f);
+  const figureAt = (t) => {
+    const f = t && t.closest ? t.closest(FIG_SEL) : null;
+    return f && content.contains(f) && usable(f) ? f : null;
+  };
+  /** The box drawn on screen: a diagram's SVG (its div is as wide as the document). */
+  const shownRect = (f) => (f.tagName === 'IMG' ? f : f.querySelector('svg') || f).getBoundingClientRect();
+
+  /**
+   * The viewer over the window: on figure element `at` (⛶, a double click), else the only figure,
+   * else 「그림 고르기」 (on screen first). A picture preview has one figure: it opens at once.
+   */
+  function openFigures(at) {
+    const els = [...content.querySelectorAll(FIG_SEL)].filter(usable);
+    if (!els.length) {
+      deps.toast('이 문서에는 그림·다이어그램이 없습니다', 'info');
+      return;
+    }
+    const b = body.getBoundingClientRect();
+    const figs = els.map((f) => {
+      const r = shownRect(f);
+      return {
+        kind: f.tagName === 'IMG' ? 'image' : 'diagram',
+        alt: f.getAttribute('alt') || '',
+        source: mermaidSource.get(f) || '',
+        visible: r.width > 0 && r.bottom > b.top && r.top < b.bottom,
+      };
+    });
+    const names = figureNames(figs);
+    const entries = figs.map((f, i) =>
+      f.kind === 'image' ? { kind: 'image', name: names[i], url: els[i].getAttribute('src') } : { kind: 'diagram', name: names[i], source: f.source },
+    );
+    const show = (i) => openFigureViewer(entries, i, viewerDeps);
+    if (at) {
+      show(Math.max(0, els.indexOf(at)));
+      return;
+    }
+    if (entries.length === 1) {
+      show(0);
+      return;
+    }
+    flow(async () => {
+      const i = await deps.choose('그림 고르기 — ↑↓ · Enter · Esc', figureChoices(figs));
+      if (i != null && !st.disposed) show(i);
+    });
+  }
+
+  const onOver = (e) => {
+    if (figBtn.contains(e.target)) return;
+    const f = figureAt(e.target);
+    if (!f) {
+      hideFigBtn();
+      return;
+    }
+    if (f === hovered) return;
+    hovered = f;
+    const r = shownRect(f);
+    const b = body.getBoundingClientRect();
+    figBtn.style.top = `${Math.max(r.top, b.top) - b.top + body.scrollTop + 6}px`;
+    figBtn.style.left = `${Math.min(r.right, b.right) - b.left + body.scrollLeft - 32}px`;
+    figBtn.classList.remove('hidden');
+  };
+  const onFigBtnDown = (e) => e.preventDefault(); // the document keeps the keys
+  const onFigBtn = () => {
+    const f = hovered && hovered.isConnected ? hovered : null;
+    hideFigBtn();
+    openFigures(f);
+  };
+  const onDbl = (e) => {
+    const f = figureAt(e.target);
+    if (!f) return;
+    e.preventDefault();
+    hideFigBtn();
+    openFigures(f);
+  };
+
   root.addEventListener('keydown', onKey);
   root.addEventListener('click', onClick);
   root.addEventListener('auxclick', onClick);
   root.addEventListener('dragstart', onDrag);
+  content.addEventListener('mouseover', onOver);
+  body.addEventListener('mouseleave', hideFigBtn);
+  root.addEventListener('dblclick', onDbl);
+  figBtn.addEventListener('mousedown', onFigBtnDown);
+  figBtn.addEventListener('click', onFigBtn);
 
   const view = {
     changed() {
       if (!st.disposed) reload(); // also a document that was missing and has now appeared
     },
+    fontChanged: paintFont,
+    figures: () => openFigures(null),
   };
   views.set(paneId, view);
   listen();
@@ -817,6 +1017,11 @@ export function mountDoc(paneId, model) {
       root.removeEventListener('click', onClick);
       root.removeEventListener('auxclick', onClick);
       root.removeEventListener('dragstart', onDrag);
+      content.removeEventListener('mouseover', onOver);
+      body.removeEventListener('mouseleave', hideFigBtn);
+      root.removeEventListener('dblclick', onDbl);
+      figBtn.removeEventListener('mousedown', onFigBtnDown);
+      figBtn.removeEventListener('click', onFigBtn);
       if (views.get(paneId) === view) views.delete(paneId);
       searchRanges.delete(paneId);
       paintHighlights();
