@@ -488,20 +488,43 @@ const KEYS = {
   BracketLeft: 'back',
   BracketRight: 'forward',
   KeyR: 'reload',
+  // 문서 글자 크기 (plan 261207_문서미리보기 §2 A, A2 a: no Ctrl — Ctrl+= stays the terminal's)
+  Equal: 'fontBigger',
+  NumpadAdd: 'fontBigger',
+  Minus: 'fontSmaller',
+  NumpadSubtract: 'fontSmaller',
+  Digit0: 'fontReset',
+  Numpad0: 'fontReset',
+  // 그림·다이어그램 전체 화면 (§2 B)
+  KeyV: 'figure',
 };
-const SHIFTED = { Space: 'pageUp', KeyG: 'bottom', KeyN: 'prev' };
-const REPEATS = new Set(['lineDown', 'lineUp', 'pageDown', 'pageUp', 'next', 'prev']);
+const SHIFTED = { Space: 'pageUp', KeyG: 'bottom', KeyN: 'prev', Equal: 'fontBigger' /* + */ };
+const REPEATS = new Set(['lineDown', 'lineUp', 'pageDown', 'pageUp', 'next', 'prev', 'fontBigger', 'fontSmaller']);
 
 /**
  * Document-pane action for a keydown (by `KeyboardEvent.code`), or null. Ctrl/Alt/Meta chords
- * stay with the app key router (which runs first anyway); Shift only for Space/G/N; IME
- * composition ignored; held keys repeat only for scrolling and n/N.
+ * stay with the app key router (which runs first anyway); Shift only for Space/G/N/+; IME
+ * composition ignored; held keys repeat only for scrolling, n/N and the font steps. `image`: the
+ * pane shows a picture (preview) — Enter opens it full screen too.
  */
-export function docKeyAction(e) {
+export function docKeyAction(e, { image = false } = {}) {
   if (!e || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return null;
+  if (image && (e.code === 'Enter' || e.code === 'NumpadEnter')) return e.shiftKey || e.repeat ? null : 'figure';
   const a = e.shiftKey ? SHIFTED[e.code] || null : KEYS[e.code] || null;
   if (a && e.repeat && !REPEATS.has(a)) return null;
   return a;
+}
+
+/**
+ * The document head bar's text-size buttons (plan §2 A), left to right: `A−`, the size now (a
+ * click = the default size), `A+`; `id` = the step (`stepFont` op), the key in the title.
+ */
+export function docFontButtons(px, def = 14) {
+  return [
+    { id: 'smaller', text: 'A−', title: `문서 글자 작게 (-) — 지금 ${px}px` },
+    { id: 'reset', text: String(px), title: `문서 글자 기본 크기로 (0) — 기본 ${def}px` },
+    { id: 'bigger', text: 'A+', title: `문서 글자 크게 (= 또는 +) — 지금 ${px}px` },
+  ];
 }
 
 /** Start offsets of non-overlapping, case-insensitive matches of `query` in `text`. */

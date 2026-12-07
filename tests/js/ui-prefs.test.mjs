@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   THEME_KEY, FONT_KEY, FONT_DEFAULT, FONT_MIN, FONT_MAX, TERMINAL_FOLLOWS_THEME,
+  DOC_FONT_KEY, DOC_FONT_DEFAULT, DOC_FONT_MIN, DOC_FONT_MAX, DOC_FONT,
   readPrefs, writePref, nextTheme, stepFont, termThemeOf, terminalColors, focusMenuOptions, statusButtons,
 } from '../../src/ui-prefs-logic.js';
 
@@ -13,13 +14,13 @@ const mem = (init = {}) => {
 const throwing = { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('blocked'); } };
 
 test('readPrefs: defaults when empty, missing or blocked storage', () => {
-  assert.deepEqual(readPrefs(mem()), { theme: 'dark', termFont: 14 });
-  assert.deepEqual(readPrefs(null), { theme: 'dark', termFont: 14 });
-  assert.deepEqual(readPrefs(throwing), { theme: 'dark', termFont: 14 });
+  assert.deepEqual(readPrefs(mem()), { theme: 'dark', termFont: 14, docFont: 14 });
+  assert.deepEqual(readPrefs(null), { theme: 'dark', termFont: 14, docFont: 14 });
+  assert.deepEqual(readPrefs(throwing), { theme: 'dark', termFont: 14, docFont: 14 });
 });
 test('readPrefs: valid values kept, junk falls back per field', () => {
-  assert.deepEqual(readPrefs(mem({ [THEME_KEY]: 'light', [FONT_KEY]: '18' })), { theme: 'light', termFont: 18 });
-  assert.deepEqual(readPrefs(mem({ [THEME_KEY]: 'blue', [FONT_KEY]: 'x' })), { theme: 'dark', termFont: 14 });
+  assert.deepEqual(readPrefs(mem({ [THEME_KEY]: 'light', [FONT_KEY]: '18' })), { theme: 'light', termFont: 18, docFont: 14 });
+  assert.deepEqual(readPrefs(mem({ [THEME_KEY]: 'blue', [FONT_KEY]: 'x' })), { theme: 'dark', termFont: 14, docFont: 14 });
   assert.equal(readPrefs(mem({ [FONT_KEY]: '99' })).termFont, FONT_MAX);
   assert.equal(readPrefs(mem({ [FONT_KEY]: '3' })).termFont, FONT_MIN);
   assert.equal(readPrefs(mem({ [FONT_KEY]: '15.6' })).termFont, 16);
@@ -43,6 +44,44 @@ test('stepFont: ±1 within 8..28, reset = 14', () => {
   assert.equal(stepFont(8, 'smaller'), 8);
   assert.equal(stepFont(20, 'reset'), FONT_DEFAULT);
   assert.equal(stepFont(NaN, 'bigger'), 15);
+});
+
+// ---- 문서 글자 크기 (plan 261207_문서미리보기 §2 A, A1 a: every document pane, per device)
+test('doc font: its own key, 14px default, 10..32', () => {
+  assert.equal(DOC_FONT_KEY, 'agentboard.ui.docFont');
+  assert.notEqual(DOC_FONT_KEY, FONT_KEY, 'saved apart from the terminal font');
+  assert.deepEqual([DOC_FONT_DEFAULT, DOC_FONT_MIN, DOC_FONT_MAX], [14, 10, 32]);
+  assert.deepEqual(DOC_FONT, { def: 14, min: 10, max: 32 });
+});
+test('readPrefs: docFont read from its key, clamped to 10..32, junk → 14; the terminal font untouched', () => {
+  assert.equal(readPrefs(mem({ [DOC_FONT_KEY]: '20' })).docFont, 20);
+  assert.equal(readPrefs(mem({ [DOC_FONT_KEY]: '99' })).docFont, 32);
+  assert.equal(readPrefs(mem({ [DOC_FONT_KEY]: '3' })).docFont, 10);
+  assert.equal(readPrefs(mem({ [DOC_FONT_KEY]: '15.6' })).docFont, 16);
+  assert.equal(readPrefs(mem({ [DOC_FONT_KEY]: 'x' })).docFont, 14);
+  assert.equal(readPrefs(mem({ [DOC_FONT_KEY]: ' ' })).docFont, 14);
+  // the two sizes never leak into each other
+  assert.deepEqual(readPrefs(mem({ [DOC_FONT_KEY]: '30', [FONT_KEY]: '9' })), { theme: 'dark', termFont: 9, docFont: 30 });
+  assert.equal(readPrefs(mem({ [FONT_KEY]: '28' })).docFont, 14);
+  // 29..32 are documents only: the terminal still stops at 28
+  assert.equal(readPrefs(mem({ [FONT_KEY]: '30' })).termFont, 28);
+});
+test('stepFont with the doc range: ±1 within 10..32, reset = 14; the default range stays the terminal one', () => {
+  assert.equal(stepFont(14, 'bigger', DOC_FONT), 15);
+  assert.equal(stepFont(14, 'smaller', DOC_FONT), 13);
+  assert.equal(stepFont(32, 'bigger', DOC_FONT), 32);
+  assert.equal(stepFont(10, 'smaller', DOC_FONT), 10);
+  assert.equal(stepFont(28, 'bigger', DOC_FONT), 29, 'past the terminal maximum');
+  assert.equal(stepFont(9, 'smaller', DOC_FONT), 10, 'below the doc minimum → the minimum');
+  assert.equal(stepFont(25, 'reset', DOC_FONT), 14);
+  assert.equal(stepFont(NaN, 'smaller', DOC_FONT), 13);
+  assert.equal(stepFont(28, 'bigger'), 28, 'no range → the terminal one (8..28)');
+});
+test('the doc font is written under its own key (writePref)', () => {
+  const s = mem({ [FONT_KEY]: '14' });
+  assert.equal(writePref(s, DOC_FONT_KEY, 18), true);
+  assert.equal(s.m.get(DOC_FONT_KEY), '18');
+  assert.equal(s.m.get(FONT_KEY), '14');
 });
 test('the terminal follows the theme (TERMINAL_FOLLOWS_THEME, plan §5 — decision ① changed)', () => {
   assert.equal(TERMINAL_FOLLOWS_THEME, true);

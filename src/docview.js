@@ -17,7 +17,9 @@
 //
 // Keys (document pane focused; app shortcuts are handled first by the key router): j/k line,
 // Space/Shift+Space page, g/G top/bottom, / search (n/N), o table of contents, f pick a link (the
-// same path as a click), [ ] back/forward, r reload. The file is polled by the backend (1 s); a change reloads keeping the scroll position.
+// same path as a click), [ ] back/forward, r reload, = (+) / - / 0 text size (every document pane at
+// once: `setDocFont`, plan 261207_문서미리보기 §2 A; also A− n A+ at the right of the head bar).
+// The file is polled by the backend (1 s); a change reloads keeping the scroll position.
 // No top-level DOM access (Node-importable); the engine is imported on first use.
 import * as api from './api.js';
 import {
@@ -47,7 +49,10 @@ import {
   previewChanged,
   imageView,
   failedLoad,
+  docFontButtons,
 } from './docview-logic.js';
+import { DOC_FONT_DEFAULT } from './ui-prefs-logic.js';
+import { setIcon } from './icons.js';
 import { isFocusTrapKey, focusLost } from './inbox-logic.js';
 import { viewKindOf } from './pathlink-logic.js';
 
@@ -408,14 +413,28 @@ const deps = {
   toast: (m) => console.error('[agentboard]', m),
   prompt: async () => null,
   choose: async () => null,
+  /** A step of the document text size ('bigger' | 'smaller' | 'reset'): app.js saves it and calls setDocFont. */
+  docFont: () => {},
 };
 
-/** `{toast(msg, kind?), prompt(title, initial), choose(title, options)}` (app.js). */
+/** `{toast(msg, kind?), prompt(title, initial), choose(title, options), docFont(op)}` (app.js). */
 export function configureDocView(d) {
   Object.assign(deps, d);
 }
 
 const views = new Map(); // paneId → view
+let docFontPx = DOC_FONT_DEFAULT;
+
+/**
+ * The document text size of every document pane (plan 261207_문서미리보기 §2 A, A1 a): the CSS
+ * variable `--doc-font` (style.css `.markdown-body`; the memo keeps its own size) and the number in
+ * each head bar. app.js calls it at start and after each step.
+ */
+export function setDocFont(px) {
+  docFontPx = px;
+  if (globalThis.document) document.documentElement.style.setProperty('--doc-font', `${px}px`);
+  for (const v of views.values()) v.fontChanged();
+}
 let unlisten = null;
 let themeWatch = null;
 
@@ -463,7 +482,32 @@ export function mountDoc(paneId, model) {
   const stateEl = el('span', 'doc-state');
   const findEl = el('span', 'doc-find hidden');
   const hint = el('span', 'doc-hint', '/ 검색 · o 목차 · f 링크 · [ ] 뒤/앞 · r 새로고침');
-  bar.append(pathEl, stateEl, findEl, hint);
+  const fontBox = el('span', 'doc-font');
+  const fontBtns = new Map(); // step → button (built once; paintFont changes text and title)
+  for (const b of docFontButtons(docFontPx, DOC_FONT_DEFAULT)) {
+    const btn = el('button', b.id === 'reset' ? 'doc-font-btn num' : 'doc-font-btn');
+    btn.type = 'button';
+    btn.tabIndex = -1;
+    btn.dataset.step = b.id;
+    btn.addEventListener('mousedown', (e) => e.preventDefault()); // the document keeps the keys
+    btn.addEventListener('click', () => deps.docFont(b.id));
+    fontBox.appendChild(btn);
+    fontBtns.set(b.id, btn);
+  }
+  const paintFont = () => {
+    for (const b of docFontButtons(docFontPx, DOC_FONT_DEFAULT)) {
+      const btn = fontBtns.get(b.id);
+      if (btn.dataset.text !== b.text) {
+        if (b.id === 'reset') btn.textContent = b.text;
+        else setIcon(btn, b.text);
+        btn.dataset.text = b.text;
+      }
+      btn.title = b.title;
+      btn.setAttribute('aria-label', b.title);
+    }
+  };
+  paintFont();
+  bar.append(pathEl, stateEl, findEl, hint, fontBox);
   const body = el('div', 'doc-body');
   const content = el('div', 'doc-content markdown-body');
   body.appendChild(content);
@@ -738,6 +782,9 @@ export function mountDoc(paneId, model) {
       if (e) load(e.rel, { mode: 'history', scroll: e.scroll }).then((ok) => ok || st.hist.back(0));
     },
     reload: () => reload(),
+    fontBigger: () => deps.docFont('bigger'),
+    fontSmaller: () => deps.docFont('smaller'),
+    fontReset: () => deps.docFont('reset'),
   };
 
   function reload() {
@@ -756,7 +803,7 @@ export function mountDoc(paneId, model) {
       return;
     }
     const a = docKeyAction(e);
-    if (!a) return;
+    if (!a || !actions[a]) return;
     e.preventDefault();
     e.stopPropagation();
     actions[a]();
@@ -790,6 +837,7 @@ export function mountDoc(paneId, model) {
     changed() {
       if (!st.disposed) reload(); // also a document that was missing and has now appeared
     },
+    fontChanged: paintFont,
   };
   views.set(paneId, view);
   listen();

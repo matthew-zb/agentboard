@@ -627,7 +627,7 @@ AgentBoard 창들의 상태를 한 화면에 모은 탭입니다(하나만 열�
 | 집중 모드 고르기(일반·집중근무·전달 멈춤) | `Ctrl+Alt+f` | `ui.focusMode` |
 | 전체화면 전환 | `F11` | `ui.fullscreen` |
 
-기본 키가 없는(팔레트 전용) 명령: `app.manual`, `pane.breakToTab`, `pane.splitRightShell`, `pane.splitDownShell`, `issues.list`
+기본 키가 없는(팔레트 전용) 명령: `app.manual`, `pane.breakToTab`, `pane.splitRightShell`, `pane.splitDownShell`, `issues.list`, `doc.fontBigger`, `doc.fontSmaller`, `doc.fontReset`, `doc.figure`
 <!-- KEYTABLE:END -->
 
 팔레트 「셸로 창 좌우 분할」·「셸로 창 상하 분할」(`pane.splitRightShell`·`pane.splitDownShell`, 기본 키 없음)은 포커스 창이 에이전트여도 새 창을 늘 기본 셸(PowerShell — `pwsh`가 있으면 `pwsh`)로 엽니다. 작업 폴더는 포커스 창의 폴더이고 포커스는 새 셸 창으로 갑니다. 팔레트에서 「가로」·「세로」·「셸」로도 찾습니다. `Alt+\`·`Alt+-`(「창 좌우/상하 분할」)는 지금처럼 포커스 창과 같은 프로그램을 띄웁니다.
