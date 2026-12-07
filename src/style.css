@@ -259,6 +259,8 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .pane-status.starting { color: var(--accent); }
 .pane-status.failed { color: var(--bad); }
 .pane-warn { display: inline-flex; color: var(--warn); cursor: help; }
+/* ◐: its Claude started with the other theme (plan 261207 A); the tooltip says ⟳ fixes it */
+.pane-theme-mark { flex-shrink: 0; color: var(--warn); font-size: var(--fs-s); cursor: help; }
 .spacer { flex: 1; }
 .pane-btn { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; width: 22px; height: 20px; padding: 0; background: none; border: none; border-radius: var(--r-sm); color: var(--faint); font-size: var(--fs-l); cursor: pointer; }
 .pane-btn:hover { color: var(--text); background: var(--chrome-2); }
@@ -285,6 +287,7 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .flag.focus-mode { color: var(--warn); font-weight: 600; cursor: help; }
 .flag.sync { color: var(--accent); background: var(--accent-soft); font-weight: 600; }
 .flag.errors { color: var(--warn); cursor: pointer; }
+.flag.claude-theme { color: var(--warn); cursor: pointer; } /* click: restart the idle ones (plan 261207 A) */
 .flag.env { color: var(--muted); cursor: help; }
 .flag.env.env-error { color: var(--env-error); font-weight: 600; }
 .flag.remote-conn { color: var(--bad); font-weight: 600; cursor: help; }

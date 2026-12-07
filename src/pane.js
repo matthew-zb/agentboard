@@ -8,7 +8,7 @@ import { SearchAddon } from './vendor/addon-search.mjs';
 import { WebglAddon } from './vendor/addon-webgl.mjs';
 import * as api from './api.js';
 import { remoteFontSize } from './remote-logic.js';
-import { FONT_DEFAULT, terminalColors, terminalContrast } from './ui-prefs-logic.js';
+import { FONT_DEFAULT, terminalColors, terminalContrast, claudeThemeMark } from './ui-prefs-logic.js';
 import { paneActivity } from './status-logic.js';
 import { registerPathLinks } from './pathlink.js';
 import { setIcon } from './icons.js';
@@ -516,8 +516,9 @@ export function pasteText(paneId, text) {
 
 /**
  * Header element for a Pane model: mark (paneMark, `entry` = its board_status entry), name,
- * profile, ⚠, ⟳, ✕. The separate ⚠ carries what the mark does not: with an activity mark (the
- * attention is ⚠ / ? there) only the prompt warning; without one, attention and prompt warning.
+ * profile, ⚠, ◐ (its Claude theme is not the terminal theme), ⟳, ✕. The separate ⚠ carries what
+ * the mark does not: with an activity mark (the attention is ⚠ / ? there) only the prompt warning;
+ * without one, attention and prompt warning.
  */
 export function paneHeader(pane, entry = null, nowMs = Date.now()) {
   const h = div('pane-header');
@@ -547,6 +548,16 @@ export function paneHeader(pane, entry = null, nowMs = Date.now()) {
   const spacer = document.createElement('span');
   spacer.className = 'spacer';
   h.appendChild(spacer);
+  // ◐: its Claude started with the other theme (plan 261207 A) — not on a remote browser, whose
+  // theme is its own: ⟳ there would still start this PC's theme
+  const mark = claudeThemeMark(api.isRemote() ? null : claudeThemes[pane.id], termTheme);
+  if (mark) {
+    const m = document.createElement('span');
+    m.className = 'pane-theme-mark';
+    m.textContent = mark.text;
+    m.title = mark.title;
+    h.appendChild(m);
+  }
   if (headerButtons(pane).includes('restart')) h.appendChild(button('restart', '⟳', '재시작', () => restartPane(pane.id)));
   h.appendChild(button('close', '✕', '창 닫기', () => run({ type: 'closePane', pane: pane.id })));
   return h;

@@ -11,8 +11,10 @@ import {
   terminalColors,
   terminalContrast,
   CONTRAST_RAISED,
-  claudeThemeNotice,
-  CLAUDE_RESTART_NOTICE,
+  mismatchedClaude,
+  claudeThemeMark,
+  claudeThemeFlag,
+  claudeRestartFlow,
 } from '../../src/ui-prefs-logic.js';
 
 const src = (p) => readFileSync(new URL(`../../${p}`, import.meta.url), 'utf8');
@@ -71,30 +73,160 @@ test('contrast: 4.5 on a light terminal; on a dark one only for a Claude pane st
   assert.equal(terminalContrast('dark', null), 1);
 });
 
-test('the notice after a theme switch: only while a Claude pane runs with the other theme', () => {
-  assert.equal(CLAUDE_RESTART_NOTICE, 'Claude 창은 다시 띄우면 새 색으로 맞춰집니다');
-  assert.equal(claudeThemeNotice({ p1: 'dark', p2: 'light' }, 'light'), CLAUDE_RESTART_NOTICE);
-  assert.equal(claudeThemeNotice({ p1: 'light' }, 'light'), null);
-  assert.equal(claudeThemeNotice({}, 'dark'), null);
-  assert.equal(claudeThemeNotice(undefined, 'dark'), null, 'board not read yet / an older backend');
+// Theme-mismatched Claude panes (plan 261207 밝은테마_diff배경 A — G0 failed: a running Claude
+// never re-reads its --settings theme, gate-settings-reload.md): marked in the pane header, counted
+// in a status bar flag that stays, and restarted on request (idle panes only, after a confirm).
+const NOW = Date.parse('2026-12-07T15:00:00+09:00');
+const run = { state: 'running' };
+const claudePane = (id, extra = {}) => ({ id, name: `s-${id}`, role: 'member', kind: { type: 'terminal' }, status: run, attention: false, ...extra });
+const idleEntry = { idle: true, lastPrompt: null, lastReply: null, updatedAt: NOW - 60000 };
+const busyEntry = { idle: false, lastPrompt: '빌드', lastReply: null, updatedAt: NOW - 60000 };
+
+test('mismatchedClaude: the workspace panes whose Claude theme is not the terminal theme, in pane order', () => {
+  const panes = { a: claudePane('a'), b: claudePane('b'), c: claudePane('c'), sh: claudePane('sh', { role: null }) };
+  assert.deepEqual(mismatchedClaude({ c: 'dark', a: 'dark', b: 'light' }, 'light', panes), ['a', 'c'], 'started dark on a light terminal');
+  assert.deepEqual(mismatchedClaude({ c: 'dark', a: 'dark', b: 'light' }, 'dark', panes), ['b'], 'back to dark: the panes started light (plan §5)');
+  assert.deepEqual(mismatchedClaude({ a: 'light', b: 'light' }, 'light', panes), [], 'all match');
+  assert.deepEqual(mismatchedClaude({ gone: 'dark' }, 'light', panes), [], 'a pane no longer in the workspace');
+  assert.deepEqual(mismatchedClaude({ a: 'auto', b: null, c: 7 }, 'light', panes), [], 'not a theme the app gave');
+  assert.deepEqual(mismatchedClaude(undefined, 'light', panes), [], 'board not read yet / an older backend');
+  assert.deepEqual(mismatchedClaude({ a: 'dark' }, 'light', null), []);
+});
+
+test('claudeThemeMark: the header mark of a pane started with the other theme', () => {
+  const dark = claudeThemeMark('dark', 'light');
+  assert.equal(dark.text, '◐ 어두운 Claude');
+  assert.match(dark.title, /어두운 테마로 떴습니다/);
+  assert.match(dark.title, /⟳ 다시 띄우면 지금 테마로/);
+  assert.match(dark.title, /새 대화/, 'restarting does not resume the conversation');
+  assert.equal(claudeThemeMark('light', 'dark').text, '◐ 밝은 Claude');
+  assert.equal(claudeThemeMark('dark', 'dark'), null);
+  assert.equal(claudeThemeMark('light', 'light'), null);
+  assert.equal(claudeThemeMark(undefined, 'light'), null, 'a shell, or a pane the app gave no theme');
+  assert.equal(claudeThemeMark('auto', 'light'), null);
+});
+
+test('claudeThemeFlag: the status bar count that stays while a mismatched pane remains', () => {
+  assert.equal(claudeThemeFlag(0), null);
+  const f = claudeThemeFlag(3);
+  assert.equal(f.text, 'Claude 창 3개가 이전 테마 · 다시 띄우기');
+  assert.match(f.title, /쉬고 있는/);
+  assert.match(f.title, /건너뜁니다/);
+  assert.match(f.title, /새 대화/);
+});
+
+const flowDeps = (over = {}) => {
+  const calls = { confirm: [], restart: [], toast: [] };
+  const deps = {
+    ids: ['a', 'b', 'c', 'd'],
+    panes: {
+      a: claudePane('a'),
+      b: claudePane('b'),
+      c: claudePane('c', { attention: true, attentionKind: 'permission', attentionReason: '권한 승인 대기' }),
+      d: claudePane('d'),
+    },
+    board: { panes: { a: idleEntry, b: busyEntry, c: idleEntry, d: idleEntry } },
+    termTheme: 'light',
+    nowMs: NOW,
+    confirm: async (msg, opts) => (calls.confirm.push({ msg, opts }), true),
+    restart: async (ids) => void calls.restart.push(ids),
+    toast: (msg) => void calls.toast.push(msg),
+    ...over,
+  };
+  return { deps, calls };
+};
+
+test('claudeRestartFlow: idle panes only, after a confirm that names them; the skipped count is shown (D2 a)', async () => {
+  const { deps, calls } = flowDeps();
+  assert.equal(await claudeRestartFlow(deps), 2);
+  assert.equal(calls.confirm.length, 1);
+  const { msg, opts } = calls.confirm[0];
+  assert.match(msg, /^Claude 창 2개를 지금 테마\(밝은\)로 다시 띄울까요\?/);
+  assert.match(msg, /s-a, s-d/);
+  assert.match(msg, /새 대화로 시작합니다/);
+  assert.match(msg, /쉬고 있지 않은 창 2개는 건너뜁니다/, 'b works (●), c waits for a permission (⚠)');
+  assert.deepEqual(opts, { enterYes: false }, 'a held Enter must not restart conversations');
+  assert.deepEqual(calls.restart, [['a', 'd']]);
+  assert.deepEqual(calls.toast, ['Claude 창 2개를 다시 띄웠습니다 · 2개 건너뜀']);
+});
+
+test('claudeRestartFlow: no → nothing restarts; no idle pane → no question, the skipped count', async () => {
+  const no = flowDeps({ confirm: async () => false });
+  assert.equal(await claudeRestartFlow(no.deps), 0);
+  assert.deepEqual(no.calls.restart, []);
+  assert.deepEqual(no.calls.toast, []);
+
+  const allBusy = flowDeps({ board: { panes: { a: busyEntry, b: busyEntry, c: busyEntry, d: busyEntry } } });
+  assert.equal(await claudeRestartFlow(allBusy.deps), 0);
+  assert.deepEqual(allBusy.calls.confirm, []);
+  assert.deepEqual(allBusy.calls.restart, []);
+  assert.deepEqual(allBusy.calls.toast, ['다시 띄울 쉬는 Claude 창이 없습니다 — 쉬고 있지 않은 창 4개는 끝난 뒤 다시 누르세요']);
+
+  const none = flowDeps({ ids: [] });
+  assert.equal(await claudeRestartFlow(none.deps), 0);
+  assert.deepEqual([none.calls.confirm, none.calls.restart, none.calls.toast], [[], [], []], 'nothing to do, nothing said');
+});
+
+test('claudeRestartFlow: all idle → no skipped part; many panes → the first five names and the rest counted; dark wording', async () => {
+  const ids = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
+  const panes = Object.fromEntries(ids.map((id) => [id, claudePane(id)]));
+  const board = { panes: Object.fromEntries(ids.map((id) => [id, idleEntry])) };
+  const { deps, calls } = flowDeps({ ids, panes, board, termTheme: 'dark' });
+  assert.equal(await claudeRestartFlow(deps), 7);
+  const { msg } = calls.confirm[0];
+  assert.match(msg, /^Claude 창 7개를 지금 테마\(어두운\)로 다시 띄울까요\?/);
+  assert.match(msg, /s-a, s-b, s-c, s-d, s-e 외 2개/);
+  assert.doesNotMatch(msg, /건너뜁니다/);
+  assert.deepEqual(calls.restart, [ids]);
+  assert.deepEqual(calls.toast, ['Claude 창 7개를 다시 띄웠습니다']);
 });
 
 test('api.js: term_theme_set (the remote table denies it)', () => {
   assert.match(src('src/api.js'), /export function termThemeSet\(theme\) \{\s*return invoke\('term_theme_set', \{ theme \}\);/);
 });
 
-test('app.js: this PC tells the app its theme at start and on every change; the notice on this PC only', () => {
+test('app.js: this PC tells the app its theme at start and on every change; no toast — the flag stays', () => {
   const app = src('src/app.js');
-  const tell = app.slice(app.indexOf('function tellTermTheme('), app.indexOf('\n}\n', app.indexOf('function tellTermTheme(')));
+  const fn = (name) => app.slice(app.indexOf(`function ${name}(`), app.indexOf('\n}\n', app.indexOf(`function ${name}(`)));
+  const tell = fn('tellTermTheme');
   assert.match(tell, /if \(api\.isRemote\(\)\) return;/, 'a remote browser never sends it');
   assert.match(tell, /api\.termThemeSet\(termThemeOf\(t\)\)/);
   assert.match(app, /applyTheme\(prefs\.theme\);[^\n]*\ntellTermTheme\(prefs\.theme\);/, 'at start, right after the first applyTheme');
-  const set = app.slice(app.indexOf('function setTheme('), app.indexOf('\n}\n', app.indexOf('function setTheme(')));
+  const set = fn('setTheme');
   assert.match(set, /applyTheme\(t\);\s*tellTermTheme\(t\);/);
-  assert.match(set, /!api\.isRemote\(\)/);
-  assert.match(set, /claudeThemeNotice\(board && board\.claudeThemes, termThemeOf\(t\)\)/);
+  assert.doesNotMatch(set, /toast\(/, 'the one-off toast became the status bar flag');
+  assert.match(set, /renderMarks\(\)/, 'the header marks follow the new terminal theme');
+  assert.match(set, /renderStatus\(current\)/, 'and the status bar flag');
   const refresh = app.slice(app.indexOf('function refreshBoard('), app.indexOf('function renderMarks('));
   assert.match(refresh, /setClaudeThemes\(board && board\.claudeThemes\)/, 'each pane learns its Claude theme from the board');
+  assert.match(refresh, /claudeMismatchKey\(\) !== mismatchShown/, 'a restarted pane drops out of the flag (board change)');
+  assert.match(refresh, /renderStatus\(current\)/);
+});
+
+test('app.js: the status bar flag on this PC only; a click runs the restart flow (idle panes, confirm)', () => {
+  const app = src('src/app.js');
+  const fn = (name) => app.slice(app.indexOf(`function ${name}(`), app.indexOf('\n}\n', app.indexOf(`function ${name}(`)));
+  assert.match(fn('mismatchedIds'), /if \(api\.isRemote\(\) \|\| !current\) return \[\];/, 'a remote browser: its theme is its own (plan §5, §6)');
+  assert.match(fn('mismatchedIds'), /mismatchedClaude\(board && board\.claudeThemes, termThemeOf\(prefs\.theme\), current\.workspace\.panes\)/);
+  const status = fn('renderStatus');
+  assert.match(status, /claudeThemeFlag\(mismatched\.length\)/);
+  assert.match(status, /flag\(ct\.text, 'claude-theme', ct\.title\)/);
+  assert.match(status, /if \(!overlayOpen\(\)\) restartMismatched\(\);/);
+  const flow = fn('restartMismatched');
+  assert.match(flow, /claudeRestartFlow\(\{/);
+  assert.match(flow, /ids: mismatchedIds\(\)/);
+  assert.match(flow, /restart: \(ids\) => execute\(ids\.map\(\(pane\) => \(\{ type: 'restartPane', pane \}\)\)\)/, 'the same RestartPane as ⟳');
+  assert.match(flow, /confirm,/);
+  assert.match(src('src/style.css'), /\.flag\.claude-theme \{[^}]*cursor: pointer;/);
+});
+
+test('pane.js: the header mark from the pane\'s Claude theme and this PC\'s terminal theme, next to ⟳', () => {
+  const pane = src('src/pane.js');
+  const head = pane.slice(pane.indexOf('export function paneHeader('), pane.indexOf('\n}\n', pane.indexOf('export function paneHeader(')));
+  assert.match(head, /claudeThemeMark\(api\.isRemote\(\) \? null : claudeThemes\[pane\.id\], termTheme\)/, 'not on a remote browser');
+  assert.ok(head.indexOf('pane-theme-mark') > head.indexOf("h.appendChild(spacer)"), 'after the spacer');
+  assert.ok(head.indexOf('pane-theme-mark') < head.indexOf("button('restart'"), 'before ⟳');
+  assert.match(src('src/style.css'), /\.pane-theme-mark \{/);
 });
 
 test('pane.js: every terminal gets its contrast — at creation, on a theme change, on a board change', () => {
