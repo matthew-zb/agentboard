@@ -6,6 +6,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createModalStack } from '../../src/keys.js';
+import { PENDING_IDS } from '../../src/commands.js';
+import { paletteItems, paletteSearchText, commandLabel, GAME_WORDS } from '../../src/overlay-logic.js';
+import { fuzzyRank } from '../../src/fuzzy.js';
 import {
   GAME_NAME,
   GAME_TITLE,
@@ -43,6 +46,7 @@ import {
   MAX_SCORES,
   focusBlocked,
   FOCUS_BLOCK_TEXT,
+  FOCUS_CLOSED_TEXT,
 } from '../../src/game-logic.js';
 
 const norm = (cells) => {
@@ -575,4 +579,55 @@ test('style.css: the game colours are tokens in both themes, four card tones', (
     assert.ok(rule.slice(0, rule.indexOf('}')).includes(`var(--game-${t}-fill)`), t);
   }
   assert.match(css, /\.game-grid \{[^}]*repeat\(12, var\(--game-cell\)\)/);
+});
+
+// ---------------------------------------------------------------- the palette and the app (P5)
+
+const defaults = JSON.parse(src('src-tauri/defaults/keybindings.json'));
+const paletteWs = () => ({
+  groupLayout: leaf('g1'),
+  groups: { g1: { id: 'g1', name: 'control', tabIds: ['t1'], activeTabId: 't1' } },
+  tabs: { t1: { id: 't1', name: 'dispatcher', isDispatcher: true, layout: leaf('p1'), lastFocusedPaneId: 'p1', maximizedPaneId: null } },
+  panes: { p1: { id: 'p1', tab: 't1', name: 'main' } },
+  focus: { groupId: 'g1' },
+  lastLocation: null,
+  groupMaximized: null,
+});
+
+test('app.game: no default key (palette only), a pending id app.js registers, labelled 「쉬는 시간: 백로그」', () => {
+  assert.ok(Object.hasOwn(defaults, 'app.game'), 'a config keybindings entry can bind it');
+  assert.equal(defaults['app.game'], null);
+  assert.ok(PENDING_IDS.includes('app.game'));
+  assert.equal(commandLabel('app.game'), GAME_TITLE);
+});
+
+test('palette: one 「쉬는 시간: 백로그」 entry, found by 게임 · 휴식 · game too; none without a handler (remote)', () => {
+  const bindings = Object.fromEntries(Object.entries(defaults).filter(([, v]) => v != null));
+  const items = paletteItems(paletteWs(), { bindings, has: () => true });
+  const game = items.filter((i) => i.action.id === 'app.game');
+  assert.deepEqual(game, [{ label: '쉬는 시간: 백로그', keys: GAME_WORDS, action: { type: 'command', id: 'app.game' } }]);
+  const texts = items.map(paletteSearchText);
+  for (const q of ['쉬는 시간', '백로그', '게임', '휴식', 'game']) {
+    assert.ok(fuzzyRank(texts, q).map((i) => items[i].action.id).includes('app.game'), q);
+  }
+  // a remote browser never registers the command: not listed
+  assert.equal(paletteItems(paletteWs(), { bindings, has: (id) => id !== 'app.game' }).filter((i) => i.action.id === 'app.game').length, 0);
+  // a key the user bound shows as its hint
+  assert.deepEqual(paletteItems(paletteWs(), { bindings: { ...bindings, 'app.game': 'Ctrl+Alt+b' }, has: () => true }).filter((i) => i.action.id === 'app.game').map((i) => i.hint), ['Ctrl+Alt+b']);
+});
+
+test('app.js: registered on this PC only, blocked under 집중근무, fed the work signals, closed when 집중근무 starts', () => {
+  const app = src('src/app.js');
+  assert.ok(app.includes("if (!api.isRemote()) registerCommand('app.game', () => openBreakGame());"));
+  const open = app.slice(app.indexOf('function openBreakGame()'));
+  const body = open.slice(0, open.indexOf('\n}\n'));
+  assert.ok(body.indexOf('focusBlocked(focusSync.state)') < body.indexOf('openGame('), 'the 집중근무 check comes first');
+  assert.ok(body.includes('toast(FOCUS_BLOCK_TEXT'));
+  assert.ok(body.includes('openGame({ signals: workSignals(current.workspace) })'), 'the signals at opening are the baseline');
+  const chrome = app.slice(app.indexOf('function renderChrome(ws)'));
+  assert.ok(chrome.slice(0, chrome.indexOf('\n}\n')).includes('if (gameOpen()) gameSignals(workSignals(ws));'));
+  const sync = app.slice(app.indexOf('const focusSync = makeFocusSync('));
+  assert.ok(sync.slice(0, sync.indexOf('\n});\n')).includes('if (focusBlocked(state) && gameOpen()) {'));
+  assert.ok(app.includes('configureGame({ isAppKey: (e) => router.isAppKey(e) });'));
+  assert.equal(FOCUS_CLOSED_TEXT, '집중근무가 시작되어 쉬는 시간 게임을 닫았습니다');
 });

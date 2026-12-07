@@ -364,6 +364,8 @@ export function alertLine(g) {
 // ---------------------------------------------------------------- 집중근무 (plan §4, M3 a)
 
 export const FOCUS_BLOCK_TEXT = '집중근무 중에는 쉬는 시간 게임을 열 수 없습니다';
+/** The notice when 집중근무 starts while the game is open (it is closed). */
+export const FOCUS_CLOSED_TEXT = '집중근무가 시작되어 쉬는 시간 게임을 닫았습니다';
 
 /** True under 집중근무 (focus-logic state mode 'focus'): the game does not open, and closes. */
 export function focusBlocked(focus) {

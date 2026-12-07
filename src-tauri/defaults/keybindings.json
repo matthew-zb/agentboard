@@ -58,6 +58,7 @@
   "app.memo": "Ctrl+Alt+e",
   "app.openDoc": "Ctrl+Alt+p",
   "app.manual": null,
+  "app.game": null,
   "ui.fontBigger": "Ctrl+=",
   "ui.fontSmaller": "Ctrl+-",
   "ui.fontReset": "Ctrl+0",
