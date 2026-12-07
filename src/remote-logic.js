@@ -72,13 +72,14 @@ export function remotePaletteItems(st) {
 
 /**
  * Display name of a remote client (`ClientInfo`, or `{via, login}`) by where it came in (plan/261204
- * §4.4): SSH tunnel port, this PC's own port, or the Tailscale login. Without `via` (older backend)
- * or without a Tailscale login: the rule as before (login, else this PC).
+ * §4.4): the SSH tunnel port or this PC's own port (also without `via`). Tailscale was removed
+ * (plan/261207): a source this build does not know — an old `tailnet` — is shown as written.
  */
 export function clientName(c) {
-  if (c && c.via === 'tunnel') return 'SSH 터널';
-  if (c && c.via === 'local') return '이 PC(127.0.0.1)';
-  return (c && c.login) || '이 PC(127.0.0.1)';
+  const via = c && c.via;
+  if (via === 'tunnel') return 'SSH 터널';
+  if (!via || via === 'local') return '이 PC(127.0.0.1)';
+  return String(via);
 }
 
 /** How long 「원격 입력 중」 stays after a remote change input (`inputAt`). */
@@ -134,7 +135,7 @@ export function remoteFlags(st, now) {
 
 /**
  * 「원격 접속 정보」 lines (never the token): state, tunnel and start-on (when the backend sends
- * them), addresses, what blocks Tailscale access.
+ * them), this PC's and the tunnel-only address, the settings file, the clients.
  */
 export function remoteInfoLines(st) {
   const lines = [`상태: ${st.on ? `켜짐 · 접속 ${st.clients.length}` : '꺼짐'}`];
@@ -145,8 +146,6 @@ export function remoteInfoLines(st) {
   lines.push(`이 PC 주소: ${st.localUrl}`);
   if (st.tunnelUrl) lines.push(`터널 전용 주소: ${st.tunnelUrl} (SSH 포워딩으로 온 기기용)`);
   else if (st.tunnelUrl === null) lines.push('터널 전용 포트: 없음');
-  lines.push(st.tsUrl ? `Tailscale 주소: ${st.tsUrl}` : 'Tailscale 주소: remote.json 의 tsHost 가 비어 있음 — Tailscale 접속은 모두 거부');
-  lines.push(st.allowedLogins.length ? `허용 계정: ${st.allowedLogins.join(', ')}` : '허용 계정: 없음 — Tailscale 접속은 모두 거부');
   lines.push(`설정 파일: ${st.settingsPath}`);
   for (const c of st.clients) lines.push(`접속: ${clientName(c)} · ${c.since}`);
   return lines;
@@ -203,9 +202,11 @@ export function remoteNoticeToast(n) {
 }
 
 /**
- * The phone-login QR content (spec §5.2): `<tsUrl>/#t=<token>` — a fragment, so the browser never
- * sends the token to a server. Never for 127.0.0.1 (a phone cannot reach it).
+ * The phone-login QR content (spec §5.2, plan/261207 B1): `<tunnelUrl>/#t=<token>` — the SSH tunnel
+ * address `http://127.0.0.1:<tunnelPort>`, which a phone opens through its SSH forward of the same
+ * port; a fragment, so the browser never sends the token to a server. None without `tunnelUrl`
+ * (never this PC's own port — only this PC reaches it).
  */
 export function qrPayload(st, token) {
-  return st && st.tsUrl && token ? `${st.tsUrl}/#t=${token}` : null;
+  return st && st.tunnelUrl && token ? `${st.tunnelUrl}/#t=${token}` : null;
 }

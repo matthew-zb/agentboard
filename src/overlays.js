@@ -596,7 +596,7 @@ const TOKEN_MASK = '••••••••••••••••';
  * 「원격 접속 정보」 (remote spec §9.3): `lines` (remoteInfoLines — never the token) and the token,
  * masked. The token enters the DOM only after 보기 (`reveal() → Promise<token>`); 복사 copies it
  * without showing it (`copy(token)`). With 보기 the `.ov-qr` slot gets the phone-login QR
- * (`qr(token) → Promise<svg markup | null>`, null = no Tailscale address → a note instead).
+ * (`qr(token) → Promise<svg markup | null>`, null = no SSH tunnel port → a note instead).
  * Hiding or closing wipes the token text and the QR. Esc / Enter closes; V = 보기/가리기, C = 복사.
  */
 export function remoteInfo(lines, { reveal, copy, qr = async () => null }) {
@@ -625,7 +625,7 @@ export function remoteInfo(lines, { reveal, copy, qr = async () => null }) {
     };
     const fillQr = async (token) => {
       let svg = null;
-      let note = 'Tailscale 주소(tsHost)가 없어 QR 을 만들 수 없습니다';
+      let note = 'SSH 터널 포트가 없어 QR 을 만들 수 없습니다';
       try {
         svg = await qr(token);
       } catch (err) {
@@ -635,7 +635,7 @@ export function remoteInfo(lines, { reveal, copy, qr = async () => null }) {
       if (svg) {
         const img = h('div', 'ov-qr-img');
         img.innerHTML = svg; // qr.js builds the markup from the module matrix only (no text)
-        qrSlot.replaceChildren(img, h('div', 'ov-qr-note', '폰 카메라로 찍으면 바로 로그인됩니다(Tailscale 로그인된 폰)'));
+        qrSlot.replaceChildren(img, h('div', 'ov-qr-note', '폰 카메라로 찍으면 바로 로그인됩니다(폰의 SSH 터널 포워딩이 켜져 있을 때)'));
       } else {
         qrSlot.replaceChildren(h('div', 'ov-qr-note', note));
       }

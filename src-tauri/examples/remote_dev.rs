@@ -26,7 +26,7 @@
 //!   `cmd.exe` (the Dispatcher tab stays, not started, as without the flag).
 //! - `--todos`: five example todos of that item (one 진행, one 보류, one 완료, two 대기), written
 //!   to the store directly — no Manager is told (role panes are not started here).
-//! - 127.0.0.1 only (`tsHost` empty, no allowed logins). Prints the URL, the token and the temp
+//! - 127.0.0.1 only (no tunnel port). Prints the URL, the token and the temp
 //!   folder. Enter ends it (processes killed); Ctrl+C kills the process, and the per-child job
 //!   objects take the terminals with it (the temp folder then stays — its path is printed).
 use app_lib::config::{ensure_dotdir, load_all};

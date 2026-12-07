@@ -1168,7 +1168,7 @@ async fn remote_turn(app: &AppHandle, on: bool) -> Result<remote::server::Remote
     };
     let _ = app.emit(REMOTE_STATUS, &st);
     if on && !was_on && st.on {
-        // Slack login-QR notice (skipped unless remote.json `slack` is enabled and tsHost set):
+        // Slack login-QR notice (skipped unless remote.json `slack` is enabled and tunnelPort set):
         // its own thread, so the start answers at once and a failure changes nothing
         let h = app.clone();
         remote::slack::spawn_send(srv.login_notice_plan(), Arc::new(remote::slack::ProcessRunner), std::env::temp_dir(), move |n| {

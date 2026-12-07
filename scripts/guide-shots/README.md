@@ -28,7 +28,7 @@ node scripts/guide-shots/shots.mjs mermaid         # Mermaid 점검(그림 없�
 
 장면: `main`(03·04 대부분, 02-new-tab-role·02-manager-tab) · `tabs`(03-tabbar-header — main 에 Manager 탭 ops ⚠·web ◌·api ✕ 1·sales ● 를 더한 예시) · `sidebar`(03-sidebar — main 의 사이드바, 창마다 「하는 일」 한 줄) · `phone`(05-login·05-phone-view) · `first`(02-first-start) · `env`(02-env-status) · `error`(03-statusbar·06-config-errors) · `hold`(04-hold-inbox) · `focus`(06-focus-inbox) · `remote`(05-palette-remote·05-remote-info) · `mermaid`.
 
-- `remote`: 팔레트의 원격 항목과 「원격 접속 정보」는 이 PC 창에만 있어 원격 브라우저(예시 환경)에는 나오지 않습니다. 그래서 앱의 팔레트·정보 창 코드를 **예시 상태**(주소 `example-pc.tailnet-example.ts.net`, 계정 `me@example.com`)로 불러 그립니다. 토큰은 「보기」 전(가림)이고 QR 은 없습니다.
+- `remote`: 팔레트의 원격 항목과 「원격 접속 정보」는 이 PC 창에만 있어 원격 브라우저(예시 환경)에는 나오지 않습니다. 그래서 앱의 팔레트·정보 창 코드를 **예시 상태**(이 PC 주소 `http://127.0.0.1:47615`, 터널 전용 주소 `http://127.0.0.1:47616`)로 불러 그립니다. 토큰은 「보기」 전(가림)이고 QR 은 없습니다.
 
 ## 예시 작업 루트 `C:\agentboard-demo`
 
@@ -40,5 +40,5 @@ node scripts/guide-shots/shots.mjs mermaid         # Mermaid 점검(그림 없�
 ## 그림에 넣지 않는 것
 
 - 찍을 때마다 화면 글자(본문 innerText + 모든 터미널 버퍼)를 검사합니다: `X:\Users\…`, `C:\workspace…`, `AppData`(자리표시 `%APPDATA%` 는 됨), 예제 임시 폴더, `\Temp\`, 실행한 PC 의 사용자 이름·컴퓨터 이름(환경 변수에서 읽음), 그 실행의 토큰. 걸리면 그림 이름만 출력하고 실패로 끝냅니다.
-- 실제 tailnet·기기 이름·계정·토큰·QR, 실제 탭 이름·인박스·메모 내용은 예시 환경에 없습니다. 데이터는 `remote_dev.rs` 의 `mod demo` 가 만든 예시뿐입니다.
+- 실제 기기 이름·중계 서버 주소·계정·토큰·QR, 실제 탭 이름·인박스·메모 내용은 예시 환경에 없습니다. 데이터는 `remote_dev.rs` 의 `mod demo` 가 만든 예시뿐입니다.
 - 그림 하나는 300KB 이하로 둡니다.

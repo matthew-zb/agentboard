@@ -1,17 +1,17 @@
 {
-  "note": "Phone-login QR content (remote spec §5.2). The same cases are checked by src/remote-logic.js qrPayload (tests/js/remote-logic.test.mjs) and by the Slack notice's login_url (src-tauri/src/remote/slack.rs).",
+  "note": "Phone-login QR content (remote spec §5.2, plan 261207 B1): the SSH tunnel address http://127.0.0.1:<tunnelPort> + #t=<token>. The same cases are checked by src/remote-logic.js qrPayload (tests/js/remote-logic.test.mjs) and by the Slack notice's login_url (src-tauri/src/remote/slack.rs).",
   "cases": [
     {
-      "tsHost": "pc.tn.ts.net",
-      "tsUrl": "https://pc.tn.ts.net",
+      "tunnelPort": 47616,
+      "tunnelUrl": "http://127.0.0.1:47616",
       "token": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-      "url": "https://pc.tn.ts.net/#t=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      "url": "http://127.0.0.1:47616/#t=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     },
     {
-      "tsHost": "https://My-PC.tail0a1b.ts.net/",
-      "tsUrl": "https://my-pc.tail0a1b.ts.net",
+      "tunnelPort": 50000,
+      "tunnelUrl": "http://127.0.0.1:50000",
       "token": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
-      "url": "https://my-pc.tail0a1b.ts.net/#t=ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      "url": "http://127.0.0.1:50000/#t=ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
     }
   ]
 }
