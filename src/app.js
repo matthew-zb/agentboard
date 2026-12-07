@@ -90,7 +90,9 @@ import {
   focusMenuOptions,
   statusButtons,
   termThemeOf,
-  claudeThemeNotice,
+  mismatchedClaude,
+  claudeThemeFlag,
+  claudeRestartFlow,
 } from './ui-prefs-logic.js';
 import { applyTheme } from './theme.js';
 import { startClock } from './clock.js';
@@ -579,10 +581,9 @@ function setTheme(t) {
   writePref(safeStorage(), THEME_KEY, t);
   applyTheme(t);
   tellTermTheme(t);
-  if (!api.isRemote()) {
-    const notice = claudeThemeNotice(board && board.claudeThemes, termThemeOf(t));
-    if (notice) toast(notice, 'info');
-  }
+  // Claude panes started with the other theme: ◐ in their headers and the status bar flag
+  // (plan 261207 A) — they stay until the panes are started again, unlike a toast
+  renderMarks();
   if (current) renderStatus(current);
 }
 
@@ -921,6 +922,8 @@ function refreshBoard() {
       board = b && typeof b === 'object' ? b : null;
       setClaudeThemes(board && board.claudeThemes);
       renderMarks();
+      // a restarted pane starts with this PC's theme: the status bar flag counts one less
+      if (current && claudeMismatchKey() !== mismatchShown) renderStatus(current);
     })
     .catch(() => {}) // keep the last board (an older backend without it: none, role panes stay ◌)
     .finally(() => {
@@ -933,6 +936,29 @@ function renderMarks() {
   const ws = current.workspace;
   for (const id of Object.keys(ws.panes)) refreshHeader(id, boardEntryOf(id));
   renderChrome(ws);
+}
+
+// Claude panes whose theme is not this PC's terminal theme (plan 261207 밝은테마_diff배경 A): a
+// running Claude keeps the theme it started with (gate 12-07), so the status bar keeps a flag with
+// their count until they are started again; a click restarts the idle ones after a confirm.
+/** This PC only: a remote browser's theme is its own, and ⟳ would still start this PC's theme. */
+function mismatchedIds() {
+  if (api.isRemote() || !current) return [];
+  return mismatchedClaude(board && board.claudeThemes, termThemeOf(prefs.theme), current.workspace.panes);
+}
+let mismatchShown = ''; // the ids the status bar flag was drawn for
+const claudeMismatchKey = () => mismatchedIds().join(' ');
+function restartMismatched() {
+  return claudeRestartFlow({
+    ids: mismatchedIds(),
+    panes: current ? current.workspace.panes : {},
+    board,
+    termTheme: termThemeOf(prefs.theme),
+    nowMs: Date.now(),
+    confirm,
+    restart: (ids) => execute(ids.map((pane) => ({ type: 'restartPane', pane }))),
+    toast,
+  }).catch(showError);
 }
 
 // ✓N close proposals (plan 261202 탭상태아이콘 ③): open inbox items cached here — re-read on
@@ -1011,6 +1037,17 @@ function renderStatus(snap) {
   }
   const env = envStatusFlag(envItems);
   if (env) flags.appendChild(flag(env.text, env.highlight ? 'env env-error' : 'env', env.title));
+  const mismatched = mismatchedIds();
+  mismatchShown = mismatched.join(' ');
+  const ct = claudeThemeFlag(mismatched.length);
+  if (ct) {
+    const f = flag(ct.text, 'claude-theme', ct.title);
+    f.addEventListener('mousedown', (e) => {
+      e.preventDefault(); // like [설정 오류]: the terminal keeps DOM focus
+      if (!overlayOpen()) restartMismatched();
+    });
+    flags.appendChild(f);
+  }
   renderStatusButtons();
 }
 

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { paneActivity, tabActivity, paneLabel } from '../../src/status-logic.js';
 import { renderTabBar } from '../../src/tabs.js';
-import { paneHeader, paneMark, statusSymbol } from '../../src/pane.js';
+import { paneHeader, paneMark, statusSymbol, setTermColors, setClaudeThemes } from '../../src/pane.js';
 import { sidebarTree, renderGroupChrome } from '../../src/groups.js';
 import { hiddenAttentionTabs, attentionGroups } from '../../src/attention-logic.js';
 import { dashboardRows, closeProposedByTab } from '../../src/dashboard-logic.js';
@@ -247,6 +247,36 @@ test('pane header: the mark first; the separate ⚠ only for a prompt warning (n
     assert.equal(head(shell({ status: { state: 'exited', code: 0 } }), undefined).text, '✕ 0');
     assert.deepEqual(head(shell({ attention: true }), undefined).warn, null, 'a shell bell: ⚠ in the mark only');
     assert.match(head(shell({ promptWarning: true }), undefined).warn, /^프롬프트 경고/);
+  });
+});
+
+test('pane header ◐: a Claude pane started with the other theme, before ⟳, on this PC only (plan 261207 A)', () => {
+  withDoc(() => {
+    globalThis.__TAURI__ = { core: { invoke: async () => null } }; // this PC (api.isRemote() false)
+    try {
+      setTermColors({}, 'light');
+      setClaudeThemes({ p: 'dark', q: 'light' });
+      const head = (p) => paneHeader(p, idle(), NOW);
+      const markOf = (h) => byCls(h, 'pane-theme-mark')[0];
+      const h = head(role('member', { id: 'p' }));
+      const m = markOf(h);
+      assert.equal(m.textContent, '◐ 어두운 Claude');
+      assert.match(m.title, /⟳ 다시 띄우면 지금 테마로/);
+      const kids = h.children;
+      const at = (c) => kids.findIndex((k) => k.classList && k.classList.contains(c));
+      assert.ok(at('spacer') < at('pane-theme-mark') && at('pane-theme-mark') < at('restart'), 'after the spacer, right before ⟳');
+      assert.equal(markOf(head(role('member', { id: 'q' }))), undefined, 'started light on a light terminal');
+      assert.equal(markOf(head(shell({ id: 'sh' }))), undefined, 'a shell: no Claude theme');
+      setTermColors({}, 'dark');
+      assert.equal(markOf(head(role('member', { id: 'q' }))).textContent, '◐ 밝은 Claude', 'back to dark: the pane started light');
+      assert.equal(markOf(head(role('member', { id: 'p' }))), undefined);
+      delete globalThis.__TAURI__;
+      assert.equal(markOf(head(role('member', { id: 'q' }))), undefined, 'a remote browser: its theme is its own');
+    } finally {
+      delete globalThis.__TAURI__;
+      setTermColors({}, 'dark');
+      setClaudeThemes({});
+    }
   });
 });
 
