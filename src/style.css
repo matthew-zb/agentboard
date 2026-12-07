@@ -77,6 +77,19 @@
   --scroll-thumb: #474b54;
   --scroll-track: transparent;
   --scroll-thumb-dark: #474b54;
+  /* 쉬는 시간 게임 「백로그」 (plan 261207_블록낙하퍼즐 §1): the board, its empty cells and the four
+     card tones (green · orange · blue · gray — the app's state colours), a strip and a soft fill each */
+  --game-board: #141518;
+  --game-empty: #1e1f23;
+  --game-ok: #73c391;
+  --game-ok-fill: rgba(115, 195, 145, 0.3);
+  --game-warn: #e8a256;
+  --game-warn-fill: rgba(232, 162, 86, 0.3);
+  --game-info: #78a0f0;
+  --game-info-fill: rgba(120, 160, 240, 0.3);
+  --game-idle: #9a9fa8;
+  --game-idle-fill: rgba(154, 159, 168, 0.26);
+  --game-veil: rgba(20, 21, 24, 0.82);
   /* terminal area: follows <html data-term-theme>, not data-theme (the dark terminal here) —
      the same graphite as the panes (ui-prefs-logic TERM.dark) */
   --term-bg: #18191c;
@@ -148,6 +161,17 @@
   --scroll-thumb: #c4c5c0;
   --scroll-track: transparent;
   --scroll-thumb-dark: #474b54;
+  --game-board: #eeeeeb;
+  --game-empty: #f9f9f7;
+  --game-ok: #2f7d4a;
+  --game-ok-fill: rgba(47, 125, 74, 0.2);
+  --game-warn: #b8610a;
+  --game-warn-fill: rgba(184, 97, 10, 0.2);
+  --game-info: #3565c9;
+  --game-info-fill: rgba(53, 101, 201, 0.2);
+  --game-idle: #80848b;
+  --game-idle-fill: rgba(128, 132, 139, 0.22);
+  --game-veil: rgba(251, 251, 250, 0.88);
 }
 
 /* data-term-theme="light" (TERMINAL_FOLLOWS_THEME, ui-prefs-logic.js): the terminal area goes light too */
@@ -361,6 +385,35 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .pick-target { position: absolute; box-sizing: border-box; border: 2px dashed var(--accent); background: var(--pick-bg); display: flex; align-items: center; justify-content: center; }
 .pick-label { min-width: 72px; padding: 0 22px; text-align: center; font-size: 56px; font-weight: 700; line-height: 1.35; color: var(--pick-label); background: var(--pick-label-bg); border-radius: 10px; box-shadow: 0 6px 20px var(--pick-shadow); }
 .pick-help { position: absolute; left: 50%; bottom: 34px; transform: translateX(-50%); padding: var(--s1) var(--s3); background: var(--chrome-2); border: 1px solid var(--line); border-radius: var(--r); color: var(--muted); font-size: var(--fs); white-space: nowrap; }
+
+/* 쉬는 시간 게임 「백로그」 (game.js, plan 261207_블록낙하퍼즐): the board of rounded to-do cards (a
+   tone strip on the left like .todo-card, a soft fill), the next card and the numbers beside it,
+   one key line under it. Text only — no logo, no sound. */
+.ov-box.game-box { --game-cell: clamp(12px, calc((76vh - 120px) / 18), 28px); width: auto; max-width: 96vw; max-height: 86vh; padding: 0 var(--s3) var(--s3); }
+.game-head { display: flex; align-items: baseline; gap: var(--s3); padding: 10px 0 var(--s2); min-width: 0; }
+.game-title { flex: none; color: var(--text); font-weight: 600; }
+.game-alert { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--st-attn); font-size: var(--fs); }
+.game-alert[hidden] { display: none; }
+.game-main { display: flex; gap: var(--s3); align-items: flex-start; }
+.game-well { position: relative; flex: none; padding: 3px; background: var(--game-board); border: 1px solid var(--line-strong); border-radius: var(--r); }
+.game-grid { display: grid; grid-template-columns: repeat(12, var(--game-cell)); grid-auto-rows: var(--game-cell); gap: 2px; }
+.game-next { display: grid; grid-template-columns: repeat(4, calc(var(--game-cell) * 0.75)); grid-auto-rows: calc(var(--game-cell) * 0.75); gap: 2px; margin: var(--s1) 0 var(--s3); padding: 3px; background: var(--game-board); border: 1px solid var(--line); border-radius: var(--r); }
+.game-cell { box-sizing: border-box; border-radius: var(--r-sm); background: var(--game-empty); }
+.game-cell.t-ok { background: var(--game-ok-fill); box-shadow: inset 3px 0 0 var(--game-ok), inset 0 0 0 1px var(--game-ok); }
+.game-cell.t-warn { background: var(--game-warn-fill); box-shadow: inset 3px 0 0 var(--game-warn), inset 0 0 0 1px var(--game-warn); }
+.game-cell.t-info { background: var(--game-info-fill); box-shadow: inset 3px 0 0 var(--game-info), inset 0 0 0 1px var(--game-info); }
+.game-cell.t-idle { background: var(--game-idle-fill); box-shadow: inset 3px 0 0 var(--game-idle), inset 0 0 0 1px var(--game-idle); }
+.game-side { display: flex; flex-direction: column; min-width: 96px; }
+.game-stat { display: flex; justify-content: space-between; gap: var(--s2); padding: 2px 0; }
+.game-stat-label { color: var(--muted); font-size: var(--fs); }
+.game-stat-value { color: var(--text); font-variant-numeric: tabular-nums; }
+.game-veil { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--s2); padding: var(--s3); background: var(--game-veil); border-radius: var(--r); text-align: center; }
+.game-veil[hidden] { display: none; }
+.game-veil-title { color: var(--text); font-size: var(--fs-l); font-weight: 600; }
+.game-veil-note { color: var(--muted); font-size: var(--fs); }
+.game-scores { margin: 0; padding-left: 1.6em; color: var(--text); font-size: var(--fs); text-align: left; font-variant-numeric: tabular-nums; }
+.game-scores li.mine { color: var(--accent); font-weight: 600; }
+.game-help { padding-top: var(--s2); color: var(--muted); font-size: var(--fs-s); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* toasts: above the status bar */
 #toasts { position: fixed; right: var(--s3); bottom: 30px; z-index: 60; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; max-width: min(640px, 80vw); pointer-events: none; }

@@ -74,6 +74,8 @@ import { screenPaths } from './pathlink.js';
 import { mountMemo, configureMemo } from './memo.js';
 import { mountDashboard, configureDashboard, updateDashboard, setDashboardFocus } from './dashboard.js';
 import { configureCopyMode, toggleCopyMode, copyActive, pruneCopySessions } from './copy-ui.js';
+import { configureGame, openGame, gameOpen, gameSignals, closeGame } from './game.js';
+import { alertSignals, focusBlocked, FOCUS_BLOCK_TEXT, FOCUS_CLOSED_TEXT } from './game-logic.js';
 import { pickCommands, paletteItems, missingDirsFlow, closeFlow, envStatusFlag, reloadFlow, closeTabInfo, closeTabFlow, appletTarget, focusCommands } from './overlay-logic.js';
 import { hiddenAttentionTabs, statusEntryText, attentionGroups } from './attention-logic.js';
 import { focusFlag, makeFocusSync } from './focus-logic.js';
@@ -460,6 +462,21 @@ registerCommand('app.palette', () => openPalette());
 registerCommand('app.openDoc', () => openDocPicker().catch(showError));
 // 「사용 설명서 열기」 (plan 261206 설치판 사용설명서 M4·M5): the app-managed copy, or a notice
 registerCommand('app.manual', () => openManual({ read: api.docRead, open: openDoc, notify: (t) => toast(t, 'info') }));
+// 「쉬는 시간: 백로그」 (plan 261207_블록낙하퍼즐 §3·§4): palette only, this PC only (a phone has no
+// keys — the remote palette never lists it), not under 집중근무 (M3 a)
+if (!api.isRemote()) registerCommand('app.game', () => openBreakGame());
+function openBreakGame() {
+  if (!current || overlayOpen()) return;
+  if (focusBlocked(focusSync.state)) {
+    toast(FOCUS_BLOCK_TEXT, 'info');
+    return;
+  }
+  openGame({ signals: workSignals(current.workspace) }).catch(showError);
+}
+/** What the open game watches (alertSignals): attention panes, decisions, new inbox items. */
+function workSignals(ws) {
+  return alertSignals(ws, inboxItems, focusSync.state);
+}
 // 「작업 상태」 tab (dashboard): opened or focused by the backend (OpenDashboard), a user action
 registerCommand('app.dashboard', () => enqueue(() => execute([{ type: 'openDashboard' }])));
 // Ctrl+Alt+i / o / e: straight to the inbox / todo / memo applet from any tab (keyboard audit A6)
@@ -790,6 +807,8 @@ function renderChrome(ws) {
   });
   refreshDecisionPop(decisions);
   renderSidebar($('sidebar-tree'), ws, { board, todos, issues: issueCounts, onSelect: (g, t, p) => setFocus(g, t, p), onIssues: openIssueList });
+  // every workspace / board / inbox / focus refresh redraws here: the open game sees new work
+  if (gameOpen()) gameSignals(workSignals(ws));
 }
 
 /**
@@ -1058,6 +1077,11 @@ const focusSync = makeFocusSync({
   apply: (state) => {
     setInboxFocus(state);
     setDashboardFocus(state);
+    // 쉬는 시간 게임 (plan 261207_블록낙하퍼즐 M3 a): 집중근무 stops and closes it
+    if (focusBlocked(state) && gameOpen()) {
+      closeGame();
+      toast(FOCUS_CLOSED_TEXT, 'info');
+    }
     if (current) {
       renderStatus(current);
       renderChrome(current.workspace); // ✓N and 「결정 N」 follow the inbox list's focus rule
@@ -1178,6 +1202,7 @@ configureCopyMode({
   prompt,
   toast,
 });
+configureGame({ isAppKey: (e) => router.isAppKey(e) });
 configurePanes({
   syncTargets: (id) => (current ? syncTargets(current.workspace, id) : null),
   send: sendCmd,

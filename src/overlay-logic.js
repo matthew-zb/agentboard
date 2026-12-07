@@ -297,6 +297,8 @@ const LABELS = {
   'app.palette': '커맨드 팔레트',
   'app.dashboard': '작업 상태',
   'app.manual': '사용 설명서 열기',
+  // = game-logic.js GAME_TITLE (not imported: game-logic → decision-logic → here would be a cycle)
+  'app.game': '쉬는 시간: 백로그',
   'app.inbox': '인박스로',
   'app.todo': '할일로 가기',
   'app.memo': '메모로',
@@ -331,12 +333,15 @@ const NOT_LISTED = new Set(['app.palette', 'pane.breakToTab', 'app.openDoc', 'pa
 const SHELL_SPLITS = ['pane.splitRightShell', 'pane.splitDownShell'];
 const SHELL_SPLIT_WORDS = '가로 세로 셸 shell 쉘';
 
+/** Hidden search words of 「쉬는 시간: 백로그」 (plan 261207_블록낙하퍼즐): found as 게임 · 휴식 too. */
+export const GAME_WORDS = '게임 쉬는시간 휴식 퍼즐 블록 game break';
+
 /**
  * Palette-only commands with no default key (so never in `bindings`, which holds bound keys only)
  * and their hidden search words: one entry each while a handler is registered, never again in
  * the bindings list (a key the user bound shows as its hint).
  */
-const PALETTE_ONLY = { 'app.manual': MANUAL_WORDS };
+const PALETTE_ONLY = { 'app.manual': MANUAL_WORDS, 'app.game': GAME_WORDS };
 
 /** Text the palette matches a query against: the label, then an entry's hidden `keys` words. */
 export function paletteSearchText(entry) {
