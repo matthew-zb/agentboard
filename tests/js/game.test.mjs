@@ -4,6 +4,8 @@
 // signals that pause the game (alertGrew) and the best five scores.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createModalStack } from '../../src/keys.js';
 import {
   GAME_NAME,
   GAME_TITLE,
@@ -524,4 +526,53 @@ test('parseScores: what localStorage holds, read safely', () => {
     parseScores(JSON.stringify(many)).map((e) => e.score),
     [800, 700, 600, 500, 400],
   );
+});
+
+// ---------------------------------------------------------------- the overlay (game.js, P4)
+
+const src = (rel) => readFileSync(new URL(`../../${rel}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+
+test('keys while the game is open: game keys and stray chords are consumed, app chords reach the app', () => {
+  // the game sits on the key router's modal stack like every overlay (overlays.js openPanel)
+  const stack = createModalStack();
+  const isApp = (e) => e.ctrlKey && e.altKey && e.code === 'KeyI';
+  stack.push((e) => (gameKey(e, isApp) === null ? null : true));
+  for (const e of [ev('KeyA'), ev('KeyJ'), ev('Space'), ev('Enter'), ev('Digit1'), ev('KeyV', { ctrlKey: true }), ev('KeyC', { ctrlKey: true }), ev('Tab')]) {
+    assert.deepEqual(stack.handle(e), { handled: true, consumed: true }, `${e.code}: never reaches a terminal`);
+  }
+  assert.deepEqual(stack.handle(ev('KeyI', { ctrlKey: true, altKey: true })), { handled: false, consumed: false }, 'the app command runs');
+});
+
+test('game.js: the overlays.js frame, the key map, a timer, and pausing by itself', () => {
+  const g = src('src/game.js');
+  assert.match(g, /import \{ openPanel \} from '\.\/overlays\.js';/);
+  assert.match(src('src/overlays.js'), /export function openPanel\(cls, build\)/);
+  assert.match(g, /gameKey\(e, cfg\.isAppKey\)/);
+  assert.match(g, /if \(action === null\) return null;/);
+  assert.match(g, /requestAnimationFrame\(step\)/);
+  assert.match(g, /window\.addEventListener\('blur', onBlur\)/);
+  assert.match(g, /document\.addEventListener\('visibilitychange', onVisible\)/);
+  assert.match(g, /pause\(s, 'alert'\)/);
+  assert.ok(!/\bresume\(/.test(g), 'game.js never resumes by itself — only p (applyAction) does');
+  assert.ok(!/Audio|\.play\(|<svg|<img/i.test(g), 'no sound, no logo picture');
+  assert.ok(!/api\./.test(g), 'nothing goes to the backend');
+  assert.match(g, /SCORES_KEY/);
+});
+
+test('style.css: the game colours are tokens in both themes, four card tones', () => {
+  const css = src('src/style.css');
+  const block = (sel) => {
+    const i = css.indexOf(`${sel} {`);
+    return css.slice(i, css.indexOf('}', i));
+  };
+  const names = ['--game-board', '--game-empty', '--game-veil'];
+  for (const t of TONES) names.push(`--game-${t}`, `--game-${t}-fill`);
+  for (const sel of [':root', ':root[data-theme="light"]']) {
+    for (const n of names) assert.ok(block(sel).includes(`${n}:`), `${sel} ${n}`);
+  }
+  for (const t of TONES) {
+    const rule = css.slice(css.indexOf(`.game-cell.t-${t} {`));
+    assert.ok(rule.slice(0, rule.indexOf('}')).includes(`var(--game-${t}-fill)`), t);
+  }
+  assert.match(css, /\.game-grid \{[^}]*repeat\(12, var\(--game-cell\)\)/);
 });

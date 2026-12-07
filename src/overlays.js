@@ -123,6 +123,20 @@ function dialog(cls, onOutside) {
   return { back, box };
 }
 
+/**
+ * A free-form overlay for another module (the break-time game, game.js): backdrop + centred box
+ * of class `cls`, owning the keyboard like the overlays here. `build(box, finish, onCleanup)` fills
+ * the box and returns `{onKey(e) → true | false | null, cancelValue}` (null passes an app chord
+ * on). A mousedown on the backdrop does nothing: it closes by its own keys or closeOverlays().
+ */
+export function openPanel(cls, build) {
+  return open((finish, onCleanup) => {
+    const { back, box } = dialog(cls, () => {});
+    onCleanup(() => back.remove());
+    return build(box, finish, onCleanup);
+  });
+}
+
 const isEnter = (e) => e.code === 'Enter' || e.code === 'NumpadEnter';
 const composing = (e) => e.isComposing || e.keyCode === 229;
 
