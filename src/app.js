@@ -284,7 +284,7 @@ async function showRemoteInfo() {
   return remoteInfo(Array.isArray(log) ? [...lines, ...inputLogLines(log)] : lines, {
     reveal: () => api.remoteToken(),
     copy: (t) => api.writeClipboardText(t),
-    // phone-login QR (spec §5.2): only with a Tailscale address; the encoder loads on first use
+    // phone-login QR (spec §5.2): only with the SSH tunnel port (plan 261207 B1); the encoder loads on first use
     qr: async (token) => {
       const text = qrPayload(st, token);
       if (!text) return null;

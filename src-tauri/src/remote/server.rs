@@ -2,7 +2,7 @@
 //! (never `control.rs`'s), started and stopped by the user (`RemoteServer`).
 //!
 //! - Every request goes through `guard` first (the router's outermost layer, the fallback
-//!   included): Host / proxy / identity classification (`auth::classify`), and every answer —
+//!   included): Host / proxy-header classification (`auth::classify`), and every answer —
 //!   403, 401, 404 too — gets the security headers (spec §5.4).
 //! - `RemoteServer`'s `run` and `last_error` locks are never held while calling the hub
 //!   (`close_all` / `register` / … call the status listener, which reads `status()`), and never
@@ -164,8 +164,6 @@ pub struct RemoteStatus {
     pub on: bool,
     pub port: u16,
     pub local_url: String,
-    pub ts_url: Option<String>,
-    pub allowed_logins: Vec<String>,
     pub clients: Vec<ClientInfo>,
     pub input_at: Option<String>,
     pub error: Option<String>,
@@ -390,8 +388,6 @@ impl RemoteServer {
             on,
             port,
             local_url: format!("http://127.0.0.1:{port}"),
-            ts_url: s.ts_url(),
-            allowed_logins: s.allowed_logins,
             clients: if on { self.hub.clients() } else { Vec::new() },
             input_at: if on { self.hub.input_at() } else { None },
             error,
@@ -477,7 +473,7 @@ async fn guard<H: StateHost>(State(ctx): State<Arc<Ctx<H>>>, Extension(entry): E
         Err((StatusCode::SERVICE_UNAVAILABLE, "원격 접속이 꺼졌습니다"))
     } else {
         let c = match (entry, ctx.tunnel_port) {
-            (Entry::Main, _) => auth::classify(req.headers(), &ctx.settings, ctx.port),
+            (Entry::Main, _) => auth::classify(req.headers(), ctx.port),
             (Entry::Tunnel, Some(tp)) => auth::classify_tunnel(req.headers(), tp),
             (Entry::Tunnel, None) => Err(auth::Deny::BadHost),
         };
@@ -603,7 +599,7 @@ async fn auth_post<H: StateHost>(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    if !auth::origin_ok(&headers, &via, &ctx.settings) {
+    if !auth::origin_ok(&headers) {
         return json_err(StatusCode::FORBIDDEN, "허용되지 않은 출처입니다");
     }
     if ctx.limiter.blocked(Instant::now()) {
@@ -625,7 +621,7 @@ async fn auth_post<H: StateHost>(
     }
     let id = ctx.secrets.sessions.create(&via);
     let mut r = StatusCode::NO_CONTENT.into_response();
-    r.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_str(&auth::set_cookie(&id, &via)).expect("cookie is ASCII"));
+    r.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_str(&auth::set_cookie(&id)).expect("cookie is ASCII"));
     r
 }
 
@@ -664,7 +660,7 @@ async fn upload_post<H: StateHost>(
     if !session_ok(&ctx, &headers, &via) {
         return json_err(StatusCode::UNAUTHORIZED, "세션이 없습니다");
     }
-    if !auth::origin_ok(&headers, &via, &ctx.settings) {
+    if !auth::origin_ok(&headers) {
         return json_err(StatusCode::FORBIDDEN, "허용되지 않은 출처입니다");
     }
     let hv = |n: &str| headers.get(n).and_then(|v| v.to_str().ok()).map(str::trim).filter(|v| !v.is_empty());
@@ -764,13 +760,14 @@ mod tests {
         assert_eq!(st.port, settings::DEFAULT_PORT);
         assert!(!d.path().join(settings::SETTINGS_FILE).exists(), "status() created remote.json");
         assert!(st.settings_path.ends_with("remote.json"));
-        // an existing file is read (not rewritten)
-        let text = r#"{"port": 47001, "tsHost": "PC.tn.ts.net", "allowedLogins": ["a@b.c"]}"#;
+        // an existing file is read (not rewritten) — an old one with the removed Tailscale keys too
+        let text = r#"{"port": 47001, "tsHost": "PC.tn.ts.net", "allowedLogins": ["a@b.c"], "tunnelPort": 50000}"#;
         std::fs::write(d.path().join(settings::SETTINGS_FILE), text).unwrap();
         let st = server.status();
         assert_eq!((st.port, st.local_url.as_str()), (47001, "http://127.0.0.1:47001"));
-        assert_eq!(st.ts_url.as_deref(), Some("https://pc.tn.ts.net"));
-        assert_eq!(st.allowed_logins, ["a@b.c"]);
+        assert_eq!(st.tunnel_url.as_deref(), Some("http://127.0.0.1:50000"));
+        let json = serde_json::to_string(&st).unwrap();
+        assert!(!json.contains("tsUrl") && !json.contains("allowedLogins") && !json.contains("ts.net"), "{json}");
         assert_eq!(std::fs::read_to_string(d.path().join(settings::SETTINGS_FILE)).unwrap(), text);
         assert!(!d.path().join(settings::TOKEN_FILE).exists(), "status() never makes a token");
         assert!(!st.start_on);
@@ -783,7 +780,7 @@ mod tests {
     fn off_login_notice_plan_is_skip_and_creates_nothing() {
         let d = tempfile::tempdir().unwrap();
         let server = RemoteServer::new(Arc::new(RemoteHub::new()), d.path().to_path_buf());
-        let on = r#"{"tsHost": "pc.tn.ts.net", "slack": {"enabled": true, "holla": "C:/h/holla.exe", "workspace": "w", "channel": "D1"}}"#;
+        let on = r#"{"tunnelPort": 50000, "slack": {"enabled": true, "holla": "C:/h/holla.exe", "workspace": "w", "channel": "D1"}}"#;
         std::fs::write(d.path().join(settings::SETTINGS_FILE), on).unwrap();
         assert_eq!(server.login_notice_plan(), slack::Plan::Skip);
         assert!(!d.path().join(settings::TOKEN_FILE).exists());

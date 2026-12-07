@@ -18,8 +18,12 @@ use std::time::Duration;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
 
+/// The removed Tailscale path (plan 261207): what Serve sent — a `<name>.ts.net` Host and its
+/// identity header. Now refused on both listeners.
 const TS: &str = "pc.tn.ts.net";
 const ME: &str = "me@example.com";
+/// A `tunnelPort` that is never an ephemeral port (those start at 49152), never bound here.
+const TUNNEL_PORT: u16 = 47616;
 
 /// Forwards like AppSink: Ui events and PTY output reach the hub.
 struct HubUi(Arc<RemoteHub>);
@@ -71,11 +75,12 @@ fn stub_assets() -> tempfile::TempDir {
 }
 
 fn fixture() -> Fx {
-    fixture_with(None)
+    fixture_with(None, None)
 }
 
-/// `fixture` with a `slack` block in the running settings (holla is never run here).
-fn fixture_with(slack: Option<SlackSettings>) -> Fx {
+/// `fixture` with a `slack` block and a `tunnelPort` in the running settings (holla is never
+/// run here, and the tunnel port is not opened).
+fn fixture_with(slack: Option<SlackSettings>, tunnel_port: Option<u16>) -> Fx {
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().worker_threads(2).build().unwrap();
     let (root, appdata, remote_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let assets_dir = stub_assets();
@@ -96,7 +101,7 @@ fn fixture_with(slack: Option<SlackSettings>) -> Fx {
     let (addr, token) = rt.block_on(async {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
-        let settings = RemoteSettings { port: addr.port(), ts_host: TS.into(), allowed_logins: vec![ME.into()], slack, ..Default::default() };
+        let settings = RemoteSettings { port: addr.port(), slack, tunnel_port, ..Default::default() };
         server.start_on(state.clone(), Arc::new(DirAssets(assets.clone())), l, settings).await.unwrap();
         (addr, server.token().unwrap())
     });
@@ -123,8 +128,8 @@ fn get(addr: SocketAddr, path: &str, headers: &str) -> (u16, String, String) {
 fn local(addr: SocketAddr) -> String {
     format!("Host: 127.0.0.1:{}\r\n", addr.port())
 }
-fn tailnet(login: &str) -> String {
-    format!("Host: {TS}\r\nTailscale-User-Login: {login}\r\nX-Forwarded-For: 100.64.0.9\r\n")
+fn old_serve() -> String {
+    format!("Host: {TS}\r\nTailscale-User-Login: {ME}\r\nX-Forwarded-For: 100.64.0.9\r\n")
 }
 
 /// POST /auth → the Set-Cookie session id.
@@ -170,22 +175,29 @@ fn host_identity_and_session_matrix() {
     assert_eq!(get(a, "/session", &local(a)).0, 401);
     // proxy traces on a local Host
     assert_eq!(get(a, "/", &format!("{}X-Forwarded-For: 100.64.0.9\r\n", local(a))).0, 403);
-    // tailnet
-    assert_eq!(get(a, "/", &tailnet(ME)).0, 200);
-    assert_eq!(get(a, "/", &tailnet("you@example.com")).0, 403);
-    assert_eq!(get(a, "/", &format!("Host: {TS}\r\n")).0, 403, "tagged device: no identity");
-    assert_eq!(get(a, "/", &format!("{}Tailscale-Funnel-Request: ?1\r\n", tailnet(ME))).0, 403);
+    // Tailscale access is gone (plan 261207 §4.2): what Serve sent is refused, and so is any
+    // Tailscale header on this PC's own Host
+    assert_eq!(get(a, "/", &old_serve()).0, 403);
+    assert_eq!(get(a, "/", &format!("Host: {TS}\r\n")).0, 403);
+    assert_eq!(get(a, "/", &format!("{}Tailscale-User-Login: {ME}\r\n", local(a))).0, 403);
+    assert_eq!(get(a, "/remote-login.js", &old_serve()).0, 403, "not even the public files");
+    let body = json!({"token": fx.token}).to_string();
+    let (st, head, _) = http(a, &format!(
+        "POST /auth HTTP/1.1\r\n{}Origin: https://{TS}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        old_serve(),
+        body.len()
+    ));
+    assert_eq!(st, 403, "the right token over the old path: no session");
+    assert!(!head.to_ascii_lowercase().contains("set-cookie"), "{head}");
     // sessions are bound to their path
     let sid = login(&fx, &local(a), &format!("http://127.0.0.1:{}", a.port()));
     let cookie = format!("Cookie: ab_remote={sid}\r\n");
     assert_eq!(get(a, "/app.js", &format!("{}{cookie}", local(a))).0, 200);
     assert_eq!(get(a, "/session", &format!("{}{cookie}", local(a))).0, 204);
-    assert_eq!(get(a, "/app.js", &format!("{}{cookie}", tailnet(ME))).0, 401, "local session on the tailnet path");
+    assert_eq!(get(a, "/app.js", &format!("{}{cookie}", old_serve())).0, 403, "a session never opens the old path");
     let (st, _, body) = get(a, "/", &format!("{}{cookie}", local(a)));
     assert_eq!(st, 200);
     assert!(body.contains("app.js") && !body.to_ascii_lowercase().contains("http-equiv=\"content-security-policy\""));
-    let tsid = login(&fx, &tailnet(ME), &format!("https://{TS}"));
-    assert_eq!(get(a, "/app.js", &format!("{}Cookie: ab_remote={tsid}\r\n", tailnet(ME))).0, 200);
 }
 
 #[test]
@@ -249,9 +261,8 @@ fn websocket_upgrade_matrix() {
     assert_eq!(ws_upgrade(a, &format!("{}{ck}Origin: http://evil.com\r\n", local(a))), 403);
     assert_eq!(ws_upgrade(a, &format!("{}Origin: {me}\r\n", local(a))), 401, "no session");
     assert_eq!(ws_upgrade(a, &format!("{}{ck}Origin: {me}\r\n", local(a))), 101);
-    let tsid = login(&fx, &tailnet(ME), &format!("https://{TS}"));
-    assert_eq!(ws_upgrade(a, &format!("{}Cookie: ab_remote={tsid}\r\nOrigin: https://{TS}\r\n", tailnet(ME))), 101);
-    assert_eq!(ws_upgrade(a, &format!("{}Cookie: ab_remote={tsid}\r\nOrigin: http://{TS}\r\n", tailnet(ME))), 403);
+    // the old Tailscale path never upgrades, even with a valid session cookie (plan 261207)
+    assert_eq!(ws_upgrade(a, &format!("{}{ck}Origin: https://{TS}\r\n", old_serve())), 403);
 }
 
 type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -437,11 +448,12 @@ fn start_reads_remote_json_port_and_token_reset_drops_sessions() {
     // a free port, written into remote.json, then the real start path
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let dir = fx._keep.2.path();
+    // an old file with the removed Tailscale keys (plan 261207 §4.1): the real start path still turns on
     std::fs::write(dir.join("remote.json"), json!({"port": port, "tsHost": TS, "allowedLogins": [ME]}).to_string()).unwrap();
     let st = fx.rt.block_on(fx.server.start(fx.state.clone(), Arc::new(DirAssets(fx.assets.clone()))));
-    assert!(st.on, "{:?}", st.error);
+    assert!(st.on && st.error.is_none(), "{:?}", st.error);
     assert_eq!(st.local_url, format!("http://127.0.0.1:{port}"));
-    assert_eq!(st.ts_url.as_deref(), Some("https://pc.tn.ts.net"));
+    assert!(!serde_json::to_string(&st).unwrap().contains(TS), "nothing of the old keys is shown");
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
     let me = format!("http://127.0.0.1:{port}");
     let fx2 = Fx { addr, token: fx.server.token().unwrap(), ..fx };
@@ -488,7 +500,8 @@ fn tunnel_port_listener_is_its_own_path() {
     assert_eq!(get(tun, "/session", &local(tun)).0, 401, "the tunnel Host is classified (no session yet)");
     assert_eq!(get(tun, "/session", &format!("Host: localhost:{tport}\r\n")).0, 401);
     assert_eq!(get(tun, "/session", &local(main)).0, 403, "the main port's Host on the tunnel listener");
-    assert_eq!(get(tun, "/session", &tailnet(ME)).0, 403, "never Tailscale on the tunnel port");
+    assert_eq!(get(tun, "/session", &old_serve()).0, 403, "never Tailscale on the tunnel port");
+    assert_eq!(get(tun, "/session", &format!("{}Tailscale-User-Login: {ME}\r\n", local(tun))).0, 403, "nor its header on the tunnel Host");
     assert_eq!(get(main, "/session", &local(tun)).0, 403, "the tunnel Host on the main listener");
     let fxt = Fx { addr: tun, token: fx.server.token().unwrap(), ..fx };
     let sid = login(&fxt, &local(tun), &format!("http://127.0.0.1:{tport}"));
@@ -796,9 +809,9 @@ fn slack_on() -> SlackSettings {
 
 #[test]
 fn login_notice_plan_carries_the_token_auth_checks_and_skips_once_off() {
-    let fx = fixture_with(Some(slack_on()));
+    let fx = fixture_with(Some(slack_on()), Some(TUNNEL_PORT));
     let Plan::Send(job) = fx.server.login_notice_plan() else { panic!("{:?}", fx.server.login_notice_plan()) };
-    assert_eq!(job.ts_url, "https://pc.tn.ts.net");
+    assert_eq!(job.url, format!("http://127.0.0.1:{TUNNEL_PORT}"), "the QR carries the SSH tunnel address (plan 261207 B1)");
     // the plan's token logs in: it is the one /auth compares
     let a = fx.addr;
     let fx = Fx { token: job.token.clone(), ..fx };
@@ -826,7 +839,7 @@ fn a_failed_slack_notice_leaves_remote_access_on() {
             RunOutcome::Exit { code: Some(1), out: "invalid_auth".into() }
         }
     }
-    let fx = fixture_with(Some(slack_on()));
+    let fx = fixture_with(Some(slack_on()), Some(TUNNEL_PORT));
     let d = tempfile::tempdir().unwrap();
     let n = slack::send(&fx.server.login_notice_plan(), &Failing, d.path(), slack::TIMEOUT).unwrap();
     assert!(!n.ok, "{n:?}");

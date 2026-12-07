@@ -8,15 +8,31 @@ pub const SETTINGS_FILE: &str = "remote.json";
 pub const TOKEN_FILE: &str = "remote-token";
 pub const DEFAULT_PORT: u16 = 47615;
 
+/// The keys of the removed Tailscale path (plan 261207): an existing file still has them.
+const OLD_KEYS: [&str; 2] = ["tsHost", "allowedLogins"];
+
+/// A key that is read and dropped: any value is accepted, nothing is kept, it is never written.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Dropped;
+
+impl<'de> Deserialize<'de> for Dropped {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        serde::de::IgnoredAny::deserialize(d).map(|_| Dropped)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RemoteSettings {
     #[serde(default = "default_port")]
     pub port: u16,
-    #[serde(default)]
-    pub ts_host: String,
-    #[serde(default)]
-    pub allowed_logins: Vec<String>,
+    /// Old `tsHost` (Tailscale access was removed, plan 261207 §4.1): read and dropped so a file
+    /// written before still loads; any other unknown key is still refused.
+    #[serde(default, skip_serializing, rename = "tsHost")]
+    pub old_ts_host: Dropped,
+    /// Old `allowedLogins`, like `old_ts_host`.
+    #[serde(default, skip_serializing, rename = "allowedLogins")]
+    pub old_allowed_logins: Dropped,
     /// Optional Slack notice when remote access turns on (`slack.rs`); absent = off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slack: Option<SlackSettings>,
@@ -53,26 +69,25 @@ fn default_port() -> u16 {
 
 impl Default for RemoteSettings {
     fn default() -> Self {
-        RemoteSettings { port: DEFAULT_PORT, ts_host: String::new(), allowed_logins: Vec::new(), slack: None, start_on: false, tunnel: None, tunnel_port: None }
+        RemoteSettings {
+            port: DEFAULT_PORT,
+            old_ts_host: Dropped,
+            old_allowed_logins: Dropped,
+            slack: None,
+            start_on: false,
+            tunnel: None,
+            tunnel_port: None,
+        }
     }
 }
 
 impl RemoteSettings {
-    /// `tsHost` as compared with `Host`: trimmed, lowercase, no `https://`, no trailing `/` or
-    /// `.`; `None` when empty (then every Tailscale request is refused).
-    pub fn ts_host_norm(&self) -> Option<String> {
-        let mut h = self.ts_host.trim().to_ascii_lowercase();
-        if let Some(rest) = h.strip_prefix("https://") {
-            h = rest.to_string();
-        }
-        let h = h.trim_end_matches('/').trim_end_matches('.').to_string();
-        (!h.is_empty()).then_some(h)
-    }
-
-    /// `https://<tsHost>` — the Tailscale address shown in 「원격 접속 정보」 and the base of
-    /// the phone-login QR (this PC's window and the Slack notice use this same value).
-    pub fn ts_url(&self) -> Option<String> {
-        self.ts_host_norm().map(|h| format!("https://{h}"))
+    /// `http://127.0.0.1:<tunnelPort>` when `tunnelPort` is usable (`tunnel_port_check`): the base
+    /// of the phone-login QR (plan 261207 B1 — this PC's window and the Slack notice use this same
+    /// value). A phone reaches it through its SSH forward of the same port number; no usable
+    /// `tunnelPort` = no QR.
+    pub fn tunnel_url(&self) -> Option<String> {
+        self.tunnel_port_check().ok().flatten().map(|p| format!("http://127.0.0.1:{p}"))
     }
 
     /// `tunnelPort` when usable: 1024–65535 and not `port`. Checked when remote access turns
@@ -87,11 +102,6 @@ impl RemoteSettings {
     fn validate(&self) -> Result<(), String> {
         if self.port == 0 {
             return Err("port 는 1~65535 여야 합니다".into());
-        }
-        if let Some(h) = self.ts_host_norm() {
-            if !h.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
-                return Err(format!("tsHost 에 쓸 수 없는 글자가 있습니다(이름만, 포트·경로 없이): {h}"));
-            }
         }
         Ok(())
     }
@@ -130,7 +140,8 @@ pub fn read_start_on(dir: &Path) -> bool {
 
 /// Set `startOn` in `remote.json` (created with defaults when missing). Only that key changes:
 /// every other key keeps its value and its place (serde_json `preserve_order`); a new key goes
-/// last. A file that does not load is reported and left as it is.
+/// last. The removed Tailscale keys (`OLD_KEYS`) are left out of the rewrite. A file that does
+/// not load is reported and left as it is.
 pub fn set_start_on(dir: &Path, on: bool) -> Result<bool, String> {
     load_or_create(dir)?;
     let file = dir.join(SETTINGS_FILE);
@@ -138,6 +149,9 @@ pub fn set_start_on(dir: &Path, on: bool) -> Result<bool, String> {
     let mut v: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
         .map_err(|e| format!("{}:{}:{} — {e}", file.display(), e.line(), e.column()))?;
     let obj = v.as_object_mut().ok_or_else(|| format!("{} — JSON 객체가 아닙니다", file.display()))?;
+    for k in OLD_KEYS {
+        obj.shift_remove(k);
+    }
     obj.insert("startOn".into(), serde_json::Value::Bool(on));
     let json = serde_json::to_string_pretty(&v).expect("settings serialize");
     let tmp = dir.join(format!("{SETTINGS_FILE}.tmp"));
@@ -194,8 +208,7 @@ mod tests {
         assert_eq!(s, RemoteSettings::default());
         assert_eq!(s.port, DEFAULT_PORT);
         let text = std::fs::read_to_string(d.path().join(SETTINGS_FILE)).unwrap();
-        assert!(text.contains("\"tsHost\": \"\""), "{text}");
-        assert!(text.contains("\"allowedLogins\": []"), "{text}");
+        assert!(!text.contains("tsHost") && !text.contains("allowedLogins"), "no Tailscale keys (plan 261207): {text}");
         assert!(!text.contains("slack"), "no slack block by default: {text}");
     }
 
@@ -232,13 +245,6 @@ mod tests {
     }
 
     #[test]
-    fn ts_url_is_https_plus_the_normalized_host() {
-        let s = |h: &str| RemoteSettings { ts_host: h.into(), ..Default::default() }.ts_url();
-        assert_eq!(s(""), None);
-        assert_eq!(s("https://PC.tn.ts.net/"), Some("https://pc.tn.ts.net".into()));
-    }
-
-    #[test]
     fn bad_json_names_file_line_and_column() {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join(SETTINGS_FILE), "{\n  \"port\": 1,\n  oops\n}").unwrap();
@@ -247,25 +253,57 @@ mod tests {
     }
 
     #[test]
-    fn unknown_field_port_zero_and_bad_host_are_refused() {
+    fn unknown_field_and_port_zero_are_refused() {
         let d = tempfile::tempdir().unwrap();
         let f = d.path().join(SETTINGS_FILE);
         std::fs::write(&f, r#"{"port": 1, "allowedLogin": []}"#).unwrap();
         assert!(load_or_create(d.path()).is_err());
         std::fs::write(&f, r#"{"port": 0}"#).unwrap();
         assert!(load_or_create(d.path()).unwrap_err().contains("port"));
-        std::fs::write(&f, r#"{"tsHost": "pc.tn.ts.net:8443"}"#).unwrap();
-        assert!(load_or_create(d.path()).unwrap_err().contains("tsHost"));
     }
 
+    /// plan 261207 §4.1: a remote.json written before Tailscale was removed still has `tsHost`
+    /// and `allowedLogins`. It loads (any value, nothing kept — remote and the tunnel still start),
+    /// a rewrite leaves the two keys out, and every other unknown key is still a start error.
     #[test]
-    fn ts_host_is_normalized() {
-        let s = |h: &str| RemoteSettings { ts_host: h.into(), ..Default::default() }.ts_host_norm();
-        assert_eq!(s(""), None);
-        assert_eq!(s("  "), None);
-        assert_eq!(s("PC.Tn.ts.net"), Some("pc.tn.ts.net".into()));
-        assert_eq!(s("https://pc.tn.ts.net/"), Some("pc.tn.ts.net".into()));
-        assert_eq!(s("pc.tn.ts.net."), Some("pc.tn.ts.net".into()));
+    fn old_tailscale_keys_load_are_dropped_on_rewrite_and_other_unknown_keys_still_fail() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join(SETTINGS_FILE);
+        let old = r#"{"port": 47001, "tsHost": "pc.tn.ts.net", "allowedLogins": ["a@b.c"], "startOn": true, "tunnelPort": 50000}"#;
+        std::fs::write(&f, old).unwrap();
+        let s = load_or_create(d.path()).unwrap();
+        assert_eq!((s.port, s.start_on, s.tunnel_port), (47001, true, Some(50000)));
+        assert!(read_start_on(d.path()), "app start reads the old file and turns remote on");
+        // any value, even one the old check refused: an old file never stops remote for these keys
+        for v in [r#"{"tsHost": "pc.tn.ts.net:8443"}"#, r#"{"tsHost": 7, "allowedLogins": null}"#, r#"{"allowedLogins": [{"x": 1}]}"#] {
+            std::fs::write(&f, v).unwrap();
+            assert!(load_or_create(d.path()).is_ok(), "{v}");
+        }
+        // written back: the struct leaves them out, and so does the file rewrite (`set_start_on`)
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(!json.contains("tsHost") && !json.contains("allowedLogins"), "{json}");
+        std::fs::write(&f, old).unwrap();
+        assert_eq!(set_start_on(d.path(), false), Ok(false));
+        let after = std::fs::read_to_string(&f).unwrap();
+        let keys = serde_json::from_str::<serde_json::Value>(&after).unwrap().as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        assert_eq!(keys, ["port", "startOn", "tunnelPort"], "{after}");
+        assert!(!load_or_create(d.path()).unwrap().start_on);
+        // any other unknown key is still refused, naming the line (deny_unknown_fields stays)
+        std::fs::write(&f, "{\n  \"tsHost\": \"pc\",\n  \"tsHosts\": \"pc\"\n}").unwrap();
+        assert!(load_or_create(d.path()).unwrap_err().contains("remote.json:3:"));
+        std::fs::write(&f, r#"{"allowedLogins": [], "allowedLogin": []}"#).unwrap();
+        assert!(load_or_create(d.path()).is_err());
+        assert!(!read_start_on(d.path()));
+    }
+
+    /// The phone-login QR base (plan 261207 B1): the tunnel port's own address, only when usable.
+    #[test]
+    fn tunnel_url_is_the_tunnel_port_address_when_usable() {
+        let with = |p: Option<u16>| RemoteSettings { port: 47001, tunnel_port: p, ..Default::default() }.tunnel_url();
+        assert_eq!(with(Some(50000)), Some("http://127.0.0.1:50000".into()));
+        assert_eq!(with(None), None, "no tunnelPort: no QR");
+        assert_eq!(with(Some(1023)), None, "an unusable tunnelPort: no QR");
+        assert_eq!(with(Some(47001)), None);
     }
 
     /// plan 261204 §4.1: `startOn` absent = off (existing files unchanged in meaning); a new file
@@ -337,25 +375,26 @@ mod tests {
         assert!(read_start_on(d.path()));
     }
 
-    /// `remote_start_on_set`: only `startOn` changes; every other key, its value and its order stay.
+    /// `remote_start_on_set`: only `startOn` changes; every other key, its value and its order stay
+    /// (the removed Tailscale keys go: `old_tailscale_keys_…`).
     #[test]
     fn set_start_on_changes_only_that_key_and_keeps_the_order() {
         let d = tempfile::tempdir().unwrap();
         let f = d.path().join(SETTINGS_FILE);
-        let before = r#"{"tsHost": "pc.tn.ts.net", "port": 47001, "allowedLogins": ["a@b.c"], "slack": {"enabled": false, "holla": "C:/h/holla.exe", "workspace": "w", "channel": "D1"}}"#;
+        let before = r#"{"tunnelPort": 50000, "port": 47001, "slack": {"enabled": false, "holla": "C:/h/holla.exe", "workspace": "w", "channel": "D1"}}"#;
         std::fs::write(&f, before).unwrap();
         assert_eq!(set_start_on(d.path(), true), Ok(true));
         let keys = |t: &str| serde_json::from_str::<serde_json::Value>(t).unwrap().as_object().unwrap().keys().cloned().collect::<Vec<_>>();
         let after = std::fs::read_to_string(&f).unwrap();
-        assert_eq!(keys(&after), ["tsHost", "port", "allowedLogins", "slack", "startOn"]);
+        assert_eq!(keys(&after), ["tunnelPort", "port", "slack", "startOn"]);
         let s = load_or_create(d.path()).unwrap();
         assert!(s.start_on);
-        assert_eq!((s.port, s.ts_host.as_str(), s.allowed_logins.as_slice()), (47001, "pc.tn.ts.net", &["a@b.c".to_string()][..]));
+        assert_eq!((s.port, s.tunnel_port), (47001, Some(50000)));
         assert_eq!(s.slack.unwrap().holla, "C:/h/holla.exe");
         // set again: the key keeps its place
         assert_eq!(set_start_on(d.path(), false), Ok(false));
         let again = std::fs::read_to_string(&f).unwrap();
-        assert_eq!(keys(&again), ["tsHost", "port", "allowedLogins", "slack", "startOn"]);
+        assert_eq!(keys(&again), ["tunnelPort", "port", "slack", "startOn"]);
         assert!(!load_or_create(d.path()).unwrap().start_on);
         assert!(!d.path().join(format!("{SETTINGS_FILE}.tmp")).exists());
     }
