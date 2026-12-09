@@ -44,8 +44,11 @@ test('the terminal follows the theme now (decision ① changed)', () => {
 
 test('the dark terminal: the xterm default colors on the UI graphite (style.css :root --term-bg, plan 261206_UI시안 §5 V4)', () => {
   assert.equal(cssVar(':root', '--term-bg'), '#18191c');
-  assert.deepEqual(terminalColors('dark'), { background: cssVar(':root', '--term-bg') });
-  assert.deepEqual(terminalColors('anything'), { background: cssVar(':root', '--term-bg') });
+  // plan 261209 ②: the cursor in the focus magenta, the character under it in the background
+  const dark = { background: cssVar(':root', '--term-bg'), cursor: cssVar(':root', '--focus'), cursorAccent: cssVar(':root', '--term-bg') };
+  assert.deepEqual(terminalColors('dark'), dark);
+  assert.deepEqual(terminalColors('anything'), dark);
+  assert.ok(ratio(dark.cursor, dark.background) >= 4.5, 'the magenta cursor shows on the graphite');
 });
 
 test('the light terminal: the UI light values, 16 ANSI colors for a white background, no white text', () => {
@@ -53,8 +56,9 @@ test('the light terminal: the UI light values, 16 ANSI colors for a white backgr
   const light = ':root[data-theme="light"]';
   assert.equal(c.background, cssVar(light, '--bg'), 'UI --bg (the light terminal is var(--bg))');
   assert.equal(c.foreground, cssVar(light, '--text'), 'UI --text');
-  assert.equal(c.cursor, c.foreground);
+  assert.equal(c.cursor, cssVar(light, '--focus'), 'plan 261209 ②: the focus magenta');
   assert.equal(c.cursorAccent, c.background);
+  assert.ok(ratio(c.cursor, c.background) >= 4.5, 'the magenta cursor shows on white');
   assert.equal(c.selectionBackground, '#cce0f7', 'UI --sel');
   for (const k of ANSI) assert.match(c[k], hex, k);
   assert.ok(ratio(c.white, c.background) >= 4.5, `white is a grey that shows: ${c.white}`);
