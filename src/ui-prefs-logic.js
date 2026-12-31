@@ -70,12 +70,14 @@ export const termThemeOf = (theme) => (TERMINAL_FOLLOWS_THEME && theme === 'ligh
 // off-white light), so the pane header and the terminal meet without a band. dark: xterm's own
 // colors on the graphite. light (plan §5.3): the UI light values (--bg, --text, --sel) and VS Code Light+'s terminal ANSI colors, whose white/brightWhite
 // are greys — white text would vanish on the white background.
+// The cursor (plan 261209 ②): the focus magenta of the theme (style.css --focus), the character
+// under a block cursor in the background color.
 const TERM = {
-  dark: { background: '#18191c' },
+  dark: { background: '#18191c', cursor: '#e070e0', cursorAccent: '#18191c' },
   light: {
     background: '#fbfbfa',
     foreground: '#202226',
-    cursor: '#202226',
+    cursor: '#b02a9e',
     cursorAccent: '#fbfbfa',
     selectionBackground: '#cce0f7',
     black: '#000000',

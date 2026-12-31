@@ -90,6 +90,28 @@ test('the terminal follows the theme (TERMINAL_FOLLOWS_THEME, plan §5 — decis
   assert.equal(terminalColors('dark').background, '#18191c');
   assert.equal(terminalColors('light').background, '#fbfbfa');
 });
+test('the terminal cursor is the focus magenta of its theme, the character under it the background (plan 261209 ②)', () => {
+  assert.equal(terminalColors('dark').cursor, '#e070e0');
+  assert.equal(terminalColors('dark').cursorAccent, '#18191c');
+  assert.equal(terminalColors('light').cursor, '#b02a9e');
+  assert.equal(terminalColors('light').cursorAccent, '#fbfbfa');
+  const css = readFileSync(new URL('../../src/style.css', import.meta.url), 'utf8');
+  // the same magenta as the focus cue (--focus, 12-07), per theme
+  assert.match(css, /--focus: #e070e0;/);
+  assert.match(css, /--focus: #b02a9e;/);
+});
+test('text carets and the memo vi block cursor are magenta (plan 261209 ②)', () => {
+  const css = readFileSync(new URL('../../src/style.css', import.meta.url), 'utf8');
+  const rule = (sel) => {
+    const at = css.indexOf(`\n${sel} {`);
+    return at < 0 ? '' : css.slice(css.indexOf('{', at) + 1, css.indexOf('}', at));
+  };
+  assert.match(rule('input, textarea'), /caret-color: var\(--focus\)/);
+  assert.match(rule('.memo-edit[readonly]'), /caret-color: transparent/, 'normal mode: the block cursor only');
+  const sel = rule('.memo-edit[readonly]::selection');
+  assert.match(sel, /background: var\(--focus\)/);
+  assert.match(sel, /color: var\(--bg\)/);
+});
 test('focusMenuOptions: three modes, the current one marked; null while unknown', () => {
   assert.equal(focusMenuOptions(null), null);
   const o = focusMenuOptions({ mode: 'focus', since: 'x' });
@@ -155,7 +177,7 @@ test('applyTheme: data-theme, the terminal follows (plan §5), theme-color, xter
   assert.equal(d.documentElement.dataset.theme, 'dark');
   assert.equal(d.documentElement.dataset.termTheme, 'dark');
   assert.equal(d.meta.attrs.content, '#18191c');
-  assert.deepEqual(colors.at(-1), [{ background: '#18191c' }, 'dark']);
+  assert.deepEqual(colors.at(-1), [{ background: '#18191c', cursor: '#e070e0', cursorAccent: '#18191c' }, 'dark']);
   applyTheme('blue', d, (c) => colors.push(c)); // junk → dark
   assert.equal(d.documentElement.dataset.theme, 'dark');
   // no theme-color meta (e.g. another page): no error

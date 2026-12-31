@@ -208,6 +208,8 @@ html {
 
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--ui-font); font-size: var(--fs-l); overflow: hidden; }
 body { display: flex; flex-direction: column; }
+/* plan 261209: every text caret in the focus magenta (the memo vi block cursor and the terminal cursor too) */
+input, textarea { caret-color: var(--focus); }
 #main { flex: 1; display: flex; min-height: 0; }
 #groups { flex: 1; display: flex; min-width: 0; min-height: 0; }
 
@@ -585,7 +587,7 @@ body.dragging-v, body.dragging-v * { cursor: row-resize !important; user-select:
 .memo-vi-prefix { color: var(--text); }
 .memo-cmdline { flex: 1; min-width: 0; padding: 0 2px; border: 0; outline: none; background: transparent; color: var(--text); font: inherit; }
 .memo-edit[readonly] { caret-color: transparent; }
-.memo-edit[readonly]::selection { background: var(--accent); color: var(--on-accent); }
+.memo-edit[readonly]::selection { background: var(--focus); color: var(--bg); }
 
 /* ---- 할일 (todo.js, contract §11.2, plan 261202 할일목록_상태변경): head line (counts + the key
    hint on the right, like the memo's), then two halves — the card (the one 진행 todo, its state

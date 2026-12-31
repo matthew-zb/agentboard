@@ -23,7 +23,7 @@
 // (-- NORMAL -- / -- INSERT --) with what is typed so far of a command (a count: 10d).
 // No top-level DOM access (Node-importable).
 import * as api from './api.js';
-import { splitMemo, joinMemo, memoEol, normalizeEol, memoKeyAction } from './memo-logic.js';
+import { splitMemo, joinMemo, memoEol, normalizeEol, memoKeyAction, revealScrollTop } from './memo-logic.js';
 import { createVi, viKey, viKeyFromEvent, viLeaveInsert, viCommand, viSearch, viReload, viPending } from './vi-logic.js';
 import { isFocusTrapKey } from './inbox-logic.js';
 import { LINK_SELECTOR, resolveDocLink, linkHref, docLinks, linkChoices } from './docview-logic.js';
@@ -41,7 +41,49 @@ const deps = {
   toast: (m) => console.error('[agentboard]', m),
   choose: async () => null, // (title, options) → value | null: the 「링크 열기」 list (f, 12-02)
   vi: null, // tests: a fixed `() => bool`; null = follow memo_settings (spec §8 V3 b)
+  measureCaret: null, // tests: (textarea, index) → {top, height} | null; null = measureCaretDom (plan 261209 ①)
 };
+
+// The vi cursor's place in the editor (plan 261209 ①): a hidden copy of the text with the
+// textarea's font, padding, width and wrapping, the character at the cursor in a span. Long lines
+// wrap, so counting line breaks would drift. One copy for all memo panes, emptied after each use.
+const MIRROR_STYLE = ['boxSizing', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'borderTopWidth',
+  'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth', 'borderStyle', 'fontFamily', 'fontSize', 'fontWeight',
+  'fontStyle', 'lineHeight', 'letterSpacing', 'wordSpacing', 'tabSize', 'textIndent', 'textTransform', 'whiteSpace',
+  'wordBreak', 'overflowWrap'];
+let mirror = null;
+
+/** `{top, height}` (px, in the textarea's scroll coordinates) of the character at `index` of
+ * textarea `ed`; null without layout (Node tests). */
+function measureCaretDom(ed, index) {
+  if (typeof getComputedStyle !== 'function' || !ed || !ed.ownerDocument || !ed.ownerDocument.body) return null;
+  const doc = ed.ownerDocument;
+  const cs = getComputedStyle(ed);
+  if (!mirror || !mirror.isConnected) {
+    mirror = doc.createElement('div');
+    mirror.setAttribute('aria-hidden', 'true');
+    doc.body.appendChild(mirror);
+  }
+  const s = mirror.style;
+  for (const p of MIRROR_STYLE) s[p] = cs[p];
+  Object.assign(s, { position: 'absolute', visibility: 'hidden', top: '0', left: '-99999px', height: 'auto', overflow: 'hidden' });
+  // the text's width = the textarea's without its scrollbar
+  s.width = `${ed.clientWidth + (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0)}px`;
+  const v = ed.value;
+  const cp = v.codePointAt(index);
+  const ch = cp === undefined || v[index] === '\n' ? '​' : String.fromCodePoint(cp);
+  const mark = doc.createElement('span');
+  mark.textContent = ch;
+  // the text after the cursor too: it decides where the cursor's word wraps
+  mirror.replaceChildren(doc.createTextNode(v.slice(0, index)), mark, doc.createTextNode(v.slice(index + ch.length)));
+  // the span's box is the glyphs' (15px at 13px Consolas), centered in the line box (19.5px):
+  // report the line box
+  const lh = parseFloat(cs.lineHeight);
+  const h = mark.offsetHeight;
+  const r = lh > h ? { top: mark.offsetTop - (lh - h) / 2, height: lh } : { top: mark.offsetTop, height: h };
+  mirror.replaceChildren();
+  return r;
+}
 
 /** `{render, loadImages, confirm(msg, opts), toast(msg, kind?), choose(title, options)}` (app.js). */
 export function configureMemo(d) {
@@ -243,8 +285,18 @@ export function mountMemo(paneId) {
       const w = cp === undefined || v.text[c] === '\n' ? 0 : cp > 0xffff ? 2 : 1;
       editor.setSelectionRange(c, c + w);
     }
+    revealCursor(c);
     const typed = viPending(v);
     viMode.textContent = `${v.mode === 'insert' ? '-- INSERT --' : '-- NORMAL --'}${typed ? ` ${typed}` : ''}${v.message ? `  ${v.message}` : ''}`;
+  }
+
+  /** Scroll the editor so the vi cursor at `index` shows with one line to spare (plan 261209 ①):
+   * WebView2 does not scroll a textarea to a selection set by code. */
+  function revealCursor(index) {
+    const r = (deps.measureCaret || measureCaretDom)(editor, index);
+    if (!r) return;
+    const top = revealScrollTop(editor.scrollTop, editor.clientHeight || 0, r.top, r.height, r.height);
+    if (top !== editor.scrollTop) editor.scrollTop = top;
   }
 
   const viewRows = () => Math.max(2, Math.floor((editor.clientHeight || 0) / 20)) || 10;

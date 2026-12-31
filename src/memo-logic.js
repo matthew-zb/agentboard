@@ -43,6 +43,21 @@ export function normalizeEol(s, eol) {
   return String(s ?? '').replace(/\r\n|\n|\r/g, eol);
 }
 
+/**
+ * The editor's scrollTop that shows the cursor (plan 261209 ①): the vi cursor is a selection set
+ * by code, which WebView2 does not scroll into view. `caretTop`/`caretH`: the cursor line's top and
+ * height in the text (px); `margin`: room kept above / below it (one line), shrunk to fit a small
+ * view. In view → `scrollTop` unchanged; else the least scroll that shows it. A view not laid out
+ * yet (height 0) or a missing measurement leaves it alone.
+ */
+export function revealScrollTop(scrollTop, viewH, caretTop, caretH, margin) {
+  if (!(viewH > 0) || !Number.isFinite(caretTop) || !Number.isFinite(caretH)) return scrollTop;
+  const m = Math.max(0, Math.min(margin || 0, (viewH - caretH) / 2));
+  if (caretTop - m < scrollTop) return Math.max(0, caretTop - m);
+  if (caretTop + caretH + m > scrollTop + viewH) return Math.max(0, caretTop + caretH + m - viewH);
+  return scrollTop;
+}
+
 const READ_KEYS = {
   KeyE: 'edit',
   KeyR: 'reload',

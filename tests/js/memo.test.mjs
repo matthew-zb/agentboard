@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { splitMemo, joinMemo, memoKeyAction, memoEol, normalizeEol } from '../../src/memo-logic.js';
+import { splitMemo, joinMemo, memoKeyAction, memoEol, normalizeEol, revealScrollTop } from '../../src/memo-logic.js';
 
 // ---------------------------------------------------------------- MF1: split / join / keys
 
@@ -45,6 +45,18 @@ test('edited body keeps the file line endings (textarea values use LF)', () => {
   const m = splitMemo('# h\r\n## 메모\r\n- x\r\n');
   const typed = '- x\n- y\n'; // what textarea.value returns
   assert.equal(joinMemo(m.header, normalizeEol(typed, memoEol(m.header + m.body)), m.marker), '# h\r\n## 메모\r\n- x\r\n- y\r\n');
+});
+
+// plan 261209 ①: the vi cursor is a selection, which WebView2 does not scroll into view — the memo
+// scrolls the editor itself so the cursor stays on screen with one line to spare.
+test('revealScrollTop: unchanged while the cursor is in view, else the least scroll that shows it', () => {
+  assert.equal(revealScrollTop(0, 100, 40, 20, 20), 0, 'in view: no scroll');
+  assert.equal(revealScrollTop(0, 100, 200, 20, 20), 140, 'below: cursor bottom + one line at the view bottom');
+  assert.equal(revealScrollTop(140, 100, 40, 20, 20), 20, 'above: one line above the cursor at the view top');
+  assert.equal(revealScrollTop(50, 100, 0, 20, 20), 0, 'never above the text');
+  assert.equal(revealScrollTop(0, 30, 100, 20, 20), 95, 'a tiny view shrinks the margin to what fits (5px each side)');
+  assert.equal(revealScrollTop(33, 0, 500, 20, 20), 33, 'not laid out (height 0): left alone');
+  assert.equal(revealScrollTop(33, 100, NaN, 20, 20), 33, 'no measurement: left alone');
 });
 
 const key = (code, extra = {}) => ({ code, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, isComposing: false, repeat: false, ...extra });
@@ -193,7 +205,7 @@ const HEADER = '# 메모 — 사용자가 고른 오늘 할 일\n\n작성 기준
 const BODY = '- 결제 오류 회신 확인 — billing\n- 주간 보고 초안\n';
 
 /** Fake Tauri: memo_read / memo_save over an in-memory MEMO.md, doc-changed listeners. */
-function setup(text, { answer = true, vi = false } = {}) {
+function setup(text, { answer = true, vi = false, measureCaret = null } = {}) {
   const t = { text, calls: [], listeners: {}, rendered: [], confirms: [], toasts: [], answer };
   globalThis.document = fakeDocument();
   globalThis.__TAURI__ = {
@@ -232,6 +244,8 @@ function setup(text, { answer = true, vi = false } = {}) {
     toast: (m) => t.toasts.push(String(m)),
     // memo spec §8 V3 b: a fixed answer, or null = follow memo_settings (reset by every test)
     vi: vi === null ? null : () => vi,
+    // plan 261209 ①: null = the DOM measurer (no layout in Node → no scrolling); reset by every test
+    measureCaret,
   });
   return t;
 }
@@ -428,6 +442,37 @@ test('vi memo: e enters normal mode (read-only, block cursor, -- NORMAL --); Esc
   assert.ok(press(ed, 'KeyQ').defaultPrevented);
   // app chords (Alt+…) are not taken: the key router runs them first
   assert.equal(press(ed, 'KeyH', { altKey: true }).defaultPrevented, false);
+  m.dispose();
+  teardown();
+});
+
+test('vi memo: the editor scrolls with the cursor — j past the bottom, G, gg (plan 261209 ①)', async () => {
+  const body = Array.from({ length: 30 }, (_, i) => `- 줄 ${i + 1}`).join('\n') + '\n';
+  const lineOf = (text, i) => text.slice(0, i).split('\n').length - 1;
+  const measureCaret = (ed, i) => ({ top: lineOf(ed.value, i) * 20, height: 20 });
+  setup(HEADER + body, { vi: true, measureCaret });
+  const m = mountMemo('p-memo');
+  await settle();
+  press(m.el, 'KeyE');
+  const ed = byClass(m.el, 'memo-edit');
+  ed.clientHeight = 100; // five 20px lines
+  assert.equal(ed.scrollTop, 0);
+  for (let i = 0; i < 3; i++) press(ed, 'KeyJ');
+  assert.equal(lineOf(ed.value, ed.selection[0]), 3);
+  assert.equal(ed.scrollTop, 0, 'line 4 and one more fit: no scroll');
+  press(ed, 'KeyJ');
+  assert.equal(ed.scrollTop, 20, 'line 5 would end at the bottom edge: one line of scroll');
+  for (let i = 0; i < 6; i++) press(ed, 'KeyJ');
+  assert.equal(lineOf(ed.value, ed.selection[0]), 10);
+  assert.equal(ed.scrollTop, 140, 'held j: the view keeps following (line 11 + one line at the bottom)');
+  press(ed, 'KeyG', { shiftKey: true });
+  const last = lineOf(ed.value, ed.selection[0]);
+  assert.ok(last >= 29, 'G: last line');
+  assert.equal(ed.scrollTop, last * 20 + 40 - 100, 'G: scrolled to the last line');
+  press(ed, 'KeyG');
+  press(ed, 'KeyG');
+  assert.deepEqual(ed.selection, [0, 1], 'gg: first character');
+  assert.equal(ed.scrollTop, 0, 'gg: back to the top');
   m.dispose();
   teardown();
 });
